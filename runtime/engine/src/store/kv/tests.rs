@@ -71,6 +71,78 @@ fn publish_lookup_flatten_roundtrip() {
 }
 
 #[test]
+fn cached_release_bounds_deferred_in_place_owner_chain() {
+    let mut store = KvStore::new(32, h(42));
+    let ws = store.create_working_set();
+    commit_fresh(&mut store, ws, 1, 1);
+
+    for index in 1..8 {
+        store.reserve(ws, 1).unwrap();
+        let append = store.prepare_write(ws, &[index]).unwrap();
+        let append_commit = pc(100 + index as u32);
+        store.track_pending_write(&append, std::slice::from_ref(&append_commit), None);
+
+        let follow = store.prepare_write(ws, &[index]).unwrap();
+        assert!(matches!(follow.targets(), [PreparedTarget::InPlace { .. }]));
+        let follow_commit = pc(200 + index as u32);
+        store.track_pending_write(&follow, std::slice::from_ref(&follow_commit), None);
+
+        store
+            .commit(append, std::slice::from_ref(&append_commit), index * 2)
+            .unwrap();
+        store
+            .commit(follow, std::slice::from_ref(&follow_commit), index * 2 + 1)
+            .unwrap();
+    }
+
+    assert_eq!(store.table().node_count(), 8);
+    let epoch = store.current_epoch();
+    store.release_working_set_cached(ws, epoch, 32);
+    store.retire_idle();
+    assert_eq!(store.table().node_count(), 8);
+    assert_eq!(store.available_pages(), 24);
+
+    assert_eq!(store.drop_unused_cache_leases(store.current_epoch()), 8);
+    store.retire_idle();
+    assert_eq!(store.available_pages(), 32);
+}
+
+#[test]
+fn oom_reclaim_sweeps_deferred_cow_backing_without_cache_roots() {
+    let mut store = KvStore::new(2, h(42));
+    let ws = store.create_working_set();
+    commit_fresh(&mut store, ws, 1, 1);
+
+    let blocker = store.prepare_write(ws, &[0]).unwrap();
+    let cow = store.prepare_write(ws, &[0]).unwrap();
+    assert!(matches!(cow.targets(), [PreparedTarget::Cow { .. }]));
+    let cow_commit = pc(20);
+    store.track_pending_write(&cow, std::slice::from_ref(&cow_commit), None);
+
+    let follower = store.prepare_write(ws, &[0]).unwrap();
+    assert!(matches!(
+        follower.targets(),
+        [PreparedTarget::InPlace { .. }]
+    ));
+    let follower_commit = pc(21);
+    store.track_pending_write(&follower, std::slice::from_ref(&follower_commit), None);
+
+    store.commit(blocker, &[pc(19)], 2).unwrap();
+    store
+        .commit(cow, std::slice::from_ref(&cow_commit), 3)
+        .unwrap();
+    store
+        .commit(follower, std::slice::from_ref(&follower_commit), 4)
+        .unwrap();
+
+    assert_eq!(store.available_pages(), 0);
+    let epoch = store.current_epoch();
+    assert_eq!(store.drop_unused_cache_leases(epoch), 1);
+    store.retire_idle();
+    assert_eq!(store.available_pages(), 1);
+}
+
+#[test]
 fn reserve_is_logical_and_does_not_shift_committed_indexes() {
     let mut t = KvPageTable::new();
     let ws = t.create_working_set();

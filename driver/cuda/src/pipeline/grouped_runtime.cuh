@@ -3550,6 +3550,34 @@ inline bool grouped_stage_supported(
                 "stage has multiple varying symbolic dimensions in one value");
         }
     }
+    std::vector<std::uint32_t> channel_values(
+        first->ops.size(), UINT32_MAX);
+    std::vector<std::size_t> maximum_channel_value_bytes(
+        first->ops.size(), 0);
+    for (std::size_t node = 0; node < first->ops.size(); ++node) {
+        const container::COp& op = first->ops[node].op;
+        std::uint32_t value = UINT32_MAX;
+        if (op.tag == PTIR_OP_CHAN_TAKE ||
+            op.tag == PTIR_OP_CHAN_READ) {
+            value = value_bases[node];
+        } else if (op.tag == PTIR_OP_CHAN_PUT && !op.args.empty()) {
+            value = op.args[0];
+        } else {
+            continue;
+        }
+        if (value >= first->value_types.size()) {
+            return fail("channel value is outside the grouped plan");
+        }
+        channel_values[node] = value;
+        const plan::ValueType& value_type = first->value_types[value];
+        for (const GroupedLaneBinding& lane : lanes) {
+            maximum_channel_value_bytes[node] = std::max(
+                maximum_channel_value_bytes[node],
+                static_cast<std::size_t>(
+                    grouped_numel(value_type, lane)) *
+                    grouped_dtype_size(value_type.dtype));
+        }
+    }
     for (const GroupedLaneBinding& lane : lanes) {
         const std::uint32_t physical_logits_stride =
             lane.logits_stride == 0 ? lane.vocab : lane.logits_stride;
@@ -3580,37 +3608,17 @@ inline bool grouped_stage_supported(
         }
         for (std::size_t node = 0; node < first->ops.size(); ++node) {
             const container::COp& op = first->ops[node].op;
-            std::uint32_t value = UINT32_MAX;
-            if (op.tag == PTIR_OP_CHAN_TAKE ||
-                op.tag == PTIR_OP_CHAN_READ) {
-                value = value_bases[node];
-            } else if (op.tag == PTIR_OP_CHAN_PUT && !op.args.empty()) {
-                value = op.args[0];
-            } else {
-                continue;
-            }
-            if (value >= first->value_types.size()) {
-                return fail("channel value is outside the grouped plan");
-            }
+            const std::uint32_t value = channel_values[node];
+            if (value == UINT32_MAX) continue;
             const plan::ValueType& value_type = first->value_types[value];
             const auto local = static_cast<std::uint32_t>(op.chan);
             const std::size_t value_bytes =
                 grouped_numel(value_type, lane) *
                 grouped_dtype_size(value_type.dtype);
-            const std::size_t max_value_bytes = std::accumulate(
-                lanes.begin(), lanes.end(), std::size_t{0},
-                [&](std::size_t maximum,
-                    const GroupedLaneBinding& candidate) {
-                    return std::max(
-                        maximum,
-                        static_cast<std::size_t>(
-                            grouped_numel(value_type, candidate)) *
-                            grouped_dtype_size(value_type.dtype));
-                });
             const std::size_t channel_bytes =
                 grouped_channel_bytes(lane, local);
             if (value_bytes > channel_bytes ||
-                max_value_bytes > channel_bytes) {
+                maximum_channel_value_bytes[node] > channel_bytes) {
                 return fail("channel value size does not match fixed cell");
             }
         }

@@ -1,13 +1,16 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -44,6 +47,103 @@ struct AsyncAllocations {
         return result;
     }
 };
+
+struct PinnedUploadLease {
+    std::uint8_t* data = nullptr;
+    std::size_t slot = 0;
+};
+
+class PinnedUploadStaging {
+  public:
+    PinnedUploadStaging() = default;
+    PinnedUploadStaging(const PinnedUploadStaging&) = delete;
+    PinnedUploadStaging& operator=(const PinnedUploadStaging&) = delete;
+
+    ~PinnedUploadStaging() {
+        for (std::size_t slot = 0; slot < data_.size(); ++slot) {
+            if (pending_[slot] && done_[slot] != nullptr) {
+                cudaEventSynchronize(done_[slot]);
+            }
+            if (done_[slot] != nullptr) cudaEventDestroy(done_[slot]);
+            if (data_[slot] != nullptr) cudaFreeHost(data_[slot]);
+        }
+    }
+
+    PinnedUploadLease acquire(std::size_t bytes) {
+        const std::size_t slot = next_slot_;
+        next_slot_ = (next_slot_ + 1) % data_.size();
+        if (pending_[slot]) {
+            CUDA_CHECK(cudaEventSynchronize(done_[slot]));
+            pending_[slot] = false;
+        }
+        if (done_[slot] == nullptr) {
+            CUDA_CHECK(cudaEventCreateWithFlags(
+                &done_[slot], cudaEventDisableTiming));
+        }
+        if (capacity_[slot] < bytes) {
+            if (data_[slot] != nullptr) {
+                CUDA_CHECK(cudaFreeHost(data_[slot]));
+                data_[slot] = nullptr;
+                capacity_[slot] = 0;
+            }
+            CUDA_CHECK(cudaMallocHost(
+                reinterpret_cast<void**>(&data_[slot]),
+                std::max<std::size_t>(bytes, 1)));
+            capacity_[slot] = bytes;
+        }
+        return {data_[slot], slot};
+    }
+
+    void record(std::size_t slot, cudaStream_t stream) {
+        const cudaError_t status = cudaEventRecord(done_[slot], stream);
+        if (status != cudaSuccess) {
+            cudaStreamSynchronize(stream);
+            CUDA_CHECK(status);
+        }
+        pending_[slot] = true;
+    }
+
+  private:
+    static constexpr std::size_t kDepth = 2;
+    std::array<std::uint8_t*, kDepth> data_{};
+    std::array<std::size_t, kDepth> capacity_{};
+    std::array<cudaEvent_t, kDepth> done_{};
+    std::array<bool, kDepth> pending_{};
+    std::size_t next_slot_ = 0;
+};
+
+struct PinnedUploadKey {
+    const FusedStageExecutable* executable = nullptr;
+    cudaStream_t stream = nullptr;
+
+    bool operator==(const PinnedUploadKey&) const = default;
+};
+
+struct PinnedUploadKeyHash {
+    std::size_t operator()(const PinnedUploadKey& key) const noexcept {
+        const std::size_t executable =
+            std::hash<const void*>{}(key.executable);
+        const std::size_t stream =
+            std::hash<const void*>{}(key.stream);
+        return executable ^ (stream + 0x9e3779b9u +
+                             (executable << 6) + (executable >> 2));
+    }
+};
+
+inline PinnedUploadStaging& metadata_upload_staging(
+    const FusedStageExecutable& executable,
+    cudaStream_t stream) {
+    static thread_local std::unordered_map<
+        PinnedUploadKey,
+        std::unique_ptr<PinnedUploadStaging>,
+        PinnedUploadKeyHash> staging;
+    const PinnedUploadKey key{&executable, stream};
+    auto [it, inserted] = staging.try_emplace(key);
+    if (inserted) {
+        it->second = std::make_unique<PinnedUploadStaging>();
+    }
+    return *it->second;
+}
 
 inline std::size_t align_generated(std::size_t value) {
     return (value + 255) / 256 * 256;
@@ -445,7 +545,6 @@ inline GroupedLaunchResult run_generated_stage(
             }
         }
     }
-
     std::vector<GroupedReadinessLane> host_readiness(lane_count);
     std::vector<std::uint32_t> readiness_slots;
     std::vector<std::uint8_t> seen_full(channel_count, 0);
@@ -500,7 +599,6 @@ inline GroupedLaunchResult run_generated_stage(
             ++descriptor.empty_count;
         }
     }
-
     std::vector<GeneratedValueDesc> host_descriptors;
     host_descriptors.reserve(
         static_cast<std::size_t>(lane_count) * value_count);
@@ -848,12 +946,17 @@ inline GroupedLaunchResult run_generated_stage(
     const Segment intrinsic_offsets_segment =
         reserve_segment(
             host_intrinsic_offsets.size(), sizeof(std::uint32_t));
-    std::vector<std::uint8_t> host_metadata(metadata_bytes);
+    auto& metadata_staging =
+        detail::metadata_upload_staging(executable, stream);
+    const detail::PinnedUploadLease metadata_lease =
+        metadata_staging.acquire(metadata_bytes);
+    std::uint8_t* host_metadata = metadata_lease.data;
+    std::memset(host_metadata, 0, metadata_bytes);
     auto pack = [&](const Segment& segment,
                     const void* source) {
         if (segment.bytes != 0) {
             std::memcpy(
-                host_metadata.data() + segment.offset,
+                host_metadata + segment.offset,
                 source,
                 segment.bytes);
         }
@@ -877,10 +980,11 @@ inline GroupedLaunchResult run_generated_stage(
         allocations.allocate<std::uint8_t>(metadata_bytes);
     CUDA_CHECK(cudaMemcpyAsync(
         device_metadata,
-        host_metadata.data(),
-        host_metadata.size(),
+        host_metadata,
+        metadata_bytes,
         cudaMemcpyHostToDevice,
         stream));
+    metadata_staging.record(metadata_lease.slot, stream);
     auto pointer = [&](const Segment& segment) -> std::uint8_t* {
         return segment.bytes == 0
             ? nullptr

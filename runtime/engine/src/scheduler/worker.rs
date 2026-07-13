@@ -99,8 +99,8 @@ pub(crate) struct PendingRequest {
     /// ([`quorum::WaitAllPolicy::on_pipeline_request`]).
     pub(crate) pipeline_id: Option<ProcessId>,
     /// Submit-order lane for deferred preparation. Requests in the same
-    /// `(pipeline_id, key)` lane may not prepare out of logical-fire order,
-    /// while unrelated lanes may pass a retrying preparation.
+    /// `(pipeline_id, key, instance_id)` lane may not prepare out of
+    /// logical-fire order, while unrelated lanes may prepare concurrently.
     pub(crate) preparation_order_key: Option<u64>,
     pub(crate) prebuilt: bool,
     /// Stable logical-fire retry state. The request payload and completion are
@@ -401,12 +401,6 @@ fn spawn_preparation_worker(
         .name("pie-prepare".to_string())
         .spawn(move || {
             while let Ok(mut request) = rx.recv() {
-                if super::sched_trace_enabled() {
-                    super::sched_trace_write(format_args!(
-                        "prepare start fire={} pipeline={:?}",
-                        request.logical_fire_id, request.pipeline_id,
-                    ));
-                }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::probe_fire!(
                         stats.fire.pre_dispatch.fire_prepare_us,
@@ -423,13 +417,6 @@ fn spawn_preparation_worker(
                         "dispatch preparation panicked".to_string(),
                     ))
                 });
-                if super::sched_trace_enabled() {
-                    super::sched_trace_write(format_args!(
-                        "prepare finish fire={} ok={}",
-                        request.logical_fire_id,
-                        result.is_ok(),
-                    ));
-                }
                 if tx
                     .send(SchedulerItem::PreparationFinished { request, result })
                     .is_err()
@@ -784,7 +771,7 @@ impl BatchScheduler {
         let mut frozen_pipelines = HashSet::new();
         let mut in_flight_launches = VecDeque::new();
         let mut in_flight_control = None;
-        let mut preparation_active = false;
+        let mut active_preparations = HashSet::new();
         let mut stopping = false;
         // The wait-for-all-active-pipelines fire rule (overview §7.2): one
         // instance per driver thread, mirroring `instances`/`channels` above.
@@ -812,7 +799,7 @@ impl BatchScheduler {
                 &mut in_flight_launches,
                 &mut in_flight_control,
                 &preparation_tx,
-                &mut preparation_active,
+                &mut active_preparations,
                 page_size,
                 limits,
                 &stats,
@@ -825,7 +812,7 @@ impl BatchScheduler {
                 && blocked_preparations.is_empty()
                 && in_flight_launches.is_empty()
                 && in_flight_control.is_none()
-                && !preparation_active
+                && active_preparations.is_empty()
             {
                 break;
             }
@@ -837,7 +824,7 @@ impl BatchScheduler {
                     &mut blocked_preparations,
                     &mut frozen_pipelines,
                     &mut in_flight_control,
-                    &mut preparation_active,
+                    &mut active_preparations,
                     &instances,
                     limits,
                     page_size,
@@ -925,7 +912,7 @@ impl BatchScheduler {
                     &mut blocked_preparations,
                     &mut frozen_pipelines,
                     &mut in_flight_control,
-                    &mut preparation_active,
+                    &mut active_preparations,
                     &instances,
                     limits,
                     page_size,
@@ -948,7 +935,7 @@ impl BatchScheduler {
         blocked_preparations: &mut VecDeque<PendingRequest>,
         frozen_pipelines: &mut HashSet<ProcessId>,
         in_flight_control: &mut Option<PendingControl>,
-        preparation_active: &mut bool,
+        active_preparations: &mut HashSet<PreparationLane>,
         instances: &HashMap<u64, TrackedInstance>,
         limits: SchedulerLimits,
         page_size: u32,
@@ -970,15 +957,9 @@ impl BatchScheduler {
                 mut request,
                 result,
             } => {
-                if super::sched_trace_enabled() {
-                    super::sched_trace_write(format_args!(
-                        "prepare accept fire={} ok={}",
-                        request.logical_fire_id,
-                        result.is_ok(),
-                    ));
-                }
-                debug_assert!(*preparation_active);
-                *preparation_active = false;
+                let lane = request.preparation_lane();
+                let was_active = active_preparations.remove(&lane);
+                debug_assert!(was_active, "finished preparation lane was not active");
                 if *stopping {
                     request
                         .completion
@@ -1296,6 +1277,7 @@ impl BatchScheduler {
 
     fn rotate_prepare_for_scheduler_work(
         pending: &mut VecDeque<QueuedItem>,
+        active_preparations: &HashSet<PreparationLane>,
         allow_controls: bool,
     ) -> bool {
         if !matches!(pending.front(), Some(QueuedItem::Prepare(_))) {
@@ -1303,6 +1285,11 @@ impl BatchScheduler {
         }
         let can_advance = pending.iter().skip(1).any(|item| {
             matches!(item, QueuedItem::Launch(_))
+                || matches!(
+                    item,
+                    QueuedItem::Prepare(request)
+                        if !active_preparations.contains(&request.preparation_lane())
+                )
                 || (allow_controls
                     && matches!(
                         item,
@@ -1319,6 +1306,19 @@ impl BatchScheduler {
         let preparation = pending.pop_front().expect("prepare front");
         pending.push_back(preparation);
         true
+    }
+
+    fn has_available_preparation(
+        pending: &VecDeque<QueuedItem>,
+        active_preparations: &HashSet<PreparationLane>,
+    ) -> bool {
+        pending.iter().any(|item| {
+            matches!(
+                item,
+                QueuedItem::Prepare(request)
+                    if !active_preparations.contains(&request.preparation_lane())
+            )
+        })
     }
 
     fn preparation_has_earlier_lane_member(
@@ -1428,7 +1428,7 @@ impl BatchScheduler {
         in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
         in_flight_control: &mut Option<PendingControl>,
         preparation_tx: &crossbeam::channel::Sender<PendingRequest>,
-        preparation_active: &mut bool,
+        active_preparations: &mut HashSet<PreparationLane>,
         page_size: u32,
         limits: SchedulerLimits,
         stats: &Arc<SchedulerStats>,
@@ -1446,9 +1446,14 @@ impl BatchScheduler {
             };
             match item {
                 QueuedItem::Prepare(_) => {
-                    if *preparation_active {
+                    let lane = match pending.front() {
+                        Some(QueuedItem::Prepare(request)) => request.preparation_lane(),
+                        _ => unreachable!(),
+                    };
+                    if active_preparations.contains(&lane) {
                         if Self::rotate_prepare_for_scheduler_work(
                             pending,
+                            active_preparations,
                             in_flight_launches.is_empty(),
                         ) {
                             progress = true;
@@ -1530,12 +1535,15 @@ impl BatchScheduler {
                     if preparation_tx.send(request).is_err() {
                         panic!("preparation worker stopped");
                     }
-                    *preparation_active = true;
+                    let inserted = active_preparations.insert(lane);
+                    debug_assert!(inserted, "preparation lane was already active");
                     progress = true;
                 }
                 QueuedItem::Launch(_) => {
                     if in_flight_launches.len() >= quorum::configured_max_in_flight() {
-                        if Self::rotate_launch_for_wave_work(pending, !*preparation_active, false) {
+                        let allow_preparation =
+                            Self::has_available_preparation(pending, active_preparations);
+                        if Self::rotate_launch_for_wave_work(pending, allow_preparation, false) {
                             progress = true;
                             continue;
                         }
@@ -1551,9 +1559,11 @@ impl BatchScheduler {
                         ) {
                             quorum::WaveDecision::Wait(hold) => {
                                 wait_hint = Some(hold);
+                                let allow_preparation =
+                                    Self::has_available_preparation(pending, active_preparations);
                                 if Self::rotate_launch_for_wave_work(
                                     pending,
-                                    !*preparation_active,
+                                    allow_preparation,
                                     in_flight_launches.is_empty(),
                                 ) {
                                     progress = true;
@@ -1701,12 +1711,6 @@ impl BatchScheduler {
                         };
                         match submitted {
                             Ok(completion) => {
-                                if super::sched_trace_enabled() {
-                                    super::sched_trace_write(format_args!(
-                                        "prelaunch submit operation={} pipeline={:?} credit={}",
-                                        operation, pipeline_id, credit_ready,
-                                    ));
-                                }
                                 *in_flight_control = Some(PendingControl {
                                     completion,
                                     logical_completion: Some(logical_completion),
@@ -2074,14 +2078,6 @@ impl BatchScheduler {
                             ) => {}
                             Ok(WorkItemAttemptOutcome::Retry) => {
                                 request.retry_count += 1;
-                                if super::sched_trace_enabled() {
-                                    super::sched_trace_write(format_args!(
-                                        "fire retry fire={} pipeline={:?} retry={}",
-                                        request.logical_fire_id,
-                                        request.pipeline_id,
-                                        request.retry_count,
-                                    ));
-                                }
                                 if request.completion.cancel_requested() {
                                     request
                                         .completion
@@ -2175,16 +2171,6 @@ impl BatchScheduler {
         else {
             return false;
         };
-        if super::sched_trace_enabled() {
-            super::sched_trace_write(format_args!(
-                "control retire operation={} ok={} credit={}",
-                operation,
-                result.is_ok(),
-                in_flight_control
-                    .as_ref()
-                    .is_some_and(|pending| pending.credit_ready),
-            ));
-        }
         if let Some(tracked) = in_flight_control
             .as_ref()
             .and_then(|pending| pending.tracked_completion.as_ref())
@@ -2325,6 +2311,75 @@ mod tests {
             single_token_mode: true,
             ..LaunchPlan::default()
         }
+    }
+
+    fn dummy_preparation_request(
+        pipeline_id: ProcessId,
+        preparation_order_key: u64,
+        instance_id: u64,
+    ) -> PendingRequest {
+        let preparation: LaunchPreparation = Box::new(|_| {
+            Ok(super::super::PreparedLaunch {
+                page_refs: Vec::new(),
+                last_page_len: 0,
+                kv_translation_version: 0,
+                copy_src: Vec::new(),
+                copy_dst: Vec::new(),
+            })
+        });
+        PendingRequest::direct(
+            dummy_launch(),
+            instance_id,
+            WorkItemCompletion::deferred_with_guard(None),
+            Vec::new(),
+            0,
+            Some(pipeline_id),
+            Some(preparation_order_key),
+            false,
+            None,
+            None,
+            Some(preparation),
+            None,
+        )
+    }
+
+    fn dispatch_test_preparations(
+        pending: &mut VecDeque<QueuedItem>,
+        preparation_tx: &crossbeam::channel::Sender<PendingRequest>,
+        active_preparations: &mut HashSet<PreparationLane>,
+    ) -> bool {
+        let limits = SchedulerLimits {
+            max_forward_requests: 64,
+            max_forward_tokens: 64,
+            max_page_refs: 64,
+        };
+        let mut driver = None;
+        let mut instances = HashMap::new();
+        let mut channels = HashSet::new();
+        let mut blocked_preparations = VecDeque::new();
+        let frozen_pipelines = HashSet::new();
+        let mut in_flight_launches = VecDeque::new();
+        let mut in_flight_control = None;
+        let stats = Arc::new(SchedulerStats::default());
+        let mut policy = quorum::WaitAllPolicy::new(limits.max_forward_requests, None);
+        BatchScheduler::dispatch_ready_items(
+            &mut driver,
+            &mut instances,
+            &mut channels,
+            pending,
+            &mut blocked_preparations,
+            &frozen_pipelines,
+            &mut in_flight_launches,
+            &mut in_flight_control,
+            preparation_tx,
+            active_preparations,
+            16,
+            limits,
+            &stats,
+            &mut policy,
+            false,
+        )
+        .0
     }
 
     fn chan(shape: Shape, dtype: DType, role: HostRole, seeded: bool) -> ChannelDecl {
@@ -3342,6 +3397,101 @@ mod tests {
         );
         assert!(request.preserves_inner_rows());
         assert!(request.requires_solo_submission());
+    }
+
+    #[test]
+    fn independent_preparation_lanes_queue_together() {
+        let first = dummy_preparation_request(ProcessId::new_v4(), 1, 41);
+        let second = dummy_preparation_request(ProcessId::new_v4(), 1, 41);
+        let expected = vec![first.preparation_lane(), second.preparation_lane()];
+        let mut pending = VecDeque::from([QueuedItem::Prepare(first), QueuedItem::Prepare(second)]);
+        let (preparation_tx, preparation_rx) = crossbeam::channel::unbounded();
+        let mut active_preparations = HashSet::new();
+
+        assert!(dispatch_test_preparations(
+            &mut pending,
+            &preparation_tx,
+            &mut active_preparations,
+        ));
+        assert!(pending.is_empty());
+        assert_eq!(
+            preparation_rx
+                .try_iter()
+                .map(|request| request.preparation_lane())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(active_preparations, expected.into_iter().collect());
+    }
+
+    #[test]
+    fn same_preparation_lane_queues_one_job_at_a_time() {
+        let pid = ProcessId::new_v4();
+        let first = dummy_preparation_request(pid, 7, 41);
+        let second = dummy_preparation_request(pid, 7, 41);
+        let first_fire = first.logical_fire_id;
+        let second_fire = second.logical_fire_id;
+        let lane = first.preparation_lane();
+        let mut pending = VecDeque::from([QueuedItem::Prepare(first), QueuedItem::Prepare(second)]);
+        let (preparation_tx, preparation_rx) = crossbeam::channel::unbounded();
+        let mut active_preparations = HashSet::new();
+
+        assert!(dispatch_test_preparations(
+            &mut pending,
+            &preparation_tx,
+            &mut active_preparations,
+        ));
+        let first = preparation_rx.try_recv().expect("first preparation queued");
+        assert_eq!(first.logical_fire_id, first_fire);
+        assert!(preparation_rx.try_recv().is_err());
+        assert_eq!(active_preparations, HashSet::from([lane]));
+        assert_eq!(pending.len(), 1);
+
+        let limits = SchedulerLimits {
+            max_forward_requests: 64,
+            max_forward_tokens: 64,
+            max_page_refs: 64,
+        };
+        let mut blocked_preparations = VecDeque::new();
+        let mut frozen_pipelines = HashSet::new();
+        let mut in_flight_control = None;
+        let instances = HashMap::new();
+        let mut stopping = false;
+        let mut policy = quorum::WaitAllPolicy::new(limits.max_forward_requests, None);
+        BatchScheduler::enqueue_item(
+            &mut pending,
+            &mut blocked_preparations,
+            &mut frozen_pipelines,
+            &mut in_flight_control,
+            &mut active_preparations,
+            &instances,
+            limits,
+            16,
+            &mut stopping,
+            &mut policy,
+            SchedulerItem::PreparationFinished {
+                request: first,
+                result: Err(LaunchPreparationError::Failed(
+                    "test preparation finished".to_string(),
+                )),
+            },
+        );
+        assert!(active_preparations.is_empty());
+
+        assert!(dispatch_test_preparations(
+            &mut pending,
+            &preparation_tx,
+            &mut active_preparations,
+        ));
+        assert_eq!(
+            preparation_rx
+                .try_recv()
+                .expect("second preparation queued after first finished")
+                .logical_fire_id,
+            second_fire
+        );
+        assert!(pending.is_empty());
+        assert_eq!(active_preparations, HashSet::from([lane]));
     }
 
     #[tokio::test(flavor = "current_thread")]

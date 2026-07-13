@@ -414,6 +414,12 @@ impl KvStore {
             );
             return;
         }
+        // In-place commits may defer owner compaction because their physical
+        // mapping is unchanged. Compact while the WorkingSet terminal is still
+        // the only exact anchor; leasing it first would retain the whole
+        // un-compacted owner chain as a cache root.
+        let freed = self.table.collect_backings();
+        self.recycle_backings(freed, epoch);
         let retain = match (self.table.terminal(ws), self.table.page_hash_at(ws, 0)) {
             (Ok(Some(root)), Ok(Some(_))) if max_roots > 0 => Some(root),
             _ => None,
@@ -664,6 +670,13 @@ impl KvStore {
                 PreparedTarget::InPlace { .. } => {}
             }
         }
+        const fn changes_mapping(target: &PreparedTarget) -> bool {
+            matches!(
+                target,
+                PreparedTarget::Cow { .. } | PreparedTarget::Fresh { .. }
+            )
+        }
+        let mapping_changed = prepared.targets.iter().any(changes_mapping);
         match prepared.cow_start {
             Some(cs) => self.table.replace_tail(ws, cs, pages)?,
             None if !pages.is_empty() => self.table.publish_appended(ws, pages)?,
@@ -685,9 +698,11 @@ impl KvStore {
             self.table.set_chain_state(ws, Some(state))?;
         }
 
-        self.invalidate_flat(ws);
-        let freed = self.table.collect_backings();
-        self.recycle_backings(freed, epoch);
+        if mapping_changed {
+            self.invalidate_flat(ws);
+            let freed = self.table.collect_backings();
+            self.recycle_backings(freed, epoch);
+        }
 
         // CAS index: canonical FULL pages (the fire path records their
         // page_hash) become content-addressable at their boundary chain
@@ -1048,15 +1063,16 @@ impl KvStore {
     }
 
     /// Contention-ladder rung 1: drop every cache-root lease no live
-    /// WorkingSet or in-flight fire reaches (pure cache — no work lost) and
-    /// collect. Returns the number of pages recycled (allocatable once
-    /// `epoch` retires).
+    /// WorkingSet or in-flight fire reaches, then sweep all unreachable
+    /// backings. The sweep also recovers old CoW owners whose final snapshot
+    /// pin retired on an in-place commit, where steady-state collection is
+    /// intentionally deferred. Returns the number of pages recycled
+    /// (allocatable once `epoch` retires).
     pub fn drop_unused_cache_leases(&mut self, epoch: u64) -> usize {
-        if self.table.drop_unused_cache_leases() == 0 {
-            return 0;
+        if self.table.drop_unused_cache_leases() != 0 {
+            let table = &self.table;
+            self.retained.retain(|n| table.is_cache_root(*n));
         }
-        let table = &self.table;
-        self.retained.retain(|n| table.is_cache_root(*n));
         let freed = self.table.collect_backings();
         let count = freed.len();
         self.recycle_backings(freed, epoch);

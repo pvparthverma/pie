@@ -76,7 +76,6 @@ struct Dispatch::Impl {
 
 struct StagedLane {
     std::size_t program = 0;
-    std::uint64_t instance_id = 0;
     BoundInstance* bound = nullptr;
     BoundInstance::CommitSnapshot* snapshot = nullptr;
     const std::vector<plan::StagePlan>* plans = nullptr;
@@ -86,6 +85,7 @@ struct StagedLane {
     std::array<std::vector<const plan::StagePlan*>, 4> phase_plans;
     std::vector<DeviceHostChannelTicket> tickets;
     DeviceHostChannelTicket* device_tickets = nullptr;
+    std::uint32_t device_ticket_offset = 0;
     std::uint32_t device_ticket_count = 0;
     std::unordered_set<std::uint32_t> prior_put_slots;
     std::unordered_set<std::uint32_t> prior_take_slots;
@@ -109,6 +109,9 @@ struct StagedLaunch::State {
     cudaStream_t stream = nullptr;
     std::vector<std::unique_ptr<StagedLane>> lanes;
     std::vector<std::uint64_t> touched_instances;
+    std::vector<DeviceHostChannelTicket> ticket_staging;
+    std::vector<PullValidateHostChannelLane> pull_staging;
+    DeviceHostChannelTicket* device_tickets = nullptr;
     std::uint32_t* device_layer = nullptr;
     cudaEvent_t source_ready = nullptr;
     cudaEvent_t phase_done[2] = {nullptr, nullptr};
@@ -127,11 +130,9 @@ StagedLaunch::~StagedLaunch() {
     if (state_->active && state_->stream != nullptr) {
         cudaStreamSynchronize(state_->stream);
     }
-    for (auto& lane : state_->lanes) {
-        if (lane != nullptr && lane->device_tickets != nullptr) {
-            cudaFree(lane->device_tickets);
-            lane->device_tickets = nullptr;
-        }
+    if (state_->device_tickets != nullptr) {
+        cudaFree(state_->device_tickets);
+        state_->device_tickets = nullptr;
     }
     if (state_->device_layer != nullptr) {
         cudaFree(state_->device_layer);
@@ -178,8 +179,6 @@ struct NotifyContext {
         PieTerminalCell* terminal_cell = nullptr;
         std::uint32_t* commit_host = nullptr;
         bool poison = false;
-        std::uint64_t instance_id = 0;
-        std::vector<DeviceHostChannelTicket> tickets;
         std::vector<EndpointUpdate> published;
         std::vector<EndpointUpdate> consumed;
         std::vector<EndpointUpdate> poisoned;
@@ -219,32 +218,6 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
             entry.commit_host != nullptr && *(entry.commit_host) != 0;
         const bool failed = entry.poison;
         const bool retry = !failed && !committed;
-        if ((retry || committed) &&
-            std::getenv("PIE_CHANNEL_RETRY_TRACE") != nullptr) {
-            std::fprintf(
-                stderr,
-                "[channel-%s] instance=%llu tickets=%zu\n",
-                retry ? "retry" : "commit",
-                static_cast<unsigned long long>(entry.instance_id),
-                entry.tickets.size());
-            for (const auto& ticket : entry.tickets) {
-                const std::uint64_t head =
-                    std::atomic_ref<std::uint64_t>(ticket.words[0]).load(
-                        std::memory_order_acquire);
-                const std::uint64_t tail =
-                    std::atomic_ref<std::uint64_t>(ticket.words[1]).load(
-                        std::memory_order_acquire);
-                std::fprintf(
-                    stderr,
-                    "  slot=%u flags=%x head=%llu/%llu tail=%llu/%llu\n",
-                    ticket.slot,
-                    ticket.flags,
-                    static_cast<unsigned long long>(head),
-                    static_cast<unsigned long long>(ticket.expected_head),
-                    static_cast<unsigned long long>(tail),
-                    static_cast<unsigned long long>(ticket.expected_tail));
-            }
-        }
         if (committed) {
             for (const auto& update : entry.published) {
                 const std::uint64_t actual =
@@ -1064,9 +1037,11 @@ void execute_declared_phase(
             const plan::StagePlan* plan = nullptr;
             const generated::FusedStageExecutable* executable = nullptr;
             GroupedLaneBinding binding;
+            std::vector<std::uint32_t> topology;
             bool complete = false;
         };
         std::vector<Task> tasks;
+        tasks.reserve(launch.lanes.size());
         for (auto& lane_ptr : launch.lanes) {
             StagedLane& lane = *lane_ptr;
             if (occurrence >= lane.phase_plans[phase].size()) continue;
@@ -1114,6 +1089,7 @@ void execute_declared_phase(
                 .executable =
                     lane.generated_program->stages[stage_index].get(),
                 .binding = binding,
+                .topology = channel_alias_topology(binding),
             });
         }
 
@@ -1123,14 +1099,18 @@ void execute_declared_phase(
             std::vector<GroupedLaneBinding> bindings;
         };
         std::vector<ExecutionGroup> groups;
+        groups.reserve(tasks.size());
         for (std::size_t first_index = 0;
              first_index < tasks.size();
              ++first_index) {
             if (tasks[first_index].complete) continue;
             Task& first = tasks[first_index];
-            std::vector<Task*> members{&first};
-            std::vector<GroupedLaneBinding> bindings{first.binding};
-            const auto topology = channel_alias_topology(first.binding);
+            std::vector<Task*> members;
+            std::vector<GroupedLaneBinding> bindings;
+            members.reserve(tasks.size() - first_index);
+            bindings.reserve(tasks.size() - first_index);
+            members.push_back(&first);
+            bindings.push_back(first.binding);
             std::string reason;
             if (!grouped_stage_supported(bindings, &reason)) {
                 throw std::runtime_error(
@@ -1145,13 +1125,13 @@ void execute_declared_phase(
                     next.plan->signature_hash !=
                         first.plan->signature_hash ||
                     next.plan->signature != first.plan->signature ||
-                    channel_alias_topology(next.binding) != topology) {
+                    next.topology != first.topology) {
                     continue;
                 }
-                auto proposed = bindings;
-                proposed.push_back(next.binding);
+                bindings.push_back(next.binding);
                 reason.clear();
-                if (!grouped_stage_supported(proposed, &reason)) {
+                if (!grouped_stage_supported(bindings, &reason)) {
+                    bindings.pop_back();
                     if (reason.find("shared") != std::string::npos) {
                         std::lock_guard<std::mutex> lock(
                             launch.owner->stats_mutex);
@@ -1160,7 +1140,6 @@ void execute_declared_phase(
                     }
                     continue;
                 }
-                bindings = std::move(proposed);
                 members.push_back(&next);
             }
             for (Task* member : members) member->complete = true;
@@ -1339,6 +1318,8 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     const std::size_t count = view.ptir_program_hashes.size();
     std::unordered_map<std::uint64_t, std::size_t> fire_counts;
     state.lanes.reserve(count);
+    state.ticket_staging.reserve(view.channel_expected_head.size());
+    state.pull_staging.reserve(count);
     for (std::size_t program = 0; program < count; ++program) {
         const std::uint64_t instance_id =
             view.ptir_program_instances.data()[program];
@@ -1350,7 +1331,6 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
         auto lane = std::make_unique<StagedLane>();
         const std::size_t instance_occurrence = fire_counts[instance_id]++;
         lane->program = program;
-        lane->instance_id = instance_id;
         lane->bound = &bound;
         lane->snapshot =
             &commit_snapshot(bound, instance_occurrence);
@@ -1376,9 +1356,6 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
         CUDA_CHECK(cudaStreamWaitEvent(stream, bound.publish_done, 0));
         const std::uint32_t initial_commit =
             instance_occurrence == 0 ? 1u : 0u;
-        CUDA_CHECK(cudaMemcpyAsync(
-            lane->snapshot->device, &initial_commit, sizeof(initial_commit),
-            cudaMemcpyHostToDevice, stream));
         lane->tickets =
             build_channel_tickets(view, program, bound, impl_->channels);
         if (impl_->force_retry_launches_remaining.exchange(
@@ -1401,15 +1378,43 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
                     1, std::memory_order_relaxed);
             }
         }
-        lane->device_tickets = launch_pull_validate_host_channels(
-            lane->tickets,
-            bound.instance->view().d_full(),
-            lane->snapshot->device,
-            stream);
+        const std::size_t max_ticket_count =
+            std::numeric_limits<std::uint32_t>::max();
+        if (state.ticket_staging.size() > max_ticket_count ||
+            lane->tickets.size() >
+                max_ticket_count - state.ticket_staging.size()) {
+            throw std::runtime_error(
+                "PTIR host channel ticket batch exceeds u32 capacity");
+        }
+        lane->device_ticket_offset =
+            static_cast<std::uint32_t>(state.ticket_staging.size());
         lane->device_ticket_count =
             static_cast<std::uint32_t>(lane->tickets.size());
+        state.ticket_staging.insert(
+            state.ticket_staging.end(),
+            lane->tickets.begin(),
+            lane->tickets.end());
+        state.pull_staging.push_back(PullValidateHostChannelLane{
+            .full = bound.instance->view().d_full(),
+            .pass_commit = lane->snapshot->device,
+            .ticket_offset = lane->device_ticket_offset,
+            .ticket_count = lane->device_ticket_count,
+            .initial_commit = initial_commit,
+        });
         state.touched_instances.push_back(instance_id);
         state.lanes.push_back(std::move(lane));
+    }
+    state.device_tickets = launch_pull_validate_host_channels_batch(
+        state.ticket_staging,
+        state.pull_staging,
+        stream);
+    if (state.device_tickets != nullptr) {
+        for (auto& lane : state.lanes) {
+            if (lane->device_ticket_count != 0) {
+                lane->device_tickets =
+                    state.device_tickets + lane->device_ticket_offset;
+            }
+        }
     }
     const bool stateful_rs = rs_launch_requires_readiness_settlement(
         view.rs_slot_ids.size(),
@@ -1669,7 +1674,6 @@ bool Dispatch::finish(
             }
         }
     }
-
     try {
         execute_declared_phase(
             state,
@@ -1685,23 +1689,16 @@ bool Dispatch::finish(
         state.failed = true;
         throw;
     }
-
     cudaStream_t callback_stream = stream;
     auto notify = std::make_unique<NotifyContext>();
     if (runtime != nullptr) notify->runtime = *runtime;
     notify->completion = completion;
     notify->impl = impl_.get();
     notify->entries.reserve(program_count);
-    const bool batch_settlement =
-        std::getenv("PIE_DISABLE_BATCH_SETTLEMENT") == nullptr;
     notify->commit_lanes.reserve(program_count);
     for (auto& lane_ptr : state.lanes) {
         StagedLane& lane = *lane_ptr;
         PtirInstance& instance = *lane.bound->instance;
-        if (!batch_settlement) {
-            instance.finalize_commit(stream, lane.snapshot->device);
-            continue;
-        }
         ChannelView& channel_view = instance.view();
         notify->commit_lanes.push_back(CommitBumpLane{
             .full = channel_view.d_full(),
@@ -1715,9 +1712,7 @@ bool Dispatch::finish(
             .commit = lane.snapshot->device,
         });
     }
-    if (batch_settlement) {
-        launch_commit_bump_batch(notify->commit_lanes, stream);
-    }
+    launch_commit_bump_batch(notify->commit_lanes, stream);
     notify->settlement_lanes.reserve(program_count);
     for (auto& lane_ptr : state.lanes) {
         StagedLane& lane = *lane_ptr;
@@ -1783,31 +1778,7 @@ bool Dispatch::finish(
             settlement.consume.slots[index] =
                 output_slots[index];
         }
-        if (batch_settlement) {
-            notify->settlement_lanes.push_back(settlement);
-        } else {
-            if (!output_slots.empty()) {
-                launch_consume_if_committed(
-                    bound.instance->view().d_full(),
-                    bound.instance->view().d_head(),
-                    bound.instance->view().d_cap1(),
-                    lane.snapshot->device,
-                    output_slots.data(),
-                    static_cast<std::uint32_t>(
-                        output_slots.size()),
-                    callback_stream);
-            }
-            launch_publish_host_channel_actuals(
-                lane.device_tickets,
-                lane.device_ticket_count,
-                lane.snapshot->device,
-                callback_stream);
-            if (lane.device_tickets != nullptr) {
-                CUDA_CHECK(cudaFreeAsync(
-                    lane.device_tickets, callback_stream));
-                lane.device_tickets = nullptr;
-            }
-        }
+        notify->settlement_lanes.push_back(settlement);
         CUDA_CHECK(cudaMemcpyAsync(
             lane.snapshot->host,
             lane.snapshot->device,
@@ -1834,29 +1805,21 @@ bool Dispatch::finish(
             .terminal_cell = view.terminal_cells.data()[lane.program],
             .commit_host = lane.snapshot->host,
             .poison = false,
-            .instance_id = lane.instance_id,
-            .tickets =
-                std::getenv("PIE_CHANNEL_RETRY_TRACE") != nullptr
-                ? lane.tickets
-                : std::vector<DeviceHostChannelTicket>{},
             .published = std::move(published),
             .consumed = std::move(consumed),
             .poisoned = std::move(poisoned),
         });
     }
-    if (batch_settlement) {
-        launch_settle_host_channels_batch(
-            notify->settlement_lanes, callback_stream);
-        for (auto& lane_ptr : state.lanes) {
-            StagedLane& lane = *lane_ptr;
-            if (lane.device_tickets != nullptr) {
-                CUDA_CHECK(cudaFreeAsync(
-                    lane.device_tickets, callback_stream));
-                lane.device_tickets = nullptr;
-            }
+    launch_settle_host_channels_batch(
+        notify->settlement_lanes, callback_stream);
+    if (state.device_tickets != nullptr) {
+        CUDA_CHECK(cudaFreeAsync(
+            state.device_tickets, callback_stream));
+        state.device_tickets = nullptr;
+        for (auto& lane : state.lanes) {
+            lane->device_tickets = nullptr;
         }
     }
-
     std::sort(
         state.touched_instances.begin(),
         state.touched_instances.end());
@@ -1899,13 +1862,16 @@ void Dispatch::abort(
                 cudaMemcpyHostToDevice,
                 stream);
         }
-        if (lane->device_tickets != nullptr) {
-            cudaFreeAsync(lane->device_tickets, stream);
-            lane->device_tickets = nullptr;
-        }
         if (lane->bound != nullptr &&
             lane->bound->publish_done != nullptr) {
             cudaEventRecord(lane->bound->publish_done, stream);
+        }
+    }
+    if (state.device_tickets != nullptr) {
+        cudaFreeAsync(state.device_tickets, stream);
+        state.device_tickets = nullptr;
+        for (auto& lane : state.lanes) {
+            lane->device_tickets = nullptr;
         }
     }
     if (state.device_layer != nullptr) {
