@@ -38,11 +38,6 @@ def gpu_snapshot() -> dict[str, Any]:
         f"--query-gpu={','.join(fields)}",
         "--format=csv,noheader,nounits",
     ]
-    environment = os.environ.copy()
-    environment_overrides: dict[str, str] = {}
-    if engine == "pie":
-        environment_overrides["PIE_KV_CACHE_ROOTS_MAX"] = "0"
-        environment.update(environment_overrides)
     try:
         output = subprocess.check_output(command, text=True).strip().splitlines()
         return {
@@ -106,6 +101,11 @@ def run_engine(
         str(output),
         *arguments,
     ]
+    environment = os.environ.copy()
+    environment_overrides: dict[str, str] = {}
+    if engine == "pie":
+        environment_overrides["PIE_KV_CACHE_ROOTS_MAX"] = "0"
+        environment.update(environment_overrides)
     before = gpu_snapshot()
     started = datetime.now(timezone.utc).isoformat()
     begin = time.monotonic()
