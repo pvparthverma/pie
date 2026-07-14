@@ -553,7 +553,9 @@ class Context::Impl {
             for (const InstanceRecord* member : members) {
                 const ProgramRecord& program =
                     *registry_.find_program(member->program_id);
-                if (interp::is_device_geometry_trace(program.plan.trace)) ++device_geometry_count;
+                if (interp::requires_descriptor_resolution(program.plan.trace)) {
+                    ++device_geometry_count;
+                }
             }
             if (device_geometry_count > 1) {
                 std::cerr << "[pie-driver-metal] launch: " << device_geometry_count
@@ -1690,7 +1692,8 @@ class Context::Impl {
         desc.sequence_id = member.instance_id;
 
         pie_native::ptir::FireGeometry resolved;
-        const bool device_geometry = interp::is_device_geometry_trace(program.plan.trace);
+        const bool device_geometry =
+            interp::requires_descriptor_resolution(program.plan.trace);
         if (device_geometry) {
             const interp::GeometryResolveResult resolution =
                 interp::resolve_fire_geometry_typed(

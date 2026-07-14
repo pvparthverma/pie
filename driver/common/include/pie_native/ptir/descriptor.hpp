@@ -39,6 +39,46 @@ inline bool is_device_geometry_trace(const Trace& trace) {
     return dims.size() == 2 && dims[1] > 1;
 }
 
+inline bool stage_puts_channel(const Trace& trace, ChannelId channel) {
+    for (const Stage& stage : trace.stages) {
+        for (const ChannelPut& put : stage.puts) {
+            if (put.channel == channel) return true;
+        }
+    }
+    return false;
+}
+
+// A single-lane decode can own its complete explicit geometry without using
+// the beam page-lease protocol. Once every required descriptor channel is
+// re-published by the program, later fires must resolve the live/pending cells
+// instead of replaying the host-side seed geometry.
+inline bool is_loop_carried_explicit_geometry_trace(const Trace& trace) {
+    constexpr std::uint8_t required[] = {
+        kPortEmbedTokens,
+        kPortPositions,
+        kPortPages,
+        kPortPageIndptr,
+        kPortKvLen,
+        kPortWSlot,
+        kPortWOff,
+    };
+    for (const std::uint8_t port : required) {
+        bool produced = false;
+        for (const PortBinding& binding : trace.ports) {
+            if (binding.port != port || binding.is_const) continue;
+            produced = stage_puts_channel(trace, binding.channel);
+            break;
+        }
+        if (!produced) return false;
+    }
+    return true;
+}
+
+inline bool requires_descriptor_resolution(const Trace& trace) {
+    return is_device_geometry_trace(trace) ||
+           is_loop_carried_explicit_geometry_trace(trace);
+}
+
 inline std::uint32_t last_page_len(
     std::uint32_t length,
     std::uint32_t page_size) {

@@ -103,6 +103,25 @@ int main() {
         Trace t = make_trace(1, {{kPortPositions, 0, true}});
         expect(!is_device_geometry_trace(t), "const Positions port does not trigger device geometry");
     }
+    {
+        Trace t = make_trace(7, {{kPortEmbedTokens, 0, false},
+                                 {kPortPositions, 1, false},
+                                 {kPortPages, 2, false},
+                                 {kPortPageIndptr, 3, false},
+                                 {kPortKvLen, 4, false},
+                                 {kPortWSlot, 5, false},
+                                 {kPortWOff, 6, false}});
+        cptir::Stage stage;
+        for (cptir::ChannelId channel = 0; channel < 7; ++channel) {
+            stage.puts.push_back({channel, 0});
+        }
+        t.stages.push_back(std::move(stage));
+        expect(
+            !is_device_geometry_trace(t) &&
+                is_loop_carried_explicit_geometry_trace(t) &&
+                requires_descriptor_resolution(t),
+            "loop-carried explicit single-lane geometry resolves in the driver");
+    }
 
     std::printf("[resolve_fire_geometry]\n");
 

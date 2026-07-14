@@ -2601,7 +2601,7 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
         const std::uint64_t iid =
             view.ptir_program_instances.data()[p];
         auto it = s.instances.find(iid);
-        if (!is_device_geometry_trace(*it->second.trace)) continue;
+        if (!requires_descriptor_resolution(*it->second.trace)) continue;
         std::string value_error;
         if (!it->second.instance->writer_inputs_available(&value_error)) {
             throw RetryableLaunchError(value_error);
@@ -2631,7 +2631,7 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
             view.ptir_program_instances.data()[p];
         auto it = s.instances.find(iid);
         const Trace* trace = it->second.trace;
-        if (!is_device_geometry_trace(*trace)) continue;
+        if (!requires_descriptor_resolution(*trace)) continue;
         const std::unordered_set<std::uint32_t>* pending_slots =
             staged == nullptr
                 ? nullptr
@@ -2698,7 +2698,7 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
         const std::uint64_t iid = view.ptir_program_instances.data()[p];
         auto it = s.instances.find(iid);
         const Trace* trace = it->second.trace;
-        if (!is_device_geometry_trace(*trace)) continue;
+        if (!requires_descriptor_resolution(*trace)) continue;
 
         const std::unordered_set<std::uint32_t>* pending_slots = nullptr;
         if (staged != nullptr) {
