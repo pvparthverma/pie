@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -46,6 +47,7 @@ struct FusedRegionExecutable {
 };
 
 struct FusedStageExecutable {
+    std::uint64_t runtime_id = 0;
     std::uint64_t signature_hash = 0;
     std::vector<std::uint8_t> signature;
     std::vector<std::shared_ptr<FusedRegionExecutable>> regions;
@@ -233,6 +235,23 @@ class ModuleCache {
             program->stages.push_back(std::move(stage));
         }
 
+        if (!staged_entries.empty()) {
+            const std::uint64_t count =
+                static_cast<std::uint64_t>(staged_entries.size());
+            if (next_stage_runtime_id_ == 0 ||
+                count - 1 >
+                    std::numeric_limits<std::uint64_t>::max() -
+                        next_stage_runtime_id_) {
+                failure_kind = CompileFailureKind::Retryable;
+                error = "CUDA fused stage runtime identities are exhausted";
+                return nullptr;
+            }
+            std::uint64_t runtime_id = next_stage_runtime_id_;
+            for (auto& [_, stage] : staged_entries) {
+                stage->runtime_id = runtime_id++;
+            }
+            next_stage_runtime_id_ = runtime_id;
+        }
         for (auto& [key, stage] : staged_entries) {
             stages_.emplace(std::move(key), std::move(stage));
         }
@@ -786,6 +805,7 @@ class ModuleCache {
     std::unordered_map<std::uint64_t, std::shared_ptr<FusedProgramExecutable>>
         programs_;
     std::unordered_map<std::string, std::string> negative_stages_;
+    std::uint64_t next_stage_runtime_id_ = 1;
     std::filesystem::path disk_cache_directory_;
     inline static std::atomic<std::uint64_t> disk_cache_nonce_{0};
     ModuleCacheStats stats_{};

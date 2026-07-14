@@ -112,39 +112,6 @@ class PinnedUploadStaging {
     std::size_t next_slot_ = 0;
 };
 
-struct PinnedUploadKey {
-    const FusedStageExecutable* executable = nullptr;
-    cudaStream_t stream = nullptr;
-
-    bool operator==(const PinnedUploadKey&) const = default;
-};
-
-struct PinnedUploadKeyHash {
-    std::size_t operator()(const PinnedUploadKey& key) const noexcept {
-        const std::size_t executable =
-            std::hash<const void*>{}(key.executable);
-        const std::size_t stream =
-            std::hash<const void*>{}(key.stream);
-        return executable ^ (stream + 0x9e3779b9u +
-                             (executable << 6) + (executable >> 2));
-    }
-};
-
-inline PinnedUploadStaging& metadata_upload_staging(
-    const FusedStageExecutable& executable,
-    cudaStream_t stream) {
-    static thread_local std::unordered_map<
-        PinnedUploadKey,
-        std::unique_ptr<PinnedUploadStaging>,
-        PinnedUploadKeyHash> staging;
-    const PinnedUploadKey key{&executable, stream};
-    auto [it, inserted] = staging.try_emplace(key);
-    if (inserted) {
-        it->second = std::make_unique<PinnedUploadStaging>();
-    }
-    return *it->second;
-}
-
 inline std::size_t align_generated(std::size_t value) {
     return (value + 255) / 256 * 256;
 }
@@ -208,6 +175,75 @@ inline void upload_generated(
 }
 
 }  // namespace detail
+
+class GeneratedRuntimeContext {
+  public:
+    GeneratedRuntimeContext() = default;
+    GeneratedRuntimeContext(const GeneratedRuntimeContext&) = delete;
+    GeneratedRuntimeContext& operator=(const GeneratedRuntimeContext&) = delete;
+
+    detail::PinnedUploadStaging& metadata_staging(
+        std::uint64_t runtime_id,
+        cudaStream_t stream) {
+        if (runtime_id == 0) {
+            throw std::runtime_error(
+                "generated executable has no runtime identity");
+        }
+        const Key key{runtime_id, stream};
+        const auto found = entries_.find(key);
+        if (found != entries_.end()) {
+            found->second.last_use = ++clock_;
+            return *found->second.staging;
+        }
+        if (entries_.size() >= kMaximumEntries) {
+            const auto victim = std::min_element(
+                entries_.begin(), entries_.end(),
+                [](const auto& left, const auto& right) {
+                    return left.second.last_use <
+                        right.second.last_use;
+                });
+            entries_.erase(victim);
+        }
+        Entry entry{
+            std::make_unique<detail::PinnedUploadStaging>(),
+            ++clock_,
+        };
+        auto [inserted, _] =
+            entries_.emplace(key, std::move(entry));
+        return *inserted->second.staging;
+    }
+
+    void clear() { entries_.clear(); }
+    std::size_t size() const noexcept { return entries_.size(); }
+
+  private:
+    static constexpr std::size_t kMaximumEntries = 1024;
+
+    struct Key {
+        std::uint64_t runtime_id = 0;
+        cudaStream_t stream = nullptr;
+        bool operator==(const Key&) const = default;
+    };
+
+    struct KeyHash {
+        std::size_t operator()(const Key& key) const noexcept {
+            const std::size_t runtime =
+                std::hash<std::uint64_t>{}(key.runtime_id);
+            const std::size_t stream =
+                std::hash<const void*>{}(key.stream);
+            return runtime ^ (stream + 0x9e3779b9u +
+                              (runtime << 6) + (runtime >> 2));
+        }
+    };
+
+    struct Entry {
+        std::unique_ptr<detail::PinnedUploadStaging> staging;
+        std::uint64_t last_use = 0;
+    };
+
+    std::unordered_map<Key, Entry, KeyHash> entries_;
+    std::uint64_t clock_ = 0;
+};
 
 static __global__ void k_generated_scan_f32(
     const PtirLaneTableHeader* header,
@@ -447,6 +483,7 @@ generated_compact_argmax_value(
 inline GroupedLaunchResult run_generated_stage(
     const std::vector<GroupedLaneBinding>& lanes,
     const FusedStageExecutable& executable,
+    GeneratedRuntimeContext& runtime,
     cudaStream_t stream,
     GroupedExecutionOptions options = {}) {
     if (lanes.empty()) {
@@ -947,7 +984,7 @@ inline GroupedLaunchResult run_generated_stage(
         reserve_segment(
             host_intrinsic_offsets.size(), sizeof(std::uint32_t));
     auto& metadata_staging =
-        detail::metadata_upload_staging(executable, stream);
+        runtime.metadata_staging(executable.runtime_id, stream);
     const detail::PinnedUploadLease metadata_lease =
         metadata_staging.acquire(metadata_bytes);
     std::uint8_t* host_metadata = metadata_lease.data;

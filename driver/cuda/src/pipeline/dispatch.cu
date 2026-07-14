@@ -74,6 +74,7 @@ struct Dispatch::Impl {
     ~Impl();
     PtirProgramCache cache;
     generated::ModuleCache fused_modules;
+    generated::GeneratedRuntimeContext generated_runtime;
     DeviceChannelRegistry channels;
     std::unordered_map<std::uint64_t, BoundInstance> instances;
     std::vector<cudaEvent_t> available_publish_events;
@@ -778,6 +779,7 @@ Dispatch::~Dispatch() {
     for (cudaStream_t stream : impl_->signature_streams) {
         if (stream != nullptr) CUDA_CHECK(cudaStreamSynchronize(stream));
     }
+    impl_->generated_runtime.clear();
     CUDA_CHECK(cudaStreamSynchronize(
         sampling_ir::FrameCarrierEngine::instance().copy_stream()));
     for (const auto& context : impl_->settlement_arenas) {
@@ -1434,6 +1436,7 @@ void execute_declared_phase(
                 generated::run_generated_stage(
                     group.bindings,
                     *first.executable,
+                    launch.owner->generated_runtime,
                     target_stream,
                     execution_options);
             if (result.device_tickets != nullptr) {
