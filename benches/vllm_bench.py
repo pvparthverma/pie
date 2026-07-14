@@ -170,7 +170,7 @@ def run(args: argparse.Namespace):
                     "max_num_batched_tokens": args.max_num_batched_tokens,
                     "tensor_parallel_size": args.tp_size,
                     "max_model_len": args.max_model_len,
-                    "enable_prefix_caching": False,
+                    "enable_prefix_caching": args.prefix_caching,
                     "disable_log_stats": False,
                     **llm_kwargs,
                 },
@@ -186,7 +186,7 @@ def run(args: argparse.Namespace):
         max_num_batched_tokens=args.max_num_batched_tokens,
         tensor_parallel_size=args.tp_size,
         max_model_len=args.max_model_len,
-        enable_prefix_caching=False,
+        enable_prefix_caching=args.prefix_caching,
         disable_log_stats=False,
         **llm_kwargs,
     )
@@ -246,7 +246,7 @@ def run(args: argparse.Namespace):
         results=results,
         wall_s=wall,
         config={
-            "enable_prefix_caching": False,
+            "enable_prefix_caching": args.prefix_caching,
             "max_num_seqs": max_num_seqs,
             "max_num_batched_tokens": args.max_num_batched_tokens,
             "attention_backend": args.attention_backend,
@@ -271,6 +271,11 @@ def main() -> None:
     for sp in parser._subparsers._group_actions[0].choices.values():
         sp.add_argument("--attention-backend", default=None)
         sp.add_argument("--enforce-eager", action="store_true")
+        sp.add_argument(
+            "--prefix-caching",
+            action=argparse.BooleanOptionalAction,
+            default=False,
+        )
         sp.add_argument("--max-num-batched-tokens", type=int, default=None)
         sp.add_argument(
             "--speculative-config",

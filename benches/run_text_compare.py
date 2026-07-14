@@ -17,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from common import BENCH_PROMPT, BENCH_SYSTEM
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 
@@ -85,18 +87,20 @@ def resolve_executable(value: str) -> str:
 
 def run_engine(
     engine: str,
+    mode: str,
     python: str,
     output: Path,
     log: Path,
     arguments: list[str],
     expected_requests: int,
     expected_output_tokens: int,
+    prefix_caching: bool,
 ) -> dict[str, Any]:
     script = "pie_bench.py" if engine == "pie" else "vllm_bench.py"
     command = [
         python,
         str(HERE / script),
-        "tput",
+        mode,
         "--json-out",
         str(output),
         *arguments,
@@ -104,7 +108,10 @@ def run_engine(
     environment = os.environ.copy()
     environment_overrides: dict[str, str] = {}
     if engine == "pie":
-        environment_overrides["PIE_KV_CACHE_ROOTS_MAX"] = "0"
+        if prefix_caching:
+            environment.pop("PIE_KV_CACHE_ROOTS_MAX", None)
+        else:
+            environment_overrides["PIE_KV_CACHE_ROOTS_MAX"] = "0"
         environment.update(environment_overrides)
     before = gpu_snapshot()
     started = datetime.now(timezone.utc).isoformat()
@@ -162,15 +169,28 @@ def run_engine(
 
 
 def common_arguments(args: argparse.Namespace) -> list[str]:
+    requests = (
+        ["--requests", str(args.requests)]
+        if args.mode == "latency"
+        else [
+            "--num-requests",
+            str(args.num_requests),
+            "--concurrency",
+            str(args.concurrency),
+        ]
+    )
     return [
+        *requests,
         "--model",
         args.model,
-        "--num-requests",
-        str(args.num_requests),
-        "--concurrency",
-        str(args.concurrency),
+        "--prompt",
+        args.prompt,
+        "--system",
+        args.system,
         "--max-tokens",
         str(args.max_tokens),
+        "--max-model-len",
+        str(args.max_model_len),
         "--warmup",
         str(args.warmup),
         "--temperature",
@@ -187,21 +207,25 @@ def common_arguments(args: argparse.Namespace) -> list[str]:
 
 
 def print_summary(aggregate: dict[str, Any]) -> None:
+    latency = aggregate["configuration"]["mode"] == "latency"
     print("\n" + "=" * 78)
-    print(f"{'engine':<12}{'median tok/s':>16}{'MAD':>14}{'min':>14}{'max':>14}")
+    metric = "latency_p50_ms" if latency else "output_tok_per_s"
+    label = "median p50 ms" if latency else "median tok/s"
+    print(f"{'engine':<12}{label:>16}{'MAD':>14}{'min':>14}{'max':>14}")
     print("-" * 78)
     for engine, stats in aggregate["engines"].items():
-        throughput = stats["output_tok_per_s"]
+        values = stats[metric]
         print(
-            f"{engine:<12}{throughput['median']:>16.2f}"
-            f"{throughput['mad']:>14.2f}{throughput['min']:>14.2f}"
-            f"{throughput['max']:>14.2f}"
+            f"{engine:<12}{values['median']:>16.2f}"
+            f"{values['mad']:>14.2f}{values['min']:>14.2f}"
+            f"{values['max']:>14.2f}"
         )
     if "pie_over_vllm" in aggregate:
         ratio = aggregate["pie_over_vllm"]
         print("-" * 78)
+        ratio_label = "Pie speedup" if latency else "Pie/vLLM"
         print(
-            f"{'Pie/vLLM':<12}{ratio['median'] * 100:>15.2f}%"
+            f"{ratio_label:<12}{ratio['median'] * 100:>15.2f}%"
             f"{ratio['mad'] * 100:>13.2f}%"
             f"{ratio['min'] * 100:>13.2f}%"
             f"{ratio['max'] * 100:>13.2f}%"
@@ -213,11 +237,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Repeated, alternating Pie/vLLM text throughput comparison"
     )
+    parser.add_argument("--mode", choices=["tput", "latency"], default="tput")
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
     parser.add_argument("--inferlet-dir")
+    parser.add_argument("--prompt", default=BENCH_PROMPT)
+    parser.add_argument("--system", default=BENCH_SYSTEM)
+    parser.add_argument("--requests", type=int, default=16)
     parser.add_argument("--num-requests", type=int, default=256)
     parser.add_argument("--concurrency", type=int, default=64)
     parser.add_argument("--max-tokens", type=int, default=256)
+    parser.add_argument("--max-model-len", type=int, default=2048)
     parser.add_argument("--warmup", type=int, default=2)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--top-p", type=float, default=1.0)
@@ -226,6 +255,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--unique-prompts", action=argparse.BooleanOptionalAction, default=True
+    )
+    parser.add_argument(
+        "--prefix-caching", action=argparse.BooleanOptionalAction, default=False
     )
     parser.add_argument("--gpu-mem-util", type=float, default=0.9)
     parser.add_argument("--cpu-affinity", default="auto")
@@ -244,9 +276,11 @@ def main() -> None:
     args = parser.parse_args()
     numeric_ranges = {
         "--repetitions": (args.repetitions, 1),
+        "--requests": (args.requests, 1),
         "--num-requests": (args.num_requests, 1),
         "--concurrency": (args.concurrency, 1),
         "--max-tokens": (args.max_tokens, 1),
+        "--max-model-len": (args.max_model_len, 1),
         "--warmup": (args.warmup, 0),
     }
     for name, (value, minimum) in numeric_ranges.items():
@@ -288,7 +322,8 @@ def main() -> None:
         parser.error(f"run directory already exists: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
     common = common_arguments(args)
-    engine_args = {"vllm": common}
+    prefix_flag = "--prefix-caching" if args.prefix_caching else "--no-prefix-caching"
+    engine_args = {"vllm": [*common, prefix_flag]}
     if "pie" in engines:
         engine_args["pie"] = [
             *common,
@@ -313,6 +348,7 @@ def main() -> None:
             parser.error(f"{engine} interpreter does not exist: {pythons[engine]}")
 
     runs: list[dict[str, Any]] = []
+    expected_requests = args.requests if args.mode == "latency" else args.num_requests
     for repetition in range(args.repetitions):
         order = engines
         if len(engines) == 2:
@@ -321,12 +357,14 @@ def main() -> None:
             stem = f"{repetition + 1:02d}-{position + 1}-{engine}"
             run = run_engine(
                 engine,
+                args.mode,
                 pythons[engine],
                 output_dir / f"{stem}.json",
                 output_dir / f"{stem}.log",
                 engine_args[engine],
-                args.num_requests,
+                expected_requests,
                 args.max_tokens,
+                args.prefix_caching,
             )
             run["repetition"] = repetition + 1
             run["position"] = position + 1
@@ -390,6 +428,13 @@ def main() -> None:
                 [run["summary"]["wall_s"] for run in selected]
             ),
         }
+        latencies = [
+            run["summary"]["latency_p50_ms"]
+            for run in selected
+            if run["summary"]["latency_p50_ms"] is not None
+        ]
+        if latencies:
+            aggregate["engines"][engine]["latency_p50_ms"] = distribution(latencies)
     if len(engines) == 2:
         ratios = []
         for repetition in range(1, args.repetitions + 1):
@@ -410,16 +455,22 @@ def main() -> None:
                 - vllm["summary"]["prompt_tokens"]
             )
             if prompt_delta > (
-                args.max_prompt_token_delta_per_request * args.num_requests
+                args.max_prompt_token_delta_per_request * expected_requests
             ):
                 raise RuntimeError(
                     f"repetition {repetition} prompt-token delta {prompt_delta} "
                     "exceeds the configured limit"
                 )
-            ratios.append(
-                pie["summary"]["output_tok_per_s"]
-                / vllm["summary"]["output_tok_per_s"]
-            )
+            if args.mode == "latency":
+                ratios.append(
+                    vllm["summary"]["latency_p50_ms"]
+                    / pie["summary"]["latency_p50_ms"]
+                )
+            else:
+                ratios.append(
+                    pie["summary"]["output_tok_per_s"]
+                    / vllm["summary"]["output_tok_per_s"]
+                )
         aggregate["pie_over_vllm"] = distribution(ratios)
 
     comparison = output_dir / "comparison.json"
