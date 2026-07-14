@@ -19,6 +19,7 @@
 //!          kv.commit(prepared, ..)            // sync
 //! ```
 
+use std::any::Any;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::kv::KvStore;
@@ -28,9 +29,152 @@ use super::rs::RsStore;
 #[derive(Clone)]
 pub struct Stores {
     pub kv: Arc<Mutex<KvStore>>,
+    pub kv_executor: KvStoreExecutor,
     pub rs: Arc<Mutex<RsStore>>,
     /// Tokens per KV page for this model/driver.
     pub kv_page_size: u32,
+}
+
+type KvJobValue = Box<dyn Any + Send>;
+type KvJobResult = Result<KvJobValue, String>;
+type KvOperation = Box<dyn FnOnce(&mut KvStore) -> KvJobResult + Send + 'static>;
+
+struct KvJob {
+    operation: KvOperation,
+    response: tokio::sync::oneshot::Sender<KvJobResult>,
+}
+
+#[derive(Clone)]
+/// Asynchronous flat-combining executor for short KV-store mutations. Callers
+/// must preserve per-WorkingSet FIFO order; the pipeline finalizer awaits each
+/// FIFO entry before submitting its successor.
+pub struct KvStoreExecutor {
+    tx: crossbeam::channel::Sender<KvJob>,
+    #[cfg(test)]
+    max_batch_observed: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    worker_gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl KvStoreExecutor {
+    const MAX_BATCH: usize = 256;
+
+    fn new(store: Arc<Mutex<KvStore>>) -> Self {
+        let (tx, rx) = crossbeam::channel::unbounded::<KvJob>();
+        #[cfg(test)]
+        let max_batch_observed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        #[cfg(test)]
+        let worker_max_batch = Arc::clone(&max_batch_observed);
+        #[cfg(test)]
+        let worker_gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        #[cfg(test)]
+        let thread_gate = Arc::clone(&worker_gate);
+        std::thread::Builder::new()
+            .name("pie-kv-finalize".to_string())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    #[cfg(test)]
+                    {
+                        let (gate, ready) = &*thread_gate;
+                        let mut paused = gate.lock().unwrap();
+                        while *paused {
+                            paused = ready.wait(paused).unwrap();
+                        }
+                    }
+                    let mut jobs = Vec::with_capacity(Self::MAX_BATCH);
+                    jobs.push(first);
+                    while jobs.len() < Self::MAX_BATCH {
+                        match rx.try_recv() {
+                            Ok(job) => jobs.push(job),
+                            Err(crossbeam::channel::TryRecvError::Empty) => break,
+                            Err(crossbeam::channel::TryRecvError::Disconnected) => break,
+                        }
+                    }
+                    #[cfg(test)]
+                    worker_max_batch.fetch_max(jobs.len(), std::sync::atomic::Ordering::Relaxed);
+                    let mut guard = match store.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => {
+                            for job in jobs {
+                                let _ = job
+                                    .response
+                                    .send(Err("KV store mutex is poisoned".to_string()));
+                            }
+                            while let Ok(job) = rx.try_recv() {
+                                let _ = job.response.send(Err(
+                                    "KV executor stopped after store poisoning".to_string(),
+                                ));
+                            }
+                            return;
+                        }
+                    };
+                    let mut completed = Vec::with_capacity(jobs.len());
+                    for job in jobs {
+                        let outcome = (job.operation)(&mut guard);
+                        completed.push((job.response, outcome));
+                    }
+                    drop(guard);
+                    for (response, outcome) in completed {
+                        let _ = response.send(outcome);
+                    }
+                }
+            })
+            .expect("spawn KV finalizer");
+        Self {
+            tx,
+            #[cfg(test)]
+            max_batch_observed,
+            #[cfg(test)]
+            worker_gate,
+        }
+    }
+
+    pub async fn execute<T>(
+        &self,
+        operation: impl FnOnce(&mut KvStore) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String>
+    where
+        T: Send + 'static,
+    {
+        let (response, result) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(KvJob {
+                operation: Box::new(move |store| {
+                    operation(store).map(|value| Box::new(value) as KvJobValue)
+                }),
+                response,
+            })
+            .map_err(|_| "KV executor is unavailable".to_string())?;
+        let value = result
+            .await
+            .map_err(|_| "KV executor stopped before responding".to_string())??;
+        value
+            .downcast::<T>()
+            .map(|value| *value)
+            .map_err(|_| "KV executor returned an unexpected result type".to_string())
+    }
+
+    #[cfg(test)]
+    pub fn pending_jobs(&self) -> usize {
+        self.tx.len()
+    }
+
+    #[cfg(test)]
+    pub fn max_batch_observed(&self) -> usize {
+        self.max_batch_observed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub fn pause_worker(&self) {
+        *self.worker_gate.0.lock().unwrap() = true;
+    }
+
+    #[cfg(test)]
+    pub fn resume_worker(&self) {
+        *self.worker_gate.0.lock().unwrap() = false;
+        self.worker_gate.1.notify_all();
+    }
 }
 
 static REGISTRY: LazyLock<boxcar::Vec<Vec<Stores>>> = LazyLock::new(boxcar::Vec::new);
@@ -53,16 +197,20 @@ pub fn register_model_with_swap(
     num_rs_slots: &[usize],
 ) -> usize {
     let stores: Vec<Stores> = (0..num_kv_pages.len())
-        .map(|d| Stores {
-            kv: Arc::new(Mutex::new(KvStore::new_with_swap(
+        .map(|d| {
+            let kv = Arc::new(Mutex::new(KvStore::new_with_swap(
                 num_kv_pages[d] as u32,
                 num_host_pages.get(d).copied().unwrap_or(0) as u32,
                 rand::random::<[u8; 32]>(),
-            ))),
-            rs: Arc::new(Mutex::new(RsStore::new(
-                num_rs_slots.get(d).copied().unwrap_or(0) as u32,
-            ))),
-            kv_page_size,
+            )));
+            Stores {
+                kv_executor: KvStoreExecutor::new(Arc::clone(&kv)),
+                kv,
+                rs: Arc::new(Mutex::new(RsStore::new(
+                    num_rs_slots.get(d).copied().unwrap_or(0) as u32,
+                ))),
+                kv_page_size,
+            }
         })
         .collect();
     REGISTRY.push(stores)

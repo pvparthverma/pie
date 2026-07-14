@@ -1237,10 +1237,15 @@ pub(crate) async fn finalize_op_detached(op: PendingOp) -> Anyhow<()> {
             let result = completion.await;
             let success = result.is_ok() && prior_failure.is_none();
             let stores = crate::store::registry::get(0, 0);
-            if let Some(kvtxn) = slot.lock().unwrap().take() {
-                let mut kv_store = stores.kv.lock().unwrap();
-                let _ = kv::finalize(&mut kv_store, kvtxn, success);
-            }
+            let kvtxn = { slot.lock().unwrap().take() };
+            let kv_failure = if let Some(kvtxn) = kvtxn {
+                kv::finalize_batched(&stores.kv_executor, kvtxn, success)
+                    .await
+                    .err()
+                    .map(|error| format!("pipeline: KV finalize failed: {error}"))
+            } else {
+                None
+            };
             let rs_failure = if rstxns.is_empty() {
                 None
             } else {
@@ -1259,6 +1264,7 @@ pub(crate) async fn finalize_op_detached(op: PendingOp) -> Anyhow<()> {
                         .err()
                         .map(|error| format!("pipeline: forward failed: {error:#}"))
                 })
+                .or(kv_failure)
                 .or(rs_failure);
             if let Some(reason) = reason {
                 poison_readers(&cells, &reason);
@@ -1293,31 +1299,39 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
     let result = completion.await;
     let success = result.is_ok() && prior_failure.is_none();
 
-    let rs_failure = {
+    let (kv_failure, rs_failure) = {
         // Single-model, single-driver v1: fires are keyed to stores (0,0).
         let _ = ws_rep;
         let _ = rs_reps;
         let stores = crate::store::registry::get(0, 0);
-        match kv {
+        let kv_failure = match kv {
             FireKv::DeviceGeom { kvtxn } => {
                 let mut kv_store = stores.kv.lock().unwrap();
-                let _ = kv::finalize(&mut kv_store, kvtxn, success);
+                kv::finalize(&mut kv_store, kvtxn, success)
+                    .err()
+                    .map(|error| format!("pipeline: KV finalize failed: {error}"))
             }
             FireKv::Deferred(slot) => {
-                if let Some(kvtxn) = slot.lock().unwrap().take() {
-                    let mut kv_store = stores.kv.lock().unwrap();
-                    let _ = kv::finalize(&mut kv_store, kvtxn, success);
+                let kvtxn = { slot.lock().unwrap().take() };
+                if let Some(kvtxn) = kvtxn {
+                    kv::finalize_batched(&stores.kv_executor, kvtxn, success)
+                        .await
+                        .err()
+                        .map(|error| format!("pipeline: KV finalize failed: {error}"))
+                } else {
+                    None
                 }
             }
-        }
-        if rstxns.is_empty() {
+        };
+        let rs_failure = if rstxns.is_empty() {
             None
         } else {
             let mut rs_store = stores.rs.lock().unwrap();
             rs::finalize_many(&mut rs_store, rstxns, success)
                 .err()
                 .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
-        }
+        };
+        (kv_failure, rs_failure)
     }; // store locks released before the contention drain re-locks pools
 
     // The fire's sequence retired: recycled slots (aborts, CoW'd tails,
@@ -1337,6 +1351,7 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
                 .err()
                 .map(|error| format!("pipeline: forward failed: {error:#}"))
         })
+        .or(kv_failure)
         .or(rs_failure);
     if let Some(reason) = failure_reason {
         poison_readers(&cells, &reason);

@@ -34,6 +34,7 @@ pub use crate::store::kv::project::PrepareError;
 use crate::store::kv::project::{KvProjection, KvWrite, project_kv};
 use crate::store::kv::write::{KvPreparedWrite, PageCommit, PreparedTarget};
 use crate::store::kv::{KvStore, KvStoreError};
+use crate::store::registry::KvStoreExecutor;
 
 /// A KV prepare failure. Pool exhaustion stays typed so the fire path can
 /// route it through the contention ladder (acquire, then RETRY the prepare);
@@ -92,6 +93,16 @@ pub struct KvTxn {
     /// pass (the growing cursor) and passes it back next fire.
     pub committed_tokens_after: u32,
     mapping_version: u64,
+}
+
+pub async fn finalize_batched(
+    executor: &KvStoreExecutor,
+    txn: KvTxn,
+    success: bool,
+) -> Result<(), String> {
+    executor
+        .execute(move |store| finalize(store, txn, success))
+        .await
 }
 
 impl KvTxn {
@@ -683,6 +694,7 @@ pub fn canonical_fire_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn nonce() -> [u8; 32] {
         [7u8; 32]
@@ -1281,5 +1293,56 @@ mod tests {
         let (_, _, _, txn) = prepare(&mut store, c, 8, &[999], page, Some(&[999])).unwrap();
         finalize(&mut store, txn, true).unwrap();
         assert_ne!(store.page_token_hashes(c, 2).unwrap()[0].unwrap(), a_x);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_finalization_combines_without_losing_transactions() {
+        const LANES: usize = 32;
+        let model = crate::store::registry::register_model(4, &[128], &[0]);
+        let stores = crate::store::registry::get(model, 0);
+        let (working_sets, transactions) = {
+            let mut guard = stores.kv.lock().unwrap();
+            let mut working_sets = Vec::with_capacity(LANES);
+            let mut transactions = Vec::with_capacity(LANES);
+            for lane in 0..LANES {
+                let ws = guard.create_working_set();
+                let token = lane as u32 + 1;
+                let (_, _, _, txn) =
+                    prepare(&mut guard, ws, 0, &[token], 4, Some(&[token])).unwrap();
+                working_sets.push(ws);
+                transactions.push(txn);
+            }
+            (working_sets, transactions)
+        };
+        let barrier = Arc::new(tokio::sync::Barrier::new(LANES));
+        stores.kv_executor.pause_worker();
+        let tasks = transactions
+            .into_iter()
+            .map(|txn| {
+                let executor = stores.kv_executor.clone();
+                let barrier = Arc::clone(&barrier);
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    finalize_batched(&executor, txn, true).await
+                })
+            })
+            .collect::<Vec<_>>();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while stores.kv_executor.pending_jobs() < LANES - 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "finalize jobs did not reach the executor"
+            );
+            std::thread::yield_now();
+        }
+        stores.kv_executor.resume_worker();
+        for task in tasks {
+            task.await.unwrap().unwrap();
+        }
+        assert!(stores.kv_executor.max_batch_observed() > 1);
+        let guard = stores.kv.lock().unwrap();
+        for ws in working_sets {
+            assert_eq!(guard.committed_token_len(ws, 4).unwrap(), 1);
+        }
     }
 }
