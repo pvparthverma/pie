@@ -76,6 +76,10 @@ struct PipelineWaveState {
     /// Requests this pipeline has contributed to the CURRENT wave.
     /// `> 0` ⇒ ready (its N+1 is in).
     wave_ready: usize,
+    /// This pipeline already rode a capacity partition of the current logical
+    /// wave. Its next run-ahead credit must wait until every eligible peer has
+    /// participated once.
+    wave_participated: bool,
     in_flight: usize,
     generation: u64,
 }
@@ -200,6 +204,7 @@ impl WaitAllPolicy {
             self.untracked_ready += state.wave_ready;
         }
         *self.generations.entry(pid).or_default() += 1;
+        self.finish_logical_wave_if_complete();
         if self.active.is_empty() {
             self.ever_fired = false;
             self.cold_hold_deadline = None;
@@ -220,7 +225,7 @@ impl WaitAllPolicy {
         let mut at_depth = 0;
         let mut missing = 0;
         for (pid, state) in &self.active {
-            if state.in_flight >= configured_max_in_flight() {
+            if state.wave_participated || state.in_flight >= configured_max_in_flight() {
                 at_depth += 1;
             } else if candidate_pipelines.contains(pid) {
                 present += 1;
@@ -229,6 +234,12 @@ impl WaitAllPolicy {
             }
         }
         (present, at_depth, missing)
+    }
+
+    pub fn participated_in_current_wave(&self, pid: ProcessId) -> bool {
+        self.active
+            .get(&pid)
+            .is_some_and(|state| state.wave_participated)
     }
 
     /// Whether `pid` is currently awaited (probe/test accessor).
@@ -241,7 +252,7 @@ impl WaitAllPolicy {
     /// Order: depth cap → capacity fire → empty guard → the wave barrier
     /// (all-ready dense fire / bootstrap gather).
     pub fn decide_wave_at(&mut self, current_batch_size: usize, now: Instant) -> WaveDecision {
-        self.decide_wave_inner(current_batch_size, None, now)
+        self.decide_wave_inner(current_batch_size, None, false, now)
     }
 
     /// Production decision using the pipelines present in the batch that the
@@ -251,15 +262,22 @@ impl WaitAllPolicy {
         &mut self,
         current_batch_size: usize,
         candidate_pipelines: &HashSet<ProcessId>,
+        structurally_full: bool,
         now: Instant,
     ) -> WaveDecision {
-        self.decide_wave_inner(current_batch_size, Some(candidate_pipelines), now)
+        self.decide_wave_inner(
+            current_batch_size,
+            Some(candidate_pipelines),
+            structurally_full,
+            now,
+        )
     }
 
     fn decide_wave_inner(
         &mut self,
         current_batch_size: usize,
         candidate_pipelines: Option<&HashSet<ProcessId>>,
+        structurally_full: bool,
         now: Instant,
     ) -> WaveDecision {
         // Run-ahead depth cap (R10): the pipe is full — hold; the completion
@@ -271,7 +289,7 @@ impl WaitAllPolicy {
         }
         // Structural capacity cap — a full batch fires immediately, no miss
         // penalty (the wave didn't run out of patience; it ran out of room).
-        if current_batch_size >= self.max_forward_requests {
+        if structurally_full || current_batch_size >= self.max_forward_requests {
             self.record_clause(FireClause::Quorum);
             self.record_wave(0);
             return WaveDecision::Fire {
@@ -295,7 +313,8 @@ impl WaitAllPolicy {
             .active
             .iter()
             .filter(|(pid, state)| {
-                state.in_flight < configured_max_in_flight()
+                !state.wave_participated
+                    && state.in_flight < configured_max_in_flight()
                     && candidate_pipelines
                         .map(|pipelines| !pipelines.contains(pid))
                         .unwrap_or(state.wave_ready == 0)
@@ -364,6 +383,7 @@ impl WaitAllPolicy {
                             "dispatched pipeline row has no readiness credit"
                         );
                         state.wave_ready = state.wave_ready.saturating_sub(1);
+                        state.wave_participated = true;
                         state.in_flight += 1;
                         epochs.push(Some(PipelineEpoch {
                             pid: *pid,
@@ -380,6 +400,7 @@ impl WaitAllPolicy {
                 }
             }
         }
+        self.finish_logical_wave_if_complete();
         if self.untracked_ready == 0 && self.active.values().all(|state| state.wave_ready == 0) {
             self.wave_started = None;
         } else {
@@ -397,6 +418,18 @@ impl WaitAllPolicy {
                 && state.generation == epoch.generation
             {
                 state.in_flight = state.in_flight.saturating_sub(1);
+            }
+        }
+    }
+
+    fn finish_logical_wave_if_complete(&mut self) {
+        if !self.active.is_empty()
+            && self.active.values().all(|state| {
+                state.wave_participated || state.in_flight >= configured_max_in_flight()
+            })
+        {
+            for state in self.active.values_mut() {
+                state.wave_participated = false;
             }
         }
     }
@@ -568,11 +601,11 @@ mod tests {
         policy.on_pipeline_request(Some(a), t);
         policy.on_pipeline_request(Some(b), t);
         assert!(matches!(
-            policy.decide_candidate_wave_at(1, &HashSet::from([a]), t),
+            policy.decide_candidate_wave_at(1, &HashSet::from([a]), false, t),
             WaveDecision::Wait(_)
         ));
         assert_eq!(
-            policy.decide_candidate_wave_at(2, &HashSet::from([a, b]), t,),
+            policy.decide_candidate_wave_at(2, &HashSet::from([a, b]), false, t,),
             WaveDecision::Fire {
                 missing: Vec::new()
             }

@@ -224,6 +224,12 @@ impl LaunchGrouping {
     }
 }
 
+struct LaunchBatchPreview {
+    count: usize,
+    pipelines: HashSet<ProcessId>,
+    structurally_full: bool,
+}
+
 enum SchedulerItem {
     Launch {
         pending: PendingRequest,
@@ -1384,15 +1390,23 @@ impl BatchScheduler {
         instances: &HashMap<u64, TrackedInstance>,
         limits: SchedulerLimits,
         page_size: u32,
-    ) -> (usize, HashSet<ProcessId>) {
+        policy: &quorum::WaitAllPolicy,
+    ) -> LaunchBatchPreview {
         let mut grouping = LaunchGrouping::default();
         let mut blocked_pipelines = HashSet::new();
         let mut pipelines = HashSet::new();
+        let mut structurally_full = false;
         for item in pending.iter() {
             let QueuedItem::Launch(next) = item else {
                 break;
             };
             if !instances.contains_key(&next.instance_id) {
+                continue;
+            }
+            if next
+                .pipeline_id
+                .is_some_and(|pid| policy.participated_in_current_wave(pid))
+            {
                 continue;
             }
             if Self::launch_has_earlier_instance_member(pending, next) {
@@ -1411,6 +1425,7 @@ impl BatchScheduler {
                     blocked_pipelines.insert(pid);
                     continue;
                 }
+                structurally_full = grouping.count != 0;
                 break;
             }
             let stop = grouping.push(next, limits, page_size);
@@ -1418,10 +1433,15 @@ impl BatchScheduler {
                 pipelines.insert(pid);
             }
             if stop {
+                structurally_full = true;
                 break;
             }
         }
-        (grouping.count, pipelines)
+        LaunchBatchPreview {
+            count: grouping.count,
+            pipelines,
+            structurally_full,
+        }
     }
 
     fn dispatch_ready_items(
@@ -1555,12 +1575,13 @@ impl BatchScheduler {
                         }
                         break;
                     }
-                    let (candidate_size, candidate_pipelines) =
-                        Self::peek_launch_batch(pending, instances, limits, page_size);
+                    let candidate =
+                        Self::peek_launch_batch(pending, instances, limits, page_size, policy);
                     if !stopping {
                         match policy.decide_candidate_wave_at(
-                            candidate_size,
-                            &candidate_pipelines,
+                            candidate.count,
+                            &candidate.pipelines,
+                            candidate.structurally_full,
                             Instant::now(),
                         ) {
                             quorum::WaveDecision::Wait(hold) => {
@@ -1617,7 +1638,7 @@ impl BatchScheduler {
                             .pipeline_epochs = epochs;
                         if super::sched_trace_enabled() {
                             let (candidate_present, candidate_at_depth, candidate_missing) =
-                                policy.candidate_state_counts(&candidate_pipelines);
+                                policy.candidate_state_counts(&candidate.pipelines);
                             let mut queued_launches = 0usize;
                             let mut queued_preparations = 0usize;
                             let mut queued_controls = 0usize;
@@ -1643,7 +1664,7 @@ impl BatchScheduler {
                                     "controls={} ready_pipelines={} ",
                                     "candidate_pipelines={} present={} at_depth={} missing={}"
                                 ),
-                                candidate_size,
+                                candidate.count,
                                 accepted_len,
                                 policy.active_pipelines(),
                                 pending.len(),
@@ -1651,7 +1672,7 @@ impl BatchScheduler {
                                 queued_preparations,
                                 queued_controls,
                                 queued_pipelines.len(),
-                                candidate_pipelines.len(),
+                                candidate.pipelines.len(),
                                 candidate_present,
                                 candidate_at_depth,
                                 candidate_missing,
@@ -1933,6 +1954,13 @@ impl BatchScheduler {
                     .completion
                     .reject_unsubmitted("logical fire cancelled before native launch");
                 rejected_stale = true;
+                continue;
+            }
+            if next
+                .pipeline_id
+                .is_some_and(|pid| policy.participated_in_current_wave(pid))
+            {
+                deferred.push_back(pending.pop_front().expect("next-wave launch front"));
                 continue;
             }
             if instances.get(&next.instance_id).is_none() {
@@ -2317,6 +2345,16 @@ mod tests {
             single_token_mode: true,
             ..LaunchPlan::default()
         }
+    }
+
+    fn dummy_prefill(tokens: usize) -> LaunchPlan {
+        let mut launch = dummy_launch();
+        launch.token_ids = vec![1; tokens];
+        launch.position_ids = (0..tokens as u32).collect();
+        launch.qo_indptr = vec![0, tokens as u32];
+        launch.sampling_indices = vec![tokens.saturating_sub(1) as u32];
+        launch.single_token_mode = false;
+        launch
     }
 
     fn dummy_preparation_request(
@@ -4460,6 +4498,71 @@ mod tests {
 
         timeout(Duration::from_secs(5), first).await??;
         timeout(Duration::from_secs(5), second).await??;
+        crate::scheduler::close_instance(&bound_a)?;
+        crate::scheduler::close_instance(&bound_b)?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn token_capacity_partitions_wait_all_wave_without_deadlock() -> anyhow::Result<()> {
+        let operation_log = Arc::new(Mutex::new(Vec::new()));
+        let limits = SchedulerLimits {
+            max_forward_requests: 4,
+            max_forward_tokens: 64,
+            max_page_refs: 64,
+        };
+        let (driver_id, _scheduler, bound_a, _endpoints) = setup_scheduler_with_limits(
+            DummyDriverOptions {
+                operation_log: Some(operation_log.clone()),
+                ..DummyDriverOptions::default()
+            },
+            limits,
+        )
+        .await?;
+        let (bound_b, _secondary_endpoints) =
+            bind_second_instance(driver_id, &bound_a, [29, 30], 53)?;
+        let pid_a = ProcessId::new_v4();
+        let pid_b = ProcessId::new_v4();
+
+        for _ in 0..2 {
+            let first = bound_a.reserve_completion();
+            crate::scheduler::submit_async(
+                dummy_prefill(40),
+                driver_id,
+                bound_a.instance_id,
+                Vec::new(),
+                0,
+                Some(pid_a),
+                first.clone(),
+            )?;
+            let second = bound_b.reserve_completion();
+            crate::scheduler::submit_async(
+                dummy_prefill(40),
+                driver_id,
+                bound_b.instance_id,
+                Vec::new(),
+                0,
+                Some(pid_b),
+                second.clone(),
+            )?;
+
+            timeout(Duration::from_secs(5), first).await??;
+            timeout(Duration::from_secs(5), second).await??;
+        }
+
+        let launches = operation_log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.as_str() == "launch-shape tokens=40 programs=1")
+            .count();
+        assert_eq!(
+            launches,
+            4,
+            "each logical wave should split into two capacity-limited launches: {:?}",
+            operation_log.lock().unwrap()
+        );
+
         crate::scheduler::close_instance(&bound_a)?;
         crate::scheduler::close_instance(&bound_b)?;
         Ok(())
