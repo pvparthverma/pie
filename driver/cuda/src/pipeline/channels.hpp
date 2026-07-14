@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <span>
 #include <vector>
 
 #include <cuda_runtime.h>
@@ -145,7 +146,7 @@ __global__ void k_commit_bump_batch(
 }
 
 inline void launch_commit_bump_batch(
-    const std::vector<CommitBumpLane>& lanes,
+    std::span<const CommitBumpLane> lanes,
     cudaStream_t stream) {
     if (lanes.empty()) return;
     CommitBumpLane* device = nullptr;
@@ -336,7 +337,7 @@ inline constexpr std::uint32_t kTicketRequireInput = 1u << 4;
     }
 
     inline void launch_settle_host_channels_batch(
-        const std::vector<HostChannelSettlementLane>& lanes,
+        std::span<const HostChannelSettlementLane> lanes,
         cudaStream_t stream) {
         if (lanes.empty()) return;
         HostChannelSettlementLane* device = nullptr;

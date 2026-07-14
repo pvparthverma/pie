@@ -17,6 +17,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -42,6 +43,10 @@ namespace pie_cuda_driver::pipeline {
 // scope so the CUDA-side tier-0/1 code below can use it unqualified.
 using namespace pie_native::ptir;
 
+struct CallbackFence {
+    std::atomic<std::uint32_t> pending{0};
+};
+
 struct BoundInstance {
     struct CommitSnapshot {
         std::uint32_t* device = nullptr;
@@ -53,19 +58,28 @@ struct BoundInstance {
     const Trace* trace = nullptr;
     std::vector<std::uint64_t> channel_ids;
     std::unique_ptr<PtirInstance> instance;
+    std::shared_ptr<CallbackFence> callback_fence =
+        std::make_shared<CallbackFence>();
     cudaEvent_t publish_done = nullptr;
     std::deque<CommitSnapshot> commit_snapshots;
 };
 
+struct NotifyContext;
+
 struct Dispatch::Impl {
     static constexpr std::size_t kSignatureStreamCount = 4;
     static constexpr std::size_t kMaxRetainedInstanceResources = 2048;
+    static constexpr std::size_t kMaxSettlementArenas = 8;
+    Impl() = default;
+    ~Impl();
     PtirProgramCache cache;
     generated::ModuleCache fused_modules;
     DeviceChannelRegistry channels;
     std::unordered_map<std::uint64_t, BoundInstance> instances;
     std::vector<cudaEvent_t> available_publish_events;
     std::vector<BoundInstance::CommitSnapshot> available_commit_snapshots;
+    std::vector<std::unique_ptr<NotifyContext>> settlement_arenas;
+    std::mutex settlement_mutex;
     std::atomic<bool> shutting_down{false};
     std::atomic<std::uint32_t> force_retry_launches_remaining{
         std::getenv("PIE_CUDA_FORCE_RETRY_ONCE") != nullptr ? 1u : 0u
@@ -131,7 +145,7 @@ StagedLaunch::StagedLaunch() : state_(std::make_unique<State>()) {}
 
 StagedLaunch::~StagedLaunch() {
     if (!state_) return;
-    if (state_->active && state_->stream != nullptr) {
+    if (state_->active) {
         cudaStreamSynchronize(state_->stream);
     }
     if (state_->device_tickets != nullptr) {
@@ -164,6 +178,61 @@ StagedLaunch::~StagedLaunch() {
     }
 }
 
+template <class T>
+class PinnedHostVector {
+  public:
+    static_assert(std::is_trivially_copyable_v<T>);
+
+    ~PinnedHostVector() {
+        if (data_ != nullptr) cudaFreeHost(data_);
+        for (T* retired : retired_) cudaFreeHost(retired);
+    }
+    PinnedHostVector() = default;
+    PinnedHostVector(const PinnedHostVector&) = delete;
+    PinnedHostVector& operator=(const PinnedHostVector&) = delete;
+
+    void clear() noexcept { size_ = 0; }
+    std::size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    const T* data() const noexcept { return data_; }
+    std::span<const T> values() const noexcept {
+        return {data_, size_};
+    }
+
+    void reserve(std::size_t required) {
+        if (required <= capacity_) return;
+        const std::size_t next = std::max(
+            required, capacity_ == 0 ? std::size_t{8} : capacity_ * 2);
+        T* replacement = nullptr;
+        CUDA_CHECK(cudaMallocHost(
+            reinterpret_cast<void**>(&replacement), next * sizeof(T)));
+        if (data_ != nullptr && size_ != 0) {
+            std::memcpy(replacement, data_, size_ * sizeof(T));
+        }
+        if (data_ != nullptr) {
+            try {
+                retired_.push_back(data_);
+            } catch (const std::bad_alloc&) {
+                cudaFreeHost(replacement);
+                throw;
+            }
+        }
+        data_ = replacement;
+        capacity_ = next;
+    }
+
+    void push_back(const T& value) {
+        reserve(size_ + 1);
+        data_[size_++] = value;
+    }
+
+  private:
+    T* data_ = nullptr;
+    std::size_t size_ = 0;
+    std::size_t capacity_ = 0;
+    std::vector<T*> retired_;
+};
+
 struct NotifyContext {
     PieRuntimeCallbacks runtime{};
     PieCompletion completion{};
@@ -189,9 +258,45 @@ struct NotifyContext {
     };
     Dispatch::Impl* impl = nullptr;
     std::vector<FinalizeEntry> entries;
-    std::vector<CommitBumpLane> commit_lanes;
-    std::vector<HostChannelSettlementLane> settlement_lanes;
+    std::size_t entry_count = 0;
+    PinnedHostVector<CommitBumpLane> commit_lanes;
+    PinnedHostVector<HostChannelSettlementLane> settlement_lanes;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> notifications;
+    std::vector<std::shared_ptr<CallbackFence>> callback_fences;
+    std::atomic<bool> in_use{false};
+    cudaEvent_t callback_done = nullptr;
+    bool callback_pending = false;
+
+    ~NotifyContext() {
+        if (callback_done != nullptr) cudaEventDestroy(callback_done);
+    }
+
+    FinalizeEntry& next_entry() {
+        if (entry_count == entries.size()) entries.emplace_back();
+        FinalizeEntry& entry = entries[entry_count++];
+        entry.terminal_cell = nullptr;
+        entry.commit_host = nullptr;
+        entry.poison = false;
+        entry.published.clear();
+        entry.consumed.clear();
+        entry.poisoned.clear();
+        return entry;
+    }
+
+    void reset_for_submission() {
+        runtime = {};
+        completion = {};
+        impl = nullptr;
+        entry_count = 0;
+        commit_lanes.clear();
+        settlement_lanes.clear();
+        notifications.clear();
+        callback_fences.clear();
+        callback_pending = false;
+    }
 };
+
+Dispatch::Impl::~Impl() = default;
 
 // Word-pointer variants of DeviceChannelRegistry::finalize_host_publish /
 // finalize_host_consume for the completion callback: the callback must not
@@ -209,15 +314,25 @@ void finalize_publish_words(std::uint64_t* words, std::uint64_t target, bool fai
     std::atomic_ref<std::uint64_t>(words[2]).store(0, std::memory_order_release);
 }
 
+void release_callback_fences(NotifyContext& context) noexcept {
+    for (const auto& fence : context.callback_fences) {
+        if (fence->pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            fence->pending.notify_all();
+        }
+    }
+    context.callback_fences.clear();
+}
+
 void CUDART_CB notify_runtime_callback(void* userdata) {
-    std::unique_ptr<NotifyContext> ctx(static_cast<NotifyContext*>(userdata));
+    auto* ctx = static_cast<NotifyContext*>(userdata);
     if (ctx == nullptr) return;
     const bool notify =
         ctx->runtime.notify != nullptr &&
         (ctx->impl == nullptr ||
          !ctx->impl->shutting_down.load(std::memory_order_acquire));
-    std::vector<std::pair<std::uint64_t, std::uint64_t>> notifications;
-    for (const auto& entry : ctx->entries) {
+    ctx->notifications.clear();
+    for (std::size_t index = 0; index < ctx->entry_count; ++index) {
+        const auto& entry = ctx->entries[index];
         const bool committed =
             entry.commit_host != nullptr && *(entry.commit_host) != 0;
         const bool failed = entry.poison;
@@ -227,19 +342,19 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
                 const std::uint64_t actual =
                     std::atomic_ref<std::uint64_t>(update.words[1]).load(
                         std::memory_order_acquire);
-                notifications.emplace_back(update.wait_id, actual);
+                ctx->notifications.emplace_back(update.wait_id, actual);
             }
             for (const auto& update : entry.consumed) {
                 const std::uint64_t actual =
                     std::atomic_ref<std::uint64_t>(update.words[0]).load(
                         std::memory_order_acquire);
-                notifications.emplace_back(update.wait_id, actual);
+                ctx->notifications.emplace_back(update.wait_id, actual);
             }
         }
         if (failed) {
             for (const auto& update : entry.poisoned) {
                 finalize_publish_words(update.words, update.target, true);
-                notifications.emplace_back(update.wait_id, update.target);
+                ctx->notifications.emplace_back(update.wait_id, update.target);
             }
         }
         if (entry.terminal_cell != nullptr) {
@@ -252,7 +367,7 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
         }
     }
     if (notify) {
-        for (const auto& [wait_id, epoch] : notifications) {
+        for (const auto& [wait_id, epoch] : ctx->notifications) {
             if (wait_id != 0 && epoch != 0) {
                 ctx->runtime.notify(ctx->runtime.ctx, wait_id, epoch);
             }
@@ -264,6 +379,10 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
         ctx->runtime.notify(
             ctx->runtime.ctx, ctx->completion.wait_id, ctx->completion.target_epoch);
     }
+    release_callback_fences(*ctx);
+    ctx->commit_lanes.clear();
+    ctx->settlement_lanes.clear();
+    ctx->in_use.store(false, std::memory_order_release);
 }
 
 namespace {
@@ -271,6 +390,76 @@ void close_bound_instance(
     Dispatch::Impl& s,
     std::uint64_t instance_id,
     bool retain_resources = true);
+
+NotifyContext* acquire_notify_context(Dispatch::Impl& owner) {
+    const auto try_acquire = [](NotifyContext& context) {
+        bool available = false;
+        return context.in_use.compare_exchange_strong(
+            available, true, std::memory_order_acq_rel);
+    };
+    for (const auto& context : owner.settlement_arenas) {
+        if (try_acquire(*context)) {
+            context->reset_for_submission();
+            return context.get();
+        }
+    }
+    if (owner.settlement_arenas.size() <
+        Dispatch::Impl::kMaxSettlementArenas) {
+        auto context = std::make_unique<NotifyContext>();
+        CUDA_CHECK(cudaEventCreateWithFlags(
+            &context->callback_done, cudaEventDisableTiming));
+        context->in_use.store(true, std::memory_order_relaxed);
+        NotifyContext* result = context.get();
+        owner.settlement_arenas.push_back(std::move(context));
+        result->reset_for_submission();
+        return result;
+    }
+
+    for (const auto& context : owner.settlement_arenas) {
+        if (!context->callback_pending) continue;
+        CUDA_CHECK(cudaEventSynchronize(context->callback_done));
+        if (try_acquire(*context)) {
+            context->reset_for_submission();
+            return context.get();
+        }
+    }
+    throw std::runtime_error(
+        "PTIR settlement arena capacity exceeded by concurrent callers");
+}
+
+class NotifyContextLease {
+  public:
+    NotifyContextLease(
+        NotifyContext* context,
+        cudaStream_t stream,
+        std::unique_lock<std::mutex> lock)
+        : context_(context), stream_(stream), lock_(std::move(lock)) {}
+    ~NotifyContextLease() {
+        if (context_ != nullptr) {
+            const cudaError_t status = cudaStreamSynchronize(stream_);
+            if (status == cudaSuccess) {
+                release_callback_fences(*context_);
+                context_->in_use.store(false, std::memory_order_release);
+            } else {
+                std::fprintf(
+                    stderr,
+                    "[pie-driver-cuda] settlement cleanup stream sync failed: %s\n",
+                    cudaGetErrorString(status));
+            }
+        }
+    }
+    NotifyContextLease(const NotifyContextLease&) = delete;
+    NotifyContextLease& operator=(const NotifyContextLease&) = delete;
+    void release() noexcept {
+        context_ = nullptr;
+        lock_.unlock();
+    }
+
+  private:
+    NotifyContext* context_;
+    cudaStream_t stream_;
+    std::unique_lock<std::mutex> lock_;
+};
 
 // Batch-level channel budget (§4.3 availability + reader capacity): members
 // of one batch that share a channel are validated against the AGGREGATE of
@@ -591,6 +780,11 @@ Dispatch::~Dispatch() {
     }
     CUDA_CHECK(cudaStreamSynchronize(
         sampling_ir::FrameCarrierEngine::instance().copy_stream()));
+    for (const auto& context : impl_->settlement_arenas) {
+        if (context->callback_pending) {
+            CUDA_CHECK(cudaEventSynchronize(context->callback_done));
+        }
+    }
     while (!impl_->instances.empty()) {
         close_bound_instance(
             *impl_, impl_->instances.begin()->first, false);
@@ -680,6 +874,14 @@ void close_bound_instance(
     bool retain_resources) {
     auto it = s.instances.find(instance_id);
     if (it == s.instances.end()) return;
+    for (std::uint32_t pending =
+             it->second.callback_fence->pending.load(std::memory_order_acquire);
+         pending != 0;
+         pending =
+             it->second.callback_fence->pending.load(std::memory_order_acquire)) {
+        it->second.callback_fence->pending.wait(
+            pending, std::memory_order_acquire);
+    }
     if (it->second.publish_done != nullptr) {
         CUDA_CHECK(cudaEventSynchronize(it->second.publish_done));
         bool retained = false;
@@ -1750,11 +1952,14 @@ bool Dispatch::finish(
         throw;
     }
     cudaStream_t callback_stream = stream;
-    auto notify = std::make_unique<NotifyContext>();
+    std::unique_lock<std::mutex> settlement_lock(
+        impl_->settlement_mutex);
+    NotifyContext* notify = acquire_notify_context(*impl_);
+    NotifyContextLease notify_lease(
+        notify, callback_stream, std::move(settlement_lock));
     if (runtime != nullptr) notify->runtime = *runtime;
     notify->completion = completion;
     notify->impl = impl_.get();
-    notify->entries.reserve(program_count);
     notify->commit_lanes.reserve(program_count);
     for (auto& lane_ptr : state.lanes) {
         StagedLane& lane = *lane_ptr;
@@ -1772,26 +1977,42 @@ bool Dispatch::finish(
             .commit = lane.snapshot->device,
         });
     }
-    launch_commit_bump_batch(notify->commit_lanes, stream);
+    launch_commit_bump_batch(notify->commit_lanes.values(), stream);
     notify->settlement_lanes.reserve(program_count);
     for (auto& lane_ptr : state.lanes) {
         StagedLane& lane = *lane_ptr;
         BoundInstance& bound = *lane.bound;
+        auto& entry = notify->next_entry();
+        entry.terminal_cell =
+            view.terminal_cells.data()[lane.program];
+        entry.commit_host = lane.snapshot->host;
+        entry.published.reserve(bound.trace->channels.size());
+        entry.consumed.reserve(lane.tickets.size());
+        entry.poisoned.reserve(bound.trace->channels.size());
 
         auto outputs = bound.instance->predict_outputs_device();
-        std::vector<std::uint32_t> output_slots;
-        std::vector<NotifyContext::FinalizeEntry::EndpointUpdate> published;
-        output_slots.reserve(outputs.size());
-        published.reserve(outputs.size());
+        HostChannelSettlementLane settlement{
+            .full = bound.instance->view().d_full(),
+            .head = bound.instance->view().d_head(),
+            .cap1 = bound.instance->view().d_cap1(),
+            .commit = lane.snapshot->device,
+            .tickets = lane.device_tickets,
+            .ticket_count = lane.device_ticket_count,
+        };
         for (auto& output : outputs) {
             const DeviceHostChannelTicket* ticket =
                 find_publish_ticket(lane.tickets, output.slot);
             if (ticket == nullptr) continue;
+            if (settlement.consume.n ==
+                kMaxConditionalConsumeChannels) {
+                throw std::runtime_error(
+                    "PTIR host output count exceeds settlement capacity");
+            }
             output.device_ptr = ticket->cells +
                 static_cast<std::size_t>(
                     ticket->expected_tail % ticket->cap1) *
                     ticket->native_bytes;
-            published.push_back({
+            entry.published.push_back({
                 .slot = output.slot,
                 .target = impl_->channels.schedule_host_publish_at(
                     output.slot,
@@ -1801,42 +2022,20 @@ bool Dispatch::finish(
                 .wait_id = impl_->channels.reader_wait_id(output.slot),
                 .words = impl_->channels.host_words(output.slot),
             });
-            output_slots.push_back(output.slot);
+            settlement.consume.slots[settlement.consume.n++] =
+                output.slot;
         }
-        std::vector<NotifyContext::FinalizeEntry::EndpointUpdate> consumed;
-        consumed.reserve(lane.tickets.size());
         for (const DeviceHostChannelTicket& ticket : lane.tickets) {
             if ((ticket.flags & (kTicketConsume | kTicketHostWriter)) !=
                 (kTicketConsume | kTicketHostWriter)) {
                 continue;
             }
-            consumed.push_back({
+            entry.consumed.push_back({
                 .slot = ticket.slot,
                 .target = ticket.expected_head + 1,
                 .wait_id = impl_->channels.writer_wait_id(ticket.slot),
                 .words = ticket.words,
             });
-        }
-        if (output_slots.size() >
-            kMaxConditionalConsumeChannels) {
-            throw std::runtime_error(
-                "PTIR host output count exceeds settlement capacity");
-        }
-        HostChannelSettlementLane settlement{
-            .full = bound.instance->view().d_full(),
-            .head = bound.instance->view().d_head(),
-            .cap1 = bound.instance->view().d_cap1(),
-            .commit = lane.snapshot->device,
-            .tickets = lane.device_tickets,
-            .ticket_count = lane.device_ticket_count,
-        };
-        settlement.consume.n =
-            static_cast<std::uint32_t>(output_slots.size());
-        for (std::size_t index = 0;
-             index < output_slots.size();
-             ++index) {
-            settlement.consume.slots[index] =
-                output_slots[index];
         }
         notify->settlement_lanes.push_back(settlement);
         CUDA_CHECK(cudaMemcpyAsync(
@@ -1845,8 +2044,6 @@ bool Dispatch::finish(
             sizeof(std::uint32_t),
             cudaMemcpyDeviceToHost,
             callback_stream));
-        std::vector<NotifyContext::FinalizeEntry::EndpointUpdate> poisoned;
-        poisoned.reserve(bound.trace->channels.size());
         for (std::size_t channel = 0;
              channel < bound.trace->channels.size();
              ++channel) {
@@ -1854,24 +2051,16 @@ bool Dispatch::finish(
             const std::uint32_t slot =
                 impl_->channels.slot_for(bound.channel_ids[channel]);
             if (slot == DeviceChannelRegistry::kBadSlot) continue;
-            poisoned.push_back({
+            entry.poisoned.push_back({
                 .slot = slot,
                 .target = impl_->channels.poison_target(slot),
                 .wait_id = impl_->channels.host_wait_id(slot),
                 .words = impl_->channels.host_words(slot),
             });
         }
-        notify->entries.push_back(NotifyContext::FinalizeEntry{
-            .terminal_cell = view.terminal_cells.data()[lane.program],
-            .commit_host = lane.snapshot->host,
-            .poison = false,
-            .published = std::move(published),
-            .consumed = std::move(consumed),
-            .poisoned = std::move(poisoned),
-        });
     }
     launch_settle_host_channels_batch(
-        notify->settlement_lanes, callback_stream);
+        notify->settlement_lanes.values(), callback_stream);
     if (state.device_tickets != nullptr) {
         CUDA_CHECK(cudaFreeAsync(
             state.device_tickets, callback_stream));
@@ -1888,20 +2077,47 @@ bool Dispatch::finish(
             state.touched_instances.begin(),
             state.touched_instances.end()),
         state.touched_instances.end());
+    if (state.device_layer != nullptr) {
+        CUDA_CHECK(cudaFreeAsync(state.device_layer, stream));
+        state.device_layer = nullptr;
+    }
+    notify->callback_fences.reserve(
+        state.touched_instances.size());
     for (std::uint64_t instance_id : state.touched_instances) {
         auto found = impl_->instances.find(instance_id);
         if (found != impl_->instances.end()) {
             CUDA_CHECK(cudaEventRecord(
                 found->second.publish_done, callback_stream));
+            notify->callback_fences.push_back(
+                found->second.callback_fence);
+            found->second.callback_fence->pending.fetch_add(
+                1, std::memory_order_acq_rel);
         }
     }
-    CUDA_CHECK(cudaLaunchHostFunc(
-        callback_stream, notify_runtime_callback, notify.get()));
-    notify.release();
-    if (state.device_layer != nullptr) {
-        CUDA_CHECK(cudaFreeAsync(state.device_layer, stream));
-        state.device_layer = nullptr;
+    const cudaError_t callback_status = cudaLaunchHostFunc(
+        callback_stream, notify_runtime_callback, notify);
+    if (callback_status != cudaSuccess) {
+        CUDA_CHECK(callback_status);
     }
+    const cudaError_t event_status = cudaEventRecord(
+        notify->callback_done, callback_stream);
+    if (event_status == cudaSuccess) {
+        notify->callback_pending = true;
+    } else {
+        std::fprintf(
+            stderr,
+            "[pie-driver-cuda] settlement callback event record failed: %s\n",
+            cudaGetErrorString(event_status));
+        const cudaError_t sync_status =
+            cudaStreamSynchronize(callback_stream);
+        if (sync_status != cudaSuccess) {
+            std::fprintf(
+                stderr,
+                "[pie-driver-cuda] settlement callback drain failed: %s\n",
+                cudaGetErrorString(sync_status));
+        }
+    }
+    notify_lease.release();
     state.active = false;
     return true;
 }
@@ -2008,14 +2224,13 @@ std::vector<std::pair<std::uint64_t, std::uint64_t>>
 Dispatch::settle_failed_launch(
     const pie_native::LaunchView& view,
     cudaStream_t execution_stream) {
-    if (execution_stream != nullptr) {
-        const cudaError_t status = cudaStreamSynchronize(execution_stream);
-        if (status != cudaSuccess) {
-            std::fprintf(
-                stderr,
-                "[pie-driver-cuda] failed launch stream synchronization: %s\n",
-                cudaGetErrorString(status));
-        }
+    const cudaError_t execution_status =
+        cudaStreamSynchronize(execution_stream);
+    if (execution_status != cudaSuccess) {
+        std::fprintf(
+            stderr,
+            "[pie-driver-cuda] failed launch stream synchronization: %s\n",
+            cudaGetErrorString(execution_status));
     }
     cudaStream_t callback_stream =
         sampling_ir::FrameCarrierEngine::instance().copy_stream();

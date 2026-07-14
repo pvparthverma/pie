@@ -828,7 +828,7 @@ class DeviceChannelRegistry {
 
     static constexpr std::size_t kHostWordBytes =
         4 * sizeof(std::uint64_t);
-    static constexpr std::size_t kMaxInactiveSlots = 1024;
+    static constexpr std::size_t kMaxInactiveSlots = 4096;
     static constexpr std::size_t kMaxInactiveDeviceBytes =
         64ull * 1024ull * 1024ull;
     static constexpr std::size_t kMaxInactiveHostBytes =
