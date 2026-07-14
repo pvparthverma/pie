@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -58,10 +59,13 @@ struct BoundInstance {
 
 struct Dispatch::Impl {
     static constexpr std::size_t kSignatureStreamCount = 4;
+    static constexpr std::size_t kMaxRetainedInstanceResources = 2048;
     PtirProgramCache cache;
     generated::ModuleCache fused_modules;
     DeviceChannelRegistry channels;
     std::unordered_map<std::uint64_t, BoundInstance> instances;
+    std::vector<cudaEvent_t> available_publish_events;
+    std::vector<BoundInstance::CommitSnapshot> available_commit_snapshots;
     std::atomic<bool> shutting_down{false};
     std::atomic<std::uint32_t> force_retry_launches_remaining{
         std::getenv("PIE_CUDA_FORCE_RETRY_ONCE") != nullptr ? 1u : 0u
@@ -263,7 +267,10 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
 }
 
 namespace {
-void close_bound_instance(Dispatch::Impl& s, std::uint64_t instance_id);
+void close_bound_instance(
+    Dispatch::Impl& s,
+    std::uint64_t instance_id,
+    bool retain_resources = true);
 
 // Batch-level channel budget (§4.3 availability + reader capacity): members
 // of one batch that share a channel are validated against the AGGREGATE of
@@ -585,7 +592,16 @@ Dispatch::~Dispatch() {
     CUDA_CHECK(cudaStreamSynchronize(
         sampling_ir::FrameCarrierEngine::instance().copy_stream()));
     while (!impl_->instances.empty()) {
-        close_bound_instance(*impl_, impl_->instances.begin()->first);
+        close_bound_instance(
+            *impl_, impl_->instances.begin()->first, false);
+    }
+    for (cudaEvent_t event : impl_->available_publish_events) {
+        if (event != nullptr) CUDA_CHECK(cudaEventDestroy(event));
+    }
+    for (const BoundInstance::CommitSnapshot& snapshot :
+         impl_->available_commit_snapshots) {
+        if (snapshot.device != nullptr) CUDA_CHECK(cudaFree(snapshot.device));
+        if (snapshot.host != nullptr) CUDA_CHECK(cudaFreeHost(snapshot.host));
     }
     for (std::size_t index = 0; index < 2; ++index) {
         if (impl_->group_streams[index] != nullptr) {
@@ -624,17 +640,26 @@ void ensure_event(cudaEvent_t* event) {
 }
 
 BoundInstance::CommitSnapshot& commit_snapshot(
+    Dispatch::Impl& owner,
     BoundInstance& bound,
     std::size_t index) {
     while (bound.commit_snapshots.size() <= index) {
-        BoundInstance::CommitSnapshot snapshot;
+        BoundInstance::CommitSnapshot snapshot{};
+        if (!owner.available_commit_snapshots.empty()) {
+            snapshot = owner.available_commit_snapshots.back();
+            owner.available_commit_snapshots.pop_back();
+        }
         try {
-            CUDA_CHECK(cudaMalloc(
-                reinterpret_cast<void**>(&snapshot.device),
-                sizeof(std::uint32_t)));
-            CUDA_CHECK(cudaMallocHost(
-                reinterpret_cast<void**>(&snapshot.host),
-                sizeof(std::uint32_t)));
+            if (snapshot.device == nullptr) {
+                CUDA_CHECK(cudaMalloc(
+                    reinterpret_cast<void**>(&snapshot.device),
+                    sizeof(std::uint32_t)));
+            }
+            if (snapshot.host == nullptr) {
+                CUDA_CHECK(cudaMallocHost(
+                    reinterpret_cast<void**>(&snapshot.host),
+                    sizeof(std::uint32_t)));
+            }
             bound.commit_snapshots.push_back(snapshot);
         } catch (...) {
             if (snapshot.host != nullptr) {
@@ -649,21 +674,51 @@ BoundInstance::CommitSnapshot& commit_snapshot(
     return bound.commit_snapshots[index];
 }
 
-void close_bound_instance(Dispatch::Impl& s, std::uint64_t instance_id) {
+void close_bound_instance(
+    Dispatch::Impl& s,
+    std::uint64_t instance_id,
+    bool retain_resources) {
     auto it = s.instances.find(instance_id);
     if (it == s.instances.end()) return;
     if (it->second.publish_done != nullptr) {
         CUDA_CHECK(cudaEventSynchronize(it->second.publish_done));
-        CUDA_CHECK(cudaEventDestroy(it->second.publish_done));
+        bool retained = false;
+        if (retain_resources &&
+            s.available_publish_events.size() <
+                Dispatch::Impl::kMaxRetainedInstanceResources) {
+            try {
+                s.available_publish_events.push_back(
+                    it->second.publish_done);
+                retained = true;
+            } catch (const std::bad_alloc&) {
+            }
+        }
+        if (!retained) {
+            CUDA_CHECK(cudaEventDestroy(it->second.publish_done));
+        }
+        it->second.publish_done = nullptr;
     }
-    for (const BoundInstance::CommitSnapshot& snapshot :
+    for (BoundInstance::CommitSnapshot& snapshot :
          it->second.commit_snapshots) {
-        if (snapshot.device != nullptr) {
-            CUDA_CHECK(cudaFree(snapshot.device));
+        bool retained = false;
+        if (retain_resources &&
+            s.available_commit_snapshots.size() <
+                Dispatch::Impl::kMaxRetainedInstanceResources) {
+            try {
+                s.available_commit_snapshots.push_back(snapshot);
+                retained = true;
+            } catch (const std::bad_alloc&) {
+            }
         }
-        if (snapshot.host != nullptr) {
-            CUDA_CHECK(cudaFreeHost(snapshot.host));
+        if (!retained) {
+            if (snapshot.device != nullptr) {
+                CUDA_CHECK(cudaFree(snapshot.device));
+            }
+            if (snapshot.host != nullptr) {
+                CUDA_CHECK(cudaFreeHost(snapshot.host));
+            }
         }
+        snapshot = {};
     }
     s.instances.erase(it);
 }
@@ -836,7 +891,12 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
     bound.trace = trace;
     bound.channel_ids = channel_ids;
     bound.instance = std::move(inst);
-    ensure_event(&bound.publish_done);
+    if (!impl_->available_publish_events.empty()) {
+        bound.publish_done = impl_->available_publish_events.back();
+        impl_->available_publish_events.pop_back();
+    } else {
+        ensure_event(&bound.publish_done);
+    }
     CUDA_CHECK(cudaEventRecord(
         bound.publish_done, sampling_ir::FrameCarrierEngine::instance().copy_stream()));
 
@@ -1333,7 +1393,7 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
         lane->program = program;
         lane->bound = &bound;
         lane->snapshot =
-            &commit_snapshot(bound, instance_occurrence);
+            &commit_snapshot(*impl_, bound, instance_occurrence);
         lane->plans = impl_->cache.plans(bound.program_hash);
         lane->plan_identities =
             impl_->cache.graph_stage_identities(bound.program_hash);

@@ -104,21 +104,29 @@ class DeviceChannelRegistry {
             if (err) *err = "ptir: channel registry out of slots";
             return false;
         }
-        host_mirror_bytes_[slot] =
-            wire_bytes * (static_cast<std::uint64_t>(desc.capacity) + 1);
+        const std::size_t mirror_bytes = static_cast<std::size_t>(
+            wire_bytes * (static_cast<std::uint64_t>(desc.capacity) + 1));
+        host_mirror_bytes_[slot] = mirror_bytes;
         try {
             init_slot(slot, desc);
             if (desc.dtype == PIE_CHANNEL_DTYPE_BOOL) {
-                CUDA_CHECK(cudaMalloc(
-                    &wire_staging_[slot], host_mirror_bytes_[slot]));
+                ensure_device_capacity(
+                    wire_staging_[slot],
+                    wire_staging_capacity_[slot],
+                    mirror_bytes);
             }
-            CUDA_CHECK(cudaHostAlloc(
-                &host_mirror_[slot], host_mirror_bytes_[slot], cudaHostAllocPortable));
-            CUDA_CHECK(cudaHostAlloc(
-                reinterpret_cast<void**>(&host_words_[slot]),
-                4 * sizeof(std::uint64_t), cudaHostAllocPortable));
+            ensure_host_capacity(
+                host_mirror_[slot],
+                host_mirror_capacity_[slot],
+                mirror_bytes);
+            if (host_words_[slot] == nullptr) {
+                CUDA_CHECK(cudaHostAlloc(
+                    reinterpret_cast<void**>(&host_words_[slot]),
+                    kHostWordBytes,
+                    cudaHostAllocPortable));
+            }
         } catch (...) {
-            free_slot(slot);
+            retire_slot(slot);
             throw;
         }
         slot_of_.emplace(desc.channel_id, slot);
@@ -170,7 +178,7 @@ class DeviceChannelRegistry {
         }
         std::atomic_ref<std::uint64_t>(host_words_[slot][3]).store(
             1, std::memory_order_release);
-        free_slot(slot);
+        retire_slot(slot);
         slot_of_.erase(it);
         return true;
     }
@@ -580,6 +588,17 @@ class DeviceChannelRegistry {
         if (!free_slots_.empty()) {
             std::uint32_t s = free_slots_.back();
             free_slots_.pop_back();
+            if (retained_storage_[s] != 0) {
+                retained_storage_[s] = 0;
+                --inactive_slots_;
+                inactive_device_bytes_ -= std::min(
+                    inactive_device_bytes_,
+                    cell_capacity_[s] + wire_staging_capacity_[s]);
+                inactive_host_bytes_ -= std::min(
+                    inactive_host_bytes_,
+                    host_mirror_capacity_[s] +
+                        (host_words_[s] == nullptr ? 0 : kHostWordBytes));
+            }
             return s;
         }
         if (next_slot_ >= cap_slots_) grow(cap_slots_ * 2);
@@ -600,7 +619,8 @@ class DeviceChannelRegistry {
             numel * (desc.dtype == PIE_CHANNEL_DTYPE_BOOL ? 1 : 4));
         cell_bytes_[slot] = cb;
         host_cap1_[slot] = cap1;
-        CUDA_CHECK(cudaMalloc(&cell_base_[slot], cb * cap1));
+        ensure_device_capacity(
+            cell_base_[slot], cell_capacity_[slot], cb * cap1);
         CUDA_CHECK(cudaMemset(cell_base_[slot], 0, cb * cap1));
         std::uint32_t head0 = 0;
         std::uint32_t tail0 = desc.seeded != 0 ? 1 % cap1 : 0;
@@ -619,24 +639,70 @@ class DeviceChannelRegistry {
             full0, kMaxRing, cudaMemcpyHostToDevice));
     }
 
-    void free_slot(std::uint32_t slot) {
-        if (cell_base_[slot]) {
-            cudaFree(cell_base_[slot]);
+    static void ensure_device_capacity(
+        void*& pointer,
+        std::size_t& capacity,
+        std::size_t required) {
+        if (required <= capacity) return;
+        void* replacement = nullptr;
+        CUDA_CHECK(cudaMalloc(&replacement, required));
+        void* previous = pointer;
+        if (previous != nullptr) {
+            const cudaError_t status = cudaFree(previous);
+            if (status != cudaSuccess) {
+                cudaFree(replacement);
+                CUDA_CHECK(status);
+            }
+        }
+        pointer = replacement;
+        capacity = required;
+    }
+
+    static void ensure_host_capacity(
+        void*& pointer,
+        std::size_t& capacity,
+        std::size_t required) {
+        if (required <= capacity) return;
+        void* replacement = nullptr;
+        CUDA_CHECK(cudaHostAlloc(
+            &replacement, required, cudaHostAllocPortable));
+        void* previous = pointer;
+        if (previous != nullptr) {
+            const cudaError_t status = cudaFreeHost(previous);
+            if (status != cudaSuccess) {
+                cudaFreeHost(replacement);
+                CUDA_CHECK(status);
+            }
+        }
+        pointer = replacement;
+        capacity = required;
+    }
+
+    void release_slot_storage(std::uint32_t slot) {
+        if (cell_base_[slot] != nullptr) {
+            CUDA_CHECK(cudaFree(cell_base_[slot]));
             cell_base_[slot] = nullptr;
         }
         if (wire_staging_[slot] != nullptr) {
-            cudaFree(wire_staging_[slot]);
+            CUDA_CHECK(cudaFree(wire_staging_[slot]));
             wire_staging_[slot] = nullptr;
         }
-        cell_bytes_[slot] = 0;
         if (host_mirror_[slot] != nullptr) {
-            cudaFreeHost(host_mirror_[slot]);
+            CUDA_CHECK(cudaFreeHost(host_mirror_[slot]));
             host_mirror_[slot] = nullptr;
         }
         if (host_words_[slot] != nullptr) {
-            cudaFreeHost(host_words_[slot]);
+            CUDA_CHECK(cudaFreeHost(host_words_[slot]));
             host_words_[slot] = nullptr;
         }
+        cell_capacity_[slot] = 0;
+        wire_staging_capacity_[slot] = 0;
+        host_mirror_capacity_[slot] = 0;
+        retained_storage_[slot] = 0;
+    }
+
+    void retire_slot(std::uint32_t slot) {
+        cell_bytes_[slot] = 0;
         host_mirror_bytes_[slot] = 0;
         pulled_tail_[slot] = 0;
         seed_credit_[slot] = 0;
@@ -647,6 +713,23 @@ class DeviceChannelRegistry {
         reader_wait_ids_[slot] = 0;
         writer_wait_ids_[slot] = 0;
         id_of_[slot] = 0;
+        const std::size_t device_bytes =
+            cell_capacity_[slot] + wire_staging_capacity_[slot];
+        const std::size_t host_bytes =
+            host_mirror_capacity_[slot] +
+            (host_words_[slot] == nullptr ? 0 : kHostWordBytes);
+        if (inactive_slots_ >= kMaxInactiveSlots ||
+            device_bytes > kMaxInactiveDeviceBytes - std::min(
+                inactive_device_bytes_, kMaxInactiveDeviceBytes) ||
+            host_bytes > kMaxInactiveHostBytes - std::min(
+                inactive_host_bytes_, kMaxInactiveHostBytes)) {
+            release_slot_storage(slot);
+        } else {
+            retained_storage_[slot] = 1;
+            ++inactive_slots_;
+            inactive_device_bytes_ += device_bytes;
+            inactive_host_bytes_ += host_bytes;
+        }
         free_slots_.push_back(slot);
     }
 
@@ -676,9 +759,13 @@ class DeviceChannelRegistry {
         cap_slots_ = new_cap;
         cell_base_.resize(new_cap, nullptr);
         wire_staging_.resize(new_cap, nullptr);
+        cell_capacity_.resize(new_cap, 0);
+        wire_staging_capacity_.resize(new_cap, 0);
         cell_bytes_.resize(new_cap, 0);
         host_mirror_.resize(new_cap, nullptr);
         host_words_.resize(new_cap, nullptr);
+        host_mirror_capacity_.resize(new_cap, 0);
+        retained_storage_.resize(new_cap, 0);
         host_mirror_bytes_.resize(new_cap, 0);
         pulled_tail_.resize(new_cap, 0);
         seed_credit_.resize(new_cap, 0);
@@ -714,9 +801,13 @@ class DeviceChannelRegistry {
     std::vector<std::uint64_t> id_of_;
     std::vector<void*> cell_base_;
     std::vector<void*> wire_staging_;
+    std::vector<std::size_t> cell_capacity_;
+    std::vector<std::size_t> wire_staging_capacity_;
     std::vector<std::size_t> cell_bytes_;
     std::vector<void*> host_mirror_;
     std::vector<std::uint64_t*> host_words_;
+    std::vector<std::size_t> host_mirror_capacity_;
+    std::vector<std::uint8_t> retained_storage_;
     std::vector<std::uint64_t> host_mirror_bytes_;
     std::vector<std::uint64_t> pulled_tail_;
     std::vector<std::uint8_t> seed_credit_;
@@ -731,6 +822,17 @@ class DeviceChannelRegistry {
     std::vector<std::uint32_t> free_slots_;
     std::uint32_t next_slot_ = 0;
     std::uint32_t cap_slots_ = 0;
+    std::size_t inactive_slots_ = 0;
+    std::size_t inactive_device_bytes_ = 0;
+    std::size_t inactive_host_bytes_ = 0;
+
+    static constexpr std::size_t kHostWordBytes =
+        4 * sizeof(std::uint64_t);
+    static constexpr std::size_t kMaxInactiveSlots = 1024;
+    static constexpr std::size_t kMaxInactiveDeviceBytes =
+        64ull * 1024ull * 1024ull;
+    static constexpr std::size_t kMaxInactiveHostBytes =
+        64ull * 1024ull * 1024ull;
 
     std::uint8_t*  d_full_ = nullptr;
     std::uint32_t* d_head_ = nullptr;

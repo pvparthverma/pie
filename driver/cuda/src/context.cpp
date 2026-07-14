@@ -1382,7 +1382,6 @@ int Context::Impl::resize_pool(const PiePoolResizeDesc& resize, PieCompletion co
 int Context::Impl::close_instance(std::uint64_t instance_id) {
     if (executor_ == nullptr) return PIE_STATUS_CLOSED;
     if (is_tp_follower()) return PIE_STATUS_UNSUPPORTED;
-    drain_async_streams();
     collect_ready_async_resources();
     return registry_->close_instance(instance_id);
 }
@@ -1390,7 +1389,7 @@ int Context::Impl::close_instance(std::uint64_t instance_id) {
 int Context::Impl::close_channel(std::uint64_t channel_id) {
     if (executor_ == nullptr) return PIE_STATUS_CLOSED;
     if (is_tp_follower()) return PIE_STATUS_UNSUPPORTED;
-    drain_async_streams();
+    collect_ready_async_resources();
     std::string err;
     const int rc = registry_->close_channel(channel_id, &err);
     if (rc != PIE_STATUS_OK && !err.empty()) {
