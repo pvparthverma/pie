@@ -182,6 +182,7 @@ mod tests {
             preparation: None,
             retry_classifier: None,
             preparation_retries: 0,
+            timing: None,
         }
     }
 

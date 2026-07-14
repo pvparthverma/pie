@@ -26,6 +26,7 @@ from common import (
     hf_chat_token_ids_and_counts,
     make_prompts,
     maybe_set_cpu_affinity,
+    resolve_local_model,
     summarize,
     visible_cuda_devices,
 )
@@ -285,6 +286,7 @@ def build_config(args: argparse.Namespace):
     if args.speculation_depth is not None and "speculation_depth" in scheduler_parameters:
         scheduler_kwargs["speculation_depth"] = args.speculation_depth
 
+    resolved_model = resolve_local_model(args.model)
     cfg = Config(
         server=ServerConfig(
             host="127.0.0.1",
@@ -300,7 +302,7 @@ def build_config(args: argparse.Namespace):
         ),
         model=ModelConfig(
             name="default",
-            hf_repo=args.model,
+            hf_repo=resolved_model,
             scheduler=SchedulerConfig(**scheduler_kwargs),
             driver=DriverConfig(
                 type=args.driver,
@@ -312,6 +314,7 @@ def build_config(args: argparse.Namespace):
     )
     config_blob = {
         "driver": args.driver,
+        "resolved model": resolved_model,
         **driver_options,
     }
     if args.speculation_depth is not None:
@@ -371,6 +374,7 @@ async def cli_pie_client(args: argparse.Namespace):
     def should_surface_server_line(txt: str) -> bool:
         return (
             txt.startswith("[fire ")
+            or txt.startswith("[pie-fire-timing] ")
             or txt.startswith("[sched-fire ")
             or txt.startswith("[outer-fire ")
             or txt.startswith("[sched-batch ")
@@ -692,6 +696,7 @@ async def run(args: argparse.Namespace):
                 pre_stats = json.loads(body)
         except Exception:
             pass
+        print("[pie-bench] measured-start", flush=True)
         cuda_profiler_start(args.cuda_profiler_capture)
         start = time.perf_counter()
         try:
@@ -702,6 +707,7 @@ async def run(args: argparse.Namespace):
         finally:
             wall = time.perf_counter() - start
             cuda_profiler_stop(args.cuda_profiler_capture)
+            print("[pie-bench] measured-end", flush=True)
         if args.mode == "tput" and args.defer_start:
             measured = [r.latency_s for r in results if r.ok]
             if measured:

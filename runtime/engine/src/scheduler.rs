@@ -194,6 +194,44 @@ pub(crate) fn sched_trace_write(args: std::fmt::Arguments) {
 }
 
 // =============================================================================
+// Structured fire timing (`PIE_FIRE_TIMING`)
+// =============================================================================
+
+/// Whether correlated per-wave timing is enabled. Unlike the cumulative
+/// `profile-fire` feature, this is a diagnostic stream intended for short,
+/// attribution-focused benchmark captures.
+pub(crate) fn fire_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PIE_FIRE_TIMING").is_ok_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+/// Monotonic process-relative timestamp used by scheduler timing records.
+/// Callers guard this with [`fire_timing_enabled`] so disabled builds do not
+/// execute an `Instant::now()` on the hot path.
+pub(crate) fn fire_timing_now_us() -> u64 {
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    EPOCH
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_micros()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+/// Emit one NDJSON-compatible timing record. CUDA emits the same prefix, so a
+/// benchmark log can be split and correlated without a second transport.
+pub(crate) fn fire_timing_write(record: &serde_json::Value) {
+    if !fire_timing_enabled() {
+        return;
+    }
+    use std::io::Write;
+    let line = format!("[pie-fire-timing] {record}\n");
+    let _ = std::io::stderr().lock().write(line.as_bytes());
+}
+
+// =============================================================================
 // Public API: spawn/get_stats/shutdown plain scheduler surfaces (no actor)
 // =============================================================================
 

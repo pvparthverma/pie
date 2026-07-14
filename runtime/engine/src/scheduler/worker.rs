@@ -111,9 +111,52 @@ pub(crate) struct PendingRequest {
     pub(crate) preparation: Option<LaunchPreparation>,
     pub(crate) retry_classifier: Option<RetryClassifier>,
     pub(crate) preparation_retries: u32,
+    pub(super) timing: Option<FireTimingState>,
 }
 
 type PreparationLane = (Option<ProcessId>, Option<u64>, u64);
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FireTimingState {
+    submitted_us: u64,
+    enqueued_us: Option<u64>,
+    prepare_started_us: Option<u64>,
+    prepared_us: Option<u64>,
+    ready_us: Option<u64>,
+}
+
+impl FireTimingState {
+    fn new() -> Self {
+        Self {
+            submitted_us: super::fire_timing_now_us(),
+            enqueued_us: None,
+            prepare_started_us: None,
+            prepared_us: None,
+            ready_us: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WaveTimingState {
+    wave_id: u64,
+    membership_hash: u64,
+    dispatch_started_us: u64,
+    batch_built_us: u64,
+    driver_started_us: u64,
+    launch_returned_us: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FireTimingSnapshot {
+    logical_fire_id: u64,
+    instance_id: u64,
+    process_id: Option<ProcessId>,
+    sampled_rows: usize,
+    retry_count: u32,
+    preparation_retries: u32,
+    timing: FireTimingState,
+}
 
 impl PendingRequest {
     fn direct(
@@ -130,8 +173,9 @@ impl PendingRequest {
         preparation: Option<LaunchPreparation>,
         retry_classifier: Option<RetryClassifier>,
     ) -> Self {
+        let logical_fire_id = NEXT_LOGICAL_FIRE_ID.fetch_add(1, Ordering::Relaxed);
         Self {
-            logical_fire_id: NEXT_LOGICAL_FIRE_ID.fetch_add(1, Ordering::Relaxed),
+            logical_fire_id,
             request,
             instance_id,
             completion,
@@ -146,6 +190,7 @@ impl PendingRequest {
             preparation,
             retry_classifier,
             preparation_retries: 0,
+            timing: super::fire_timing_enabled().then(FireTimingState::new),
         }
     }
 
@@ -174,6 +219,14 @@ impl PendingRequest {
     fn requires_solo_submission(&self) -> bool {
         (self.prebuilt && self.pipeline_id.is_none()) || self.preserves_inner_rows()
     }
+}
+
+fn fire_membership_hash<'a>(logical_fire_ids: impl IntoIterator<Item = &'a u64>) -> u64 {
+    logical_fire_ids
+        .into_iter()
+        .fold(14_695_981_039_346_656_037u64, |hash, logical_fire_id| {
+            (hash ^ logical_fire_id).wrapping_mul(1_099_511_628_211)
+        })
 }
 
 #[derive(Default)]
@@ -407,6 +460,9 @@ fn spawn_preparation_worker(
         .name("pie-prepare".to_string())
         .spawn(move || {
             while let Ok(mut request) = rx.recv() {
+                if let Some(timing) = request.timing.as_mut() {
+                    timing.prepare_started_us = Some(super::fire_timing_now_us());
+                }
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::probe_fire!(
                         stats.fire.pre_dispatch.fire_prepare_us,
@@ -423,6 +479,9 @@ fn spawn_preparation_worker(
                         "dispatch preparation panicked".to_string(),
                     ))
                 });
+                if let Some(timing) = request.timing.as_mut() {
+                    timing.prepared_us = Some(super::fire_timing_now_us());
+                }
                 if tx
                     .send(SchedulerItem::PreparationFinished { request, result })
                     .is_err()
@@ -446,6 +505,7 @@ struct PendingLaunchBatch {
     started: Instant,
     batch_size: u64,
     total_tokens: usize,
+    timing: Option<WaveTimingState>,
 }
 
 struct PendingControl {
@@ -800,7 +860,8 @@ impl BatchScheduler {
                 &mut policy,
                 stopping,
             );
-            progress |= Self::retire_ready_control(&mut in_flight_control, &mut policy);
+            progress |=
+                Self::retire_ready_control(&mut in_flight_control, &mut pending, &mut policy);
             let (dispatched, wait_hint) = Self::dispatch_ready_items(
                 &mut driver,
                 &mut instances,
@@ -1006,6 +1067,9 @@ impl BatchScheduler {
                         } else {
                             if !Self::request_needs_prelaunch(&request) {
                                 policy.on_pipeline_request(request.pipeline_id, Instant::now());
+                                if let Some(timing) = request.timing.as_mut() {
+                                    timing.ready_us = Some(super::fire_timing_now_us());
+                                }
                             }
                             Self::queue_attempt(pending, request, QueueEnd::Back);
                         }
@@ -1063,7 +1127,12 @@ impl BatchScheduler {
                     );
                 }
             }
-            SchedulerItem::Launch { pending: launch } => {
+            SchedulerItem::Launch {
+                pending: mut launch,
+            } => {
+                if let Some(timing) = launch.timing.as_mut() {
+                    timing.enqueued_us = Some(super::fire_timing_now_us());
+                }
                 let validation = BatchAccumulator::new(limits, page_size);
                 let rejection = if launch.completion.cancel_requested() {
                     Some("logical fire cancelled before scheduler admission".to_string())
@@ -1098,6 +1167,9 @@ impl BatchScheduler {
                     policy.on_pipeline_join(launch.pipeline_id);
                     if !Self::request_needs_prelaunch(&launch) {
                         policy.on_pipeline_request(launch.pipeline_id, Instant::now());
+                        if let Some(timing) = launch.timing.as_mut() {
+                            timing.ready_us = Some(super::fire_timing_now_us());
+                        }
                     }
                     Self::queue_attempt(pending, launch, QueueEnd::Back);
                 }
@@ -2015,6 +2087,17 @@ impl BatchScheduler {
         if requests.is_empty() {
             return rejected_stale;
         }
+        let timing_enabled = super::fire_timing_enabled();
+        let dispatch_started_us = timing_enabled.then(super::fire_timing_now_us);
+        if let Some(now) = dispatch_started_us {
+            for request in &mut requests {
+                if let Some(timing) = request.timing.as_mut()
+                    && timing.ready_us.is_none()
+                {
+                    timing.ready_us = Some(now);
+                }
+            }
+        }
         let batch_size = requests.len() as u64;
         // Token stats must be read before build: a prebuilt single-request
         // batch moves its plan into the submission.
@@ -2023,6 +2106,7 @@ impl BatchScheduler {
             .map(|req| req.request.token_ids.len())
             .sum::<usize>();
         let submission = batch::build_batch_request(&mut requests, page_size, stats);
+        let batch_built_us = timing_enabled.then(super::fire_timing_now_us);
         let mut candidate_epochs = Vec::with_capacity(requests.len());
         for request in &requests {
             let Some(instance) = instances.get(&request.instance_id) else {
@@ -2035,12 +2119,30 @@ impl BatchScheduler {
             };
             candidate_epochs.push(instance.next_target_epoch);
         }
+        let driver_started_us = timing_enabled.then(super::fire_timing_now_us);
         match driver.as_mut() {
             Some(driver) => match crate::probe_fire!(
                 stats.fire.execute.driver_fire_us,
                 driver.launch(&submission)
             ) {
                 Ok(completion) => {
+                    let launch_returned_us = timing_enabled.then(super::fire_timing_now_us);
+                    let membership_hash = if timing_enabled {
+                        fire_membership_hash(
+                            requests.iter().map(|request| &request.logical_fire_id),
+                        )
+                    } else {
+                        0
+                    };
+                    let wave_timing =
+                        dispatch_started_us.map(|dispatch_started_us| WaveTimingState {
+                            wave_id: completion.wait_id(),
+                            membership_hash,
+                            dispatch_started_us,
+                            batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
+                            driver_started_us: driver_started_us.unwrap_or(dispatch_started_us),
+                            launch_returned_us: launch_returned_us.unwrap_or(dispatch_started_us),
+                        });
                     for (request, &epoch) in requests.iter().zip(candidate_epochs.iter()) {
                         request.completion.commit_target_epoch(epoch);
                     }
@@ -2057,9 +2159,39 @@ impl BatchScheduler {
                         started: Instant::now(),
                         batch_size,
                         total_tokens,
+                        timing: wave_timing,
                     });
                 }
                 Err(err) => {
+                    let settled_us = timing_enabled.then(super::fire_timing_now_us);
+                    if let (Some(dispatch_started_us), Some(settled_us)) =
+                        (dispatch_started_us, settled_us)
+                    {
+                        let timing = WaveTimingState {
+                            wave_id: requests
+                                .first()
+                                .map(|request| request.logical_fire_id)
+                                .unwrap_or_default(),
+                            membership_hash: fire_membership_hash(
+                                requests.iter().map(|request| &request.logical_fire_id),
+                            ),
+                            dispatch_started_us,
+                            batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
+                            driver_started_us: driver_started_us.unwrap_or(dispatch_started_us),
+                            launch_returned_us: settled_us,
+                        };
+                        let snapshots = Self::fire_timing_snapshots(&requests);
+                        Self::emit_fire_timing(
+                            &snapshots,
+                            timing,
+                            false,
+                            settled_us,
+                            settled_us,
+                            &vec!["launch_error"; snapshots.len()],
+                            batch_size,
+                            total_tokens,
+                        );
+                    }
                     let message = format!("direct launch rejected: {err:#}");
                     for request in &mut requests {
                         policy.on_request_dropped(request.pipeline_id);
@@ -2068,6 +2200,35 @@ impl BatchScheduler {
                 }
             },
             None => {
+                let settled_us = timing_enabled.then(super::fire_timing_now_us);
+                if let (Some(dispatch_started_us), Some(settled_us)) =
+                    (dispatch_started_us, settled_us)
+                {
+                    let timing = WaveTimingState {
+                        wave_id: requests
+                            .first()
+                            .map(|request| request.logical_fire_id)
+                            .unwrap_or_default(),
+                        membership_hash: fire_membership_hash(
+                            requests.iter().map(|request| &request.logical_fire_id),
+                        ),
+                        dispatch_started_us,
+                        batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
+                        driver_started_us: driver_started_us.unwrap_or(dispatch_started_us),
+                        launch_returned_us: settled_us,
+                    };
+                    let snapshots = Self::fire_timing_snapshots(&requests);
+                    Self::emit_fire_timing(
+                        &snapshots,
+                        timing,
+                        false,
+                        settled_us,
+                        settled_us,
+                        &vec!["backend_missing"; snapshots.len()],
+                        batch_size,
+                        total_tokens,
+                    );
+                }
                 for request in &mut requests {
                     policy.on_request_dropped(request.pipeline_id);
                     request
@@ -2093,6 +2254,11 @@ impl BatchScheduler {
                 break;
             };
             let retired = in_flight_launches.pop_front().expect("front batch exists");
+            let native_complete_us = retired.timing.as_ref().map(|_| super::fire_timing_now_us());
+            let timing_snapshots = retired
+                .timing
+                .as_ref()
+                .map(|_| Self::fire_timing_snapshots(&retired.requests));
             policy.on_wave_retired(&retired.pipeline_epochs);
             for request in &retired.requests {
                 if let Some(instance) = instances.get_mut(&request.instance_id) {
@@ -2105,13 +2271,21 @@ impl BatchScheduler {
                         request.completion.mark_native_retired();
                     }
                     let mut retries = Vec::new();
+                    let mut outcomes = Vec::with_capacity(retired.requests.len());
                     for mut request in retired.requests {
                         match request.completion.resolve_from_terminal() {
-                            Ok(
-                                WorkItemAttemptOutcome::Committed | WorkItemAttemptOutcome::Failed,
-                            ) => {}
+                            Ok(WorkItemAttemptOutcome::Committed) => {
+                                outcomes.push("committed");
+                            }
+                            Ok(WorkItemAttemptOutcome::Failed) => {
+                                outcomes.push("failed");
+                            }
                             Ok(WorkItemAttemptOutcome::Retry) => {
+                                outcomes.push("retry");
                                 request.retry_count += 1;
+                                if let Some(timing) = request.timing.as_mut() {
+                                    timing.ready_us = None;
+                                }
                                 if request.completion.cancel_requested() {
                                     request
                                         .completion
@@ -2150,11 +2324,15 @@ impl BatchScheduler {
                                             request.pipeline_id,
                                             Instant::now(),
                                         );
+                                        if let Some(timing) = request.timing.as_mut() {
+                                            timing.ready_us = Some(super::fire_timing_now_us());
+                                        }
                                     }
                                     retries.push(request);
                                 }
                             }
                             Err(err) => {
+                                outcomes.push("settlement_error");
                                 tracing::warn!(
                                     instance_id = request.instance_id,
                                     ?err,
@@ -2166,6 +2344,21 @@ impl BatchScheduler {
                     for request in retries.into_iter().rev() {
                         Self::queue_attempt(pending, request, QueueEnd::Front);
                     }
+                    if let (Some(timing), Some(native_complete_us), Some(snapshots)) =
+                        (retired.timing, native_complete_us, timing_snapshots)
+                    {
+                        let settled_us = super::fire_timing_now_us();
+                        Self::emit_fire_timing(
+                            &snapshots,
+                            timing,
+                            true,
+                            native_complete_us,
+                            settled_us,
+                            &outcomes,
+                            retired.batch_size,
+                            retired.total_tokens,
+                        );
+                    }
                     stats::record_fire_stats(
                         stats,
                         retired.started.elapsed(),
@@ -2175,6 +2368,21 @@ impl BatchScheduler {
                 }
 
                 Err(err) => {
+                    if let (Some(timing), Some(native_complete_us), Some(snapshots)) =
+                        (retired.timing, native_complete_us, timing_snapshots)
+                    {
+                        let settled_us = super::fire_timing_now_us();
+                        Self::emit_fire_timing(
+                            &snapshots,
+                            timing,
+                            true,
+                            native_complete_us,
+                            settled_us,
+                            &vec!["completion_error"; snapshots.len()],
+                            retired.batch_size,
+                            retired.total_tokens,
+                        );
+                    }
                     tracing::warn!(?err, "direct launch completion closed before callback");
                     for request in &retired.requests {
                         request.completion.reject(format!(
@@ -2191,8 +2399,110 @@ impl BatchScheduler {
         progress
     }
 
+    fn fire_timing_snapshots(requests: &[PendingRequest]) -> Vec<FireTimingSnapshot> {
+        requests
+            .iter()
+            .filter_map(|request| {
+                request.timing.map(|timing| FireTimingSnapshot {
+                    logical_fire_id: request.logical_fire_id,
+                    instance_id: request.instance_id,
+                    process_id: request.pipeline_id,
+                    sampled_rows: request.request.sampling_indices.len(),
+                    retry_count: request.retry_count,
+                    preparation_retries: request.preparation_retries,
+                    timing,
+                })
+            })
+            .collect()
+    }
+
+    fn emit_fire_timing(
+        requests: &[FireTimingSnapshot],
+        timing: WaveTimingState,
+        cuda_submitted: bool,
+        native_complete_us: u64,
+        settled_us: u64,
+        outcomes: &[&str],
+        batch_size: u64,
+        total_tokens: usize,
+    ) {
+        if requests.is_empty() {
+            return;
+        }
+        let committed = outcomes
+            .iter()
+            .filter(|&&outcome| outcome == "committed")
+            .count();
+        let retried = outcomes
+            .iter()
+            .filter(|&&outcome| outcome == "retry")
+            .count();
+        let failed = outcomes.len().saturating_sub(committed + retried);
+        let record = serde_json::json!({
+            "schema": 1,
+            "source": "scheduler",
+            "event": "scheduler_wave",
+            "wave_id": timing.wave_id,
+            "membership_hash": timing.membership_hash,
+            "cuda_submitted": cuda_submitted,
+            "fire_count": requests.len(),
+            "batch_size": batch_size,
+            "tokens": total_tokens,
+            "committed": committed,
+            "retried": retried,
+            "failed": failed,
+            "dispatch_started_us": timing.dispatch_started_us,
+            "batch_built_us": timing.batch_built_us,
+            "driver_started_us": timing.driver_started_us,
+            "launch_returned_us": timing.launch_returned_us,
+            "native_complete_us": native_complete_us,
+            "settled_us": settled_us,
+            "batch_build_us": timing
+                .batch_built_us
+                .saturating_sub(timing.dispatch_started_us),
+            "driver_submit_us": timing
+                .launch_returned_us
+                .saturating_sub(timing.driver_started_us),
+            "native_inflight_us": native_complete_us
+                .saturating_sub(timing.launch_returned_us),
+            "retire_settle_us": settled_us.saturating_sub(native_complete_us),
+        });
+        super::fire_timing_write(&record);
+        for (index, request) in requests.iter().enumerate() {
+            let fire = request.timing;
+            super::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "scheduler",
+                "event": "scheduler_fire",
+                "wave_id": timing.wave_id,
+                "logical_fire_id": request.logical_fire_id,
+                "instance_id": request.instance_id,
+                "process_id": request.process_id,
+                "sampled_rows": request.sampled_rows,
+                "attempt": request.retry_count,
+                "preparation_retries": request.preparation_retries,
+                "outcome": outcomes.get(index).copied().unwrap_or("unknown"),
+                "submitted_us": fire.submitted_us,
+                "enqueued_us": fire.enqueued_us,
+                "prepare_started_us": fire.prepare_started_us,
+                "prepared_us": fire.prepared_us,
+                "ready_us": fire.ready_us,
+                "native_complete_us": native_complete_us,
+                "settled_us": settled_us,
+                "submit_to_enqueue_us": fire
+                    .enqueued_us
+                    .map(|value| value.saturating_sub(fire.submitted_us)),
+                "prepare_us": fire.prepare_started_us.zip(fire.prepared_us)
+                    .map(|(start, end)| end.saturating_sub(start)),
+                "ready_to_dispatch_us": fire.ready_us
+                    .map(|ready| timing.dispatch_started_us.saturating_sub(ready)),
+            }));
+        }
+    }
+
     fn retire_ready_control(
         in_flight_control: &mut Option<PendingControl>,
+        pending: &mut VecDeque<QueuedItem>,
         policy: &mut quorum::WaitAllPolicy,
     ) -> bool {
         let operation = in_flight_control
@@ -2220,6 +2530,25 @@ impl BatchScheduler {
                 .as_ref()
                 .and_then(|pending| pending.pipeline_id);
             policy.on_pipeline_request(pipeline_id, Instant::now());
+            if let Some(completion) = in_flight_control
+                .as_ref()
+                .and_then(|control| control.logical_completion.as_ref())
+            {
+                let ready_us = super::fire_timing_enabled().then(super::fire_timing_now_us);
+                if let Some(ready_us) = ready_us {
+                    for item in pending.iter_mut() {
+                        let QueuedItem::Launch(request) = item else {
+                            continue;
+                        };
+                        if request.completion.same_request(completion) {
+                            if let Some(timing) = request.timing.as_mut() {
+                                timing.ready_us = Some(ready_us);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
         }
         if let Err(ref err) = result {
             tracing::warn!(

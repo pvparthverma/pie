@@ -26,6 +26,10 @@ Engine runners (shared CLI, `latency` / `tput` modes):
 
 Auxiliary tools:
 
+- `run_text_compare.py` — repeated, order-balanced Pie/vLLM comparison with
+  frozen workload presets and optional correlated scheduler/CUDA timing.
+- `analyze_nsys.py` — model-graph duration, inter-graph device work/idle, and
+  top CUDA API/kernel attribution from `.nsys-rep` or exported SQLite files.
 - `run_microbench.py` — WIT call overhead via the `wit-microbench` inferlet.
 - `run_loader_evidence.py` — regenerate loader tests + Pie/vLLM/SGLang evidence.
 - `smoke_deterministic.py` — per-model deterministic smoke check (temp 0, sha ledger).
@@ -102,6 +106,29 @@ python benches/llamacpp_bench.py tput \
 ```
 
 Use `--json-out <path>` to save machine-readable results.
+
+Frozen C64/O128 parity gate:
+
+```bash
+PIE_BENCH_INFERLET_DIR=/path/to/text-completion-bench \
+VLLM_PYTHON=/path/to/vllm/bin/python \
+python benches/run_text_compare.py --preset c64-o128
+```
+
+Add `--collect-fire-timing` for an instrumented attribution run. Each Pie
+repetition then writes a measured-window `*.fire-timing.ndjson` artifact and
+adds stage distributions plus scheduler/CUDA wave-correlation checks to
+`comparison.json`. Do not use an instrumented run as the throughput verdict.
+
+For exact device-side bubble attribution, capture each engine with
+`--cuda-profiler-capture` under `nsys profile --capture-range=cudaProfilerApi`,
+then compare the reports:
+
+```bash
+python benches/analyze_nsys.py pie.nsys-rep vllm.nsys-rep \
+  --bench-json pie.json vllm.json \
+  --json-out out/nsys-comparison.json
+```
 
 ## Fairness defaults
 

@@ -35,6 +35,7 @@
 #include "store/memory_planner.hpp"
 #include "device_buffer.hpp"
 #include "batch/compose.hpp"
+#include "batch/fire_timing.hpp"
 #include "batch/forward.hpp"
 #include "batch/tp.hpp"
 #include "kernels/kv_paged.hpp"
@@ -1346,6 +1347,18 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
         return PIE_STATUS_OK;
     } catch (const pie_cuda_driver::pipeline::RetryableLaunchError& e) {
         std::cerr << "[pie-driver-cuda] launch retry: " << e.what() << "\n";
+        if (pie_cuda_driver::fire_timing::enabled()) {
+            const auto logical_fire_ids =
+                view.logical_fire_ids.as<std::uint64_t>();
+            pie_cuda_driver::fire_timing::write_settled_synchronously({
+                .wave_id = completion.wait_id,
+                .fire_count = logical_fire_ids.size(),
+                .membership_hash =
+                    pie_cuda_driver::fire_timing::membership_hash(
+                        logical_fire_ids),
+                .synchronous = true,
+            });
+        }
         for (std::size_t i = 0; i < launch.terminal_cells.len; ++i) {
             publish_terminal(
                 launch.terminal_cells.ptr[i],

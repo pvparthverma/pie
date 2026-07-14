@@ -209,6 +209,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
         kv_working_sets: Vec<Resource<KvWorkingSet>>,
         rs_working_sets: Vec<Resource<RsWorkingSet>>,
     ) -> Anyhow<Result<Resource<ForwardPass>, String>> {
+        let bind_timing = crate::scheduler::fire_timing_enabled()
+            .then(|| (self.id(), crate::scheduler::fire_timing_now_us()));
         {
             // Identity dedup + bind against the model profile (the old
             // register-program, now invisible): hash-deduped compile/bind
@@ -537,6 +539,20 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 fired_once: false,
                 closed: false,
             })?;
+            if let Some((process_id, started_us)) = bind_timing {
+                let finished_us = crate::scheduler::fire_timing_now_us();
+                crate::scheduler::fire_timing_write(&serde_json::json!({
+                    "schema": 1,
+                    "source": "runtime",
+                    "event": "forward_pass_bound",
+                    "process_id": process_id,
+                    "instance_id": instance_id,
+                    "pass_resource": res.rep(),
+                    "bind_started_us": started_us,
+                    "bind_finished_us": finished_us,
+                    "bind_us": finished_us.saturating_sub(started_us),
+                }));
+            }
             Ok(Ok(res))
         }
     }

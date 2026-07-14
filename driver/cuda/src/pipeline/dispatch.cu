@@ -27,6 +27,7 @@
 #include <cuda_bf16.h>
 
 #include "cuda_check.hpp"
+#include "batch/fire_timing.hpp"
 #include "pipeline/program_runtime.hpp"
 #include "pipeline/grouped_runtime.cuh"
 #include "pipeline/generated/module_cache.hpp"
@@ -1022,6 +1023,10 @@ struct NotifyContext {
     cudaEvent_t copy_done = nullptr;
     cudaEvent_t callback_done = nullptr;
     bool callback_pending = false;
+    bool fire_timing_enabled = false;
+    fire_timing::Clock::time_point fire_timing_started{};
+    std::size_t fire_count = 0;
+    std::uint64_t membership_hash = 0;
 
     ~NotifyContext() {
         if (copy_ready != nullptr) cudaEventDestroy(copy_ready);
@@ -1054,6 +1059,10 @@ struct NotifyContext {
         notifications.clear();
         callback_fences.clear();
         callback_pending = false;
+        fire_timing_enabled = false;
+        fire_timing_started = {};
+        fire_count = 0;
+        membership_hash = 0;
     }
 };
 
@@ -1127,6 +1136,12 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
                 std::memory_order_release);
         }
     }
+    const std::uint64_t finish_to_settle_us =
+        ctx->fire_timing_enabled
+            ? fire_timing::duration_us(
+                  ctx->fire_timing_started,
+                  fire_timing::Clock::now())
+            : 0;
     if (notify) {
         for (const auto& [wait_id, epoch] : ctx->notifications) {
             if (wait_id != 0 && epoch != 0) {
@@ -1139,6 +1154,14 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
     if (notify && ctx->completion.wait_id != 0) {
         ctx->runtime.notify(
             ctx->runtime.ctx, ctx->completion.wait_id, ctx->completion.target_epoch);
+    }
+    if (ctx->fire_timing_enabled) {
+        fire_timing::enqueue_settled({
+            .wave_id = ctx->completion.wait_id,
+            .fire_count = ctx->fire_count,
+            .membership_hash = ctx->membership_hash,
+            .finish_to_settle_us = finish_to_settle_us,
+        });
     }
     release_callback_fences(*ctx);
     ctx->commit_lanes.clear();
@@ -2894,6 +2917,13 @@ bool Dispatch::finish(
     std::span<const std::uint32_t> mtp_draft_row_counts,
     std::uint32_t direct_bf16_row_capacity,
     const std::int32_t* precomputed_argmax) {
+    const bool trace_fire_timing = fire_timing::enabled();
+    if (trace_fire_timing) {
+        fire_timing::ensure_settlement_writer();
+    }
+    const auto fire_timing_started = trace_fire_timing
+        ? fire_timing::Clock::now()
+        : fire_timing::Clock::time_point{};
     StagedLaunch::State& state = *launch.state_;
     if (!state.active || state.failed ||
         state.lanes.size() != view.ptir_program_hashes.size()) {
@@ -3027,6 +3057,15 @@ bool Dispatch::finish(
     if (runtime != nullptr) notify->runtime = *runtime;
     notify->completion = completion;
     notify->impl = impl_.get();
+    notify->fire_timing_enabled = trace_fire_timing;
+    notify->fire_timing_started = fire_timing_started;
+    if (trace_fire_timing) {
+        const auto logical_fire_ids =
+            view.logical_fire_ids.as<std::uint64_t>();
+        notify->fire_count = logical_fire_ids.size();
+        notify->membership_hash =
+            fire_timing::membership_hash(logical_fire_ids);
+    }
     notify->commit_lanes.reserve(program_count);
     for (auto& lane_ptr : state.lanes) {
         StagedLane& lane = *lane_ptr;

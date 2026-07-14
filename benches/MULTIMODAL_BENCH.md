@@ -112,9 +112,9 @@ flashinfer attention, async alloc, grid host cache, env-gated `PIE_VIS_TIMING`,
 residuals + removed mid-forward sync**), `qwen3_vl_vision_adapter.cpp` (cuBLAS
 bridge w/ `beta` + flashinfer vision-attention helper with its own workspace/plan),
 `qwen3_vl_vision_forward.hpp` + `llama_like.cpp` (handle plumbing);
-`driver/cuda/src/executor/executor.cpp` (env-gated `PIE_FIRE_TIMING` per-fire log);
-`benches/pie_mm_bench.py` (bakes `PIE_FLASHINFER_FORCE_SPLIT_KV_SMALL=1`, surfaces
-`[fire]`).
+`driver/cuda/src/batch/compose.cpp` (env-gated, structured
+`[pie-fire-timing]` records); `benches/pie_mm_bench.py` (bakes
+`PIE_FLASHINFER_FORCE_SPLIT_KV_SMALL=1`).
 
 ### Where the remaining gap is (current)
 

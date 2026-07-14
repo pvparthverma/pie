@@ -43,6 +43,8 @@ pub async fn instantiate(
     program_name: &ProgramName,
     output: OutputMode,
 ) -> Result<(Store<ProcessCtx>, Instance)> {
+    let timing_started =
+        crate::scheduler::fire_timing_enabled().then(crate::scheduler::fire_timing_now_us);
     let (tx, rx) = oneshot::channel();
     SERVICE.send(Message::Instantiate {
         process_id,
@@ -51,7 +53,22 @@ pub async fn instantiate(
         output,
         response: tx,
     })?;
-    rx.await?
+    let result = rx.await?;
+    if let Some(started_us) = timing_started {
+        let finished_us = crate::scheduler::fire_timing_now_us();
+        crate::scheduler::fire_timing_write(&serde_json::json!({
+            "schema": 1,
+            "source": "runtime",
+            "event": "process_instantiated",
+            "process_id": process_id,
+            "program": program_name.to_string(),
+            "success": result.is_ok(),
+            "instantiate_started_us": started_us,
+            "instantiate_finished_us": finished_us,
+            "instantiate_us": finished_us.saturating_sub(started_us),
+        }));
+    }
+    result
 }
 
 // ---- State ------------------------------------------------------------------

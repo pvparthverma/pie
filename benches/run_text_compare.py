@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
@@ -17,10 +18,31 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from common import BENCH_PROMPT, BENCH_SYSTEM
+from common import BENCH_PROMPT, BENCH_SYSTEM, resolve_local_model
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
+FIRE_TIMING_PREFIX = "[pie-fire-timing] "
+MEASURED_START = "[pie-bench] measured-start"
+MEASURED_END = "[pie-bench] measured-end"
+
+PRESETS: dict[str, dict[str, Any]] = {
+    "c64-o128": {
+        "mode": "tput",
+        "model": "Qwen/Qwen3-0.6B",
+        "num_requests": 256,
+        "concurrency": 64,
+        "max_tokens": 128,
+        "max_model_len": 2048,
+        "warmup": 2,
+        "temperature": 0.0,
+        "top_p": 1.0,
+        "ignore_eos": True,
+        "unique_prompts": True,
+        "prefix_caching": False,
+        "repetitions": 6,
+    },
+}
 
 
 def gpu_snapshot() -> dict[str, Any]:
@@ -85,6 +107,374 @@ def resolve_executable(value: str) -> str:
     return str(Path(found).absolute())
 
 
+def extract_fire_timing(
+    log: Path,
+    artifact: Path,
+    expected_processes: int,
+) -> dict[str, Any]:
+    captured: list[tuple[dict[str, Any], bool]] = []
+    measured = False
+    saw_start = False
+    saw_end = False
+    for line_number, line in enumerate(log.read_text(errors="replace").splitlines(), 1):
+        if MEASURED_START in line:
+            measured = True
+            saw_start = True
+            continue
+        if MEASURED_END in line:
+            measured = False
+            saw_end = True
+            continue
+        marker = line.find(FIRE_TIMING_PREFIX)
+        if marker < 0:
+            continue
+        encoded = line[marker + len(FIRE_TIMING_PREFIX) :]
+        try:
+            record = json.loads(encoded)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(
+                f"invalid fire timing record at {log}:{line_number}: {error}"
+            ) from error
+        if not isinstance(record, dict):
+            raise RuntimeError(
+                f"fire timing record at {log}:{line_number} is not an object"
+            )
+        captured.append((record, measured))
+    if not saw_start or not saw_end:
+        raise RuntimeError(f"measured-window markers are missing from {log}")
+    measured_process_ids = {
+        str(record["process_id"])
+        for record, within_markers in captured
+        if within_markers
+        and record.get("event") == "process_instantiated"
+        and isinstance(record.get("process_id"), str)
+    }
+    measured_wave_ids = {
+        int(record["wave_id"])
+        for record, _within_markers in captured
+        if record.get("event") == "scheduler_fire"
+        and record.get("process_id") in measured_process_ids
+        and isinstance(record.get("wave_id"), int)
+    }
+    records = [
+        record
+        for record, _within_markers in captured
+        if (
+            record.get("process_id") in measured_process_ids
+            or record.get("wave_id") in measured_wave_ids
+        )
+    ]
+    if not records or not measured_process_ids:
+        raise RuntimeError(f"no measured fire timing records found in {log}")
+    if len(measured_process_ids) != expected_processes:
+        raise RuntimeError(
+            f"measured fire timing process count is {len(measured_process_ids)}, "
+            f"expected {expected_processes}"
+        )
+
+    artifact.write_text(
+        "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records)
+    )
+    events = Counter(str(record.get("event")) for record in records)
+    required = (
+        "process_instantiated",
+        "forward_pass_bound",
+        "scheduler_wave",
+        "scheduler_fire",
+        "cuda_submit",
+        "cuda_settled",
+    )
+    missing_events = [event for event in required if events[event] == 0]
+    if missing_events:
+        raise RuntimeError(
+            f"fire timing log is missing required events: {', '.join(missing_events)}"
+        )
+
+    stage_fields = {
+        "batch_build_us",
+        "driver_submit_us",
+        "native_inflight_us",
+        "retire_settle_us",
+        "wire_compose_us",
+        "plan_us",
+        "h2d_prepare_us",
+        "forward_enqueue_us",
+        "settlement_enqueue_us",
+        "host_total_us",
+        "finish_to_settle_us",
+        "instantiate_us",
+        "bind_us",
+    }
+    stage_values: dict[str, list[float]] = {}
+    fire_fields = {
+        "submit_to_enqueue_us",
+        "prepare_us",
+        "ready_to_dispatch_us",
+    }
+    for record in records:
+        for field in stage_fields:
+            value = record.get(field)
+            if isinstance(value, (int, float)):
+                stage_values.setdefault(field, []).append(float(value))
+        if record.get("event") == "scheduler_fire":
+            for field in fire_fields:
+                value = record.get(field)
+                if isinstance(value, (int, float)):
+                    stage_values.setdefault(field, []).append(float(value))
+
+    wave_events = ("scheduler_wave", "cuda_submit", "cuda_settled")
+    wave_records: dict[str, dict[int, dict[str, Any]]] = {}
+    for event in wave_events:
+        selected = [
+            record
+            for record in records
+            if record.get("event") == event
+            and isinstance(record.get("wave_id"), int)
+        ]
+        by_id = {int(record["wave_id"]): record for record in selected}
+        if len(by_id) != len(selected):
+            raise RuntimeError(f"{event} contains duplicate physical wave ids")
+        wave_records[event] = by_id
+    scheduler_waves = set(wave_records["scheduler_wave"])
+    cuda_scheduler_waves = {
+        wave_id
+        for wave_id, record in wave_records["scheduler_wave"].items()
+        if record.get("cuda_submitted", True)
+    }
+    correlation = {}
+    for event in ("cuda_submit", "cuda_settled"):
+        event_waves = set(wave_records[event])
+        missing = cuda_scheduler_waves - event_waves
+        extra = event_waves - cuda_scheduler_waves
+        correlation[event] = {
+            "missing": len(missing),
+            "extra": len(extra),
+        }
+        if missing or extra:
+            raise RuntimeError(
+                f"{event} does not correlate with scheduler waves: "
+                f"missing={len(missing)}, extra={len(extra)}"
+            )
+
+    fires_by_wave: dict[int, list[dict[str, Any]]] = {}
+    for record in records:
+        wave_id = record.get("wave_id")
+        if record.get("event") == "scheduler_fire" and isinstance(wave_id, int):
+            fires_by_wave.setdefault(wave_id, []).append(record)
+
+    def membership_hash(logical_fire_ids: list[int]) -> int:
+        value = 14_695_981_039_346_656_037
+        for logical_fire_id in logical_fire_ids:
+            value = ((value ^ logical_fire_id) * 1_099_511_628_211) & ((1 << 64) - 1)
+        return value
+
+    for wave_id, scheduler_wave in wave_records["scheduler_wave"].items():
+        fires = fires_by_wave.get(wave_id, [])
+        expected_count = scheduler_wave.get("fire_count")
+        expected_hash = scheduler_wave.get("membership_hash")
+        actual_ids = [
+            int(fire["logical_fire_id"])
+            for fire in fires
+            if isinstance(fire.get("logical_fire_id"), int)
+        ]
+        if (
+            expected_count != len(fires)
+            or len(actual_ids) != len(fires)
+            or expected_hash != membership_hash(actual_ids)
+        ):
+            raise RuntimeError(
+                f"scheduler fire membership does not match wave {wave_id}"
+            )
+        for event in ("cuda_submit", "cuda_settled"):
+            if not scheduler_wave.get("cuda_submitted", True):
+                continue
+            cuda_wave = wave_records[event][wave_id]
+            if (
+                cuda_wave.get("fire_count") != expected_count
+                or cuda_wave.get("membership_hash") != expected_hash
+            ):
+                raise RuntimeError(
+                    f"{event} membership does not match scheduler wave {wave_id}"
+                )
+    correlation["membership"] = {
+        "waves": len(scheduler_waves),
+        "fires": sum(len(fires) for fires in fires_by_wave.values()),
+        "mismatches": 0,
+    }
+
+    instantiated: dict[str, dict[str, Any]] = {}
+    instance_process: dict[int, str] = {}
+    bindings: dict[int, dict[str, Any]] = {}
+    for record in records:
+        event = record.get("event")
+        if event == "process_instantiated":
+            process_id = record.get("process_id")
+            if isinstance(process_id, str):
+                instantiated[process_id] = record
+        elif event == "forward_pass_bound":
+            process_id = record.get("process_id")
+            instance_id = record.get("instance_id")
+            if isinstance(process_id, str) and isinstance(instance_id, int):
+                instance_process[instance_id] = process_id
+                bindings[instance_id] = record
+
+    first_fires: dict[str, dict[str, int]] = {}
+    for record in records:
+        if (
+            record.get("event") != "scheduler_fire"
+            or record.get("outcome") != "committed"
+            or not isinstance(record.get("sampled_rows"), int)
+            or record["sampled_rows"] <= 0
+        ):
+            continue
+        complete_us = record.get("native_complete_us")
+        instance_id = record.get("instance_id")
+        submitted_us = record.get("submitted_us")
+        if not all(
+            isinstance(value, int)
+            for value in (complete_us, instance_id, submitted_us)
+        ):
+            continue
+        process_id = instance_process.get(instance_id)
+        if process_id is None:
+            continue
+        candidate = {
+            "instance_id": instance_id,
+            "submitted_us": submitted_us,
+            "complete_us": complete_us,
+        }
+        current = first_fires.get(process_id)
+        if current is None or candidate["complete_us"] < current["complete_us"]:
+            first_fires[process_id] = candidate
+
+    ttft_values: dict[str, list[float]] = {}
+    ttft_rows = []
+    for process_id, first_fire in first_fires.items():
+        spawn = instantiated.get(process_id)
+        binding = bindings.get(first_fire["instance_id"])
+        if spawn is None or binding is None:
+            continue
+        timestamps = {
+            "instantiate_started_us": spawn.get("instantiate_started_us"),
+            "instantiate_finished_us": spawn.get("instantiate_finished_us"),
+            "bind_started_us": binding.get("bind_started_us"),
+            "bind_finished_us": binding.get("bind_finished_us"),
+            "submitted_us": first_fire["submitted_us"],
+            "complete_us": first_fire["complete_us"],
+        }
+        if not all(isinstance(value, int) for value in timestamps.values()):
+            continue
+        row = {
+            "process_id": process_id,
+            "instance_id": first_fire["instance_id"],
+            "instantiate_us": (
+                timestamps["instantiate_finished_us"]
+                - timestamps["instantiate_started_us"]
+            ),
+            "guest_to_bind_us": (
+                timestamps["bind_started_us"]
+                - timestamps["instantiate_finished_us"]
+            ),
+            "bind_us": (
+                timestamps["bind_finished_us"]
+                - timestamps["bind_started_us"]
+            ),
+            "bind_to_submit_us": (
+                timestamps["submitted_us"]
+                - timestamps["bind_finished_us"]
+            ),
+            "first_fire_us": (
+                timestamps["complete_us"]
+                - timestamps["submitted_us"]
+            ),
+            "ttft_us": (
+                timestamps["complete_us"]
+                - timestamps["instantiate_started_us"]
+            ),
+        }
+        ttft_rows.append(row)
+        for field, value in row.items():
+            if field.endswith("_us"):
+                ttft_values.setdefault(field, []).append(float(value))
+    if len(ttft_rows) != expected_processes:
+        raise RuntimeError(
+            f"TTFT attribution covers {len(ttft_rows)} processes, "
+            f"expected {expected_processes}"
+        )
+
+    attempts_by_instance: dict[int, list[dict[str, int]]] = {}
+    for record in records:
+        if (
+            record.get("event") != "scheduler_fire"
+            or record.get("outcome") != "committed"
+            or record.get("process_id") not in measured_process_ids
+        ):
+            continue
+        complete_us = record.get("native_complete_us")
+        instance_id = record.get("instance_id")
+        logical_fire_id = record.get("logical_fire_id")
+        submitted_us = record.get("submitted_us")
+        if not all(
+            isinstance(value, int)
+            for value in (
+                complete_us,
+                instance_id,
+                logical_fire_id,
+                submitted_us,
+            )
+        ):
+            continue
+        attempts_by_instance.setdefault(instance_id, []).append(
+            {
+                "logical_fire_id": logical_fire_id,
+                "submitted_us": submitted_us,
+                "complete_us": complete_us,
+            }
+        )
+    runahead_leads = []
+    eligible_pairs = 0
+    overlapped_pairs = 0
+    for attempts in attempts_by_instance.values():
+        attempts.sort(key=lambda attempt: (
+            attempt["submitted_us"], attempt["logical_fire_id"]
+        ))
+        for current, following in zip(attempts, attempts[1:]):
+            if current["logical_fire_id"] == following["logical_fire_id"]:
+                continue
+            eligible_pairs += 1
+            lead = current["complete_us"] - following["submitted_us"]
+            runahead_leads.append(float(lead))
+            if lead > 0:
+                overlapped_pairs += 1
+
+    return {
+        "artifact": str(artifact),
+        "records": len(records),
+        "event_counts": dict(sorted(events.items())),
+        "stage_us": {
+            field: distribution(values)
+            for field, values in sorted(stage_values.items())
+        },
+        "correlation": correlation,
+        "ttft": {
+            "processes": len(ttft_rows),
+            "missing_processes": max(0, len(instantiated) - len(ttft_rows)),
+            "stage_us": {
+                field: distribution(values)
+                for field, values in sorted(ttft_values.items())
+            },
+        },
+        "runahead": {
+            "eligible_pairs": eligible_pairs,
+            "overlapped_pairs": overlapped_pairs,
+            "overlap_rate": (
+                overlapped_pairs / eligible_pairs if eligible_pairs else None
+            ),
+            "lead_us": distribution(runahead_leads) if runahead_leads else None,
+        },
+    }
+
+
 def run_engine(
     engine: str,
     mode: str,
@@ -95,6 +485,7 @@ def run_engine(
     expected_requests: int,
     expected_output_tokens: int,
     prefix_caching: bool,
+    collect_fire_timing: bool,
 ) -> dict[str, Any]:
     script = "pie_bench.py" if engine == "pie" else "vllm_bench.py"
     command = [
@@ -108,10 +499,13 @@ def run_engine(
     environment = os.environ.copy()
     environment_overrides: dict[str, str] = {}
     if engine == "pie":
+        environment.pop("PIE_FIRE_TIMING", None)
         if prefix_caching:
             environment.pop("PIE_KV_CACHE_ROOTS_MAX", None)
         else:
             environment_overrides["PIE_KV_CACHE_ROOTS_MAX"] = "0"
+        if collect_fire_timing:
+            environment_overrides["PIE_FIRE_TIMING"] = "1"
         environment.update(environment_overrides)
     before = gpu_snapshot()
     started = datetime.now(timezone.utc).isoformat()
@@ -154,7 +548,7 @@ def run_engine(
         )
     if summary["output_tokens"] != expected_requests * expected_output_tokens:
         raise RuntimeError(f"{engine} benchmark output-token total is inconsistent")
-    return {
+    run = {
         "engine": engine,
         "command": command,
         "environment_overrides": environment_overrides,
@@ -165,7 +559,18 @@ def run_engine(
         "result": str(output),
         "log": str(log),
         "summary": summary,
+        "prompt_tokens_per_request": [
+            request.get("prompt_tokens") for request in requests
+        ],
     }
+    if engine == "pie" and collect_fire_timing:
+        timing_artifact = output.with_suffix(".fire-timing.ndjson")
+        run["fire_timing"] = extract_fire_timing(
+            log,
+            timing_artifact,
+            expected_requests,
+        )
+    return run
 
 
 def common_arguments(args: argparse.Namespace) -> list[str]:
@@ -238,8 +643,9 @@ def main() -> None:
         description="Repeated, alternating Pie/vLLM text throughput comparison"
     )
     parser.add_argument("--mode", choices=["tput", "latency"], default="tput")
+    parser.add_argument("--preset", choices=sorted(PRESETS))
     parser.add_argument("--model", default="Qwen/Qwen3-0.6B")
-    parser.add_argument("--inferlet-dir")
+    parser.add_argument("--inferlet-dir", default=os.environ.get("PIE_BENCH_INFERLET_DIR"))
     parser.add_argument("--prompt", default=BENCH_PROMPT)
     parser.add_argument("--system", default=BENCH_SYSTEM)
     parser.add_argument("--requests", type=int, default=16)
@@ -265,8 +671,18 @@ def main() -> None:
     parser.add_argument("--cooldown", type=float, default=2.0)
     parser.add_argument("--out-dir", default="out/text-compare")
     parser.add_argument("--run-name")
-    parser.add_argument("--pie-python", default=sys.executable)
-    parser.add_argument("--vllm-python", default="/root/.venv/vllm/bin/python")
+    parser.add_argument("--pie-python", default=os.environ.get("PIE_PYTHON", sys.executable))
+    parser.add_argument(
+        "--vllm-python",
+        default=os.environ.get("VLLM_PYTHON", "/root/.venv/vllm/bin/python"),
+    )
+    parser.add_argument(
+        "--collect-fire-timing",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Enable correlated scheduler/CUDA timing for Pie and attach a "
+        "measured-window summary. This adds instrumentation overhead.",
+    )
     parser.add_argument(
         "--engines", choices=["both", "pie", "vllm"], default="both"
     )
@@ -274,6 +690,15 @@ def main() -> None:
         "--max-prompt-token-delta-per-request", type=float, default=1.0
     )
     args = parser.parse_args()
+    if args.preset:
+        for field, value in PRESETS[args.preset].items():
+            setattr(args, field, value)
+    requested_model = args.model
+    try:
+        args.model = resolve_local_model(args.model)
+    except FileNotFoundError as error:
+        parser.error(str(error))
+    args.requested_model = requested_model
     numeric_ranges = {
         "--repetitions": (args.repetitions, 1),
         "--requests": (args.requests, 1),
@@ -365,6 +790,7 @@ def main() -> None:
                 expected_requests,
                 args.max_tokens,
                 args.prefix_caching,
+                args.collect_fire_timing,
             )
             run["repetition"] = repetition + 1
             run["position"] = position + 1
@@ -449,6 +875,14 @@ def main() -> None:
             if pie["summary"]["output_tokens"] != vllm["summary"]["output_tokens"]:
                 raise RuntimeError(
                     f"repetition {repetition} produced unequal output-token totals"
+                )
+            if (
+                pie["prompt_tokens_per_request"]
+                != vllm["prompt_tokens_per_request"]
+            ):
+                raise RuntimeError(
+                    f"repetition {repetition} produced different aligned "
+                    "per-request prompt token counts"
                 )
             prompt_delta = abs(
                 pie["summary"]["prompt_tokens"]

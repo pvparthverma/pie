@@ -19,6 +19,41 @@ BENCH_SYSTEM = "You are a helpful benchmarking assistant."
 BENCH_PROMPT = "Write a short story about a robot."
 
 
+def resolve_local_model(model: str) -> str:
+    candidate = Path(model).expanduser()
+    if candidate.exists():
+        return str(candidate.resolve())
+    encoded = f"models--{model.replace('/', '--')}"
+    roots = []
+    if cache := os.environ.get("HF_HUB_CACHE"):
+        roots.append(Path(cache).expanduser())
+    if home := os.environ.get("HF_HOME"):
+        roots.append(Path(home).expanduser() / "hub")
+    roots.extend(
+        (
+            Path(os.environ.get("XDG_CACHE_HOME", "~/.cache")).expanduser()
+            / "huggingface"
+            / "hub",
+            Path("~/.pie/programs").expanduser(),
+        )
+    )
+    for root in roots:
+        repository = root / encoded
+        revision = None
+        for ref_name in ("main", "master"):
+            ref = repository / "refs" / ref_name
+            if ref.is_file():
+                revision = ref.read_text().strip()
+                break
+        if revision:
+            snapshot = repository / "snapshots" / revision
+            if snapshot.is_dir():
+                return str(snapshot.resolve())
+    raise FileNotFoundError(
+        f"no local snapshot for {model!r}; download it before benchmarking"
+    )
+
+
 @dataclass
 class RequestResult:
     ok: bool

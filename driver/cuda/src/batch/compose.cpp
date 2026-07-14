@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstring>
 #include <chrono>
+#include <exception>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -16,6 +18,7 @@
 #include <cuda_runtime.h>
 
 #include "batch/brle.hpp"
+#include "batch/fire_timing.hpp"
 #include "batch/forward.hpp"
 #include "batch/tp.hpp"
 #include "cuda_check.hpp"
@@ -343,7 +346,10 @@ void handle_fire_batch(
     PieCompletion completion)
 {
     using clock = std::chrono::steady_clock;
-    const auto t_entry = clock::now();
+    const bool trace_fire_timing = fire_timing::enabled();
+    const auto t_entry = trace_fire_timing
+        ? clock::now()
+        : clock::time_point{};
 
     // Diagnostic trace for the direct launch path.
     const bool ir_trace = std::getenv("PIE_SAMPLING_IR_TRACE") != nullptr;
@@ -408,21 +414,98 @@ void handle_fire_batch(
         .num_blocks = static_cast<int>(view.embed_dtypes.size()),
     };
 
-    // Env-gated per-fire timing (PIE_FIRE_TIMING=1): logs tokens/requests/images
-    // and wall duration of the whole fire. Scope guard fires on every return.
+    // Correlated host-stage timing. The scope guard also covers early returns
+    // and exceptions; every record is keyed by the logical fire ids already
+    // present in the launch ABI.
     int dbg_R = 0, dbg_N = 0;
-    const bool dbg_fire = std::getenv("PIE_FIRE_TIMING") != nullptr;
+    const bool dbg_fire = trace_fire_timing;
+    const auto dbg_logical_fire_ids =
+        view.logical_fire_ids.as<std::uint64_t>();
     struct FireTimer {
-        std::chrono::steady_clock::time_point t0; const int& R; const int& N;
-        int nimg; std::uint32_t rid; bool en;
-        ~FireTimer() {
-            if (!en) return;
-            double ms = std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - t0).count();
-            std::cerr << "[fire] req=" << rid << " R=" << R << " N=" << N
-                      << " imgs=" << nimg << " " << ms << "ms\n";
+        fire_timing::Clock::time_point t0;
+        fire_timing::Clock::time_point wire_parse_end{};
+        fire_timing::Clock::time_point plan_end{};
+        fire_timing::Clock::time_point h2d_end{};
+        fire_timing::Clock::time_point forward_enqueue_end{};
+        fire_timing::Clock::time_point settlement_enqueue_end{};
+        const int& requests;
+        const int& tokens;
+        int images;
+        std::uint64_t wave_id;
+        std::size_t fire_count;
+        std::uint64_t membership_hash;
+        int uncaught;
+        bool enabled;
+
+        ~FireTimer() noexcept {
+            if (!enabled) return;
+            try {
+                const auto now = fire_timing::Clock::now();
+                std::ostringstream output;
+                output << R"({"schema":1,"source":"cuda","event":"cuda_submit")"
+                       << R"(,"wave_id":)"
+                       << wave_id
+                       << R"(,"fire_count":)"
+                       << fire_count
+                       << R"(,"membership_hash":)"
+                       << membership_hash
+                       << R"(,"status":")"
+                       << (std::uncaught_exceptions() > uncaught
+                               ? "error"
+                               : "enqueued")
+                       << R"(","requests":)" << requests
+                       << R"(,"tokens":)" << tokens
+                       << R"(,"images":)" << images;
+                if (wire_parse_end != fire_timing::Clock::time_point{}) {
+                    output << R"(,"wire_compose_us":)"
+                           << fire_timing::duration_us(t0, wire_parse_end);
+                }
+                if (wire_parse_end != fire_timing::Clock::time_point{} &&
+                    plan_end != fire_timing::Clock::time_point{}) {
+                    output << R"(,"plan_us":)"
+                           << fire_timing::duration_us(
+                                  wire_parse_end, plan_end);
+                }
+                if (plan_end != fire_timing::Clock::time_point{} &&
+                    h2d_end != fire_timing::Clock::time_point{}) {
+                    output << R"(,"h2d_prepare_us":)"
+                           << fire_timing::duration_us(plan_end, h2d_end);
+                }
+                if (h2d_end != fire_timing::Clock::time_point{} &&
+                    forward_enqueue_end !=
+                    fire_timing::Clock::time_point{}) {
+                    output << R"(,"forward_enqueue_us":)"
+                           << fire_timing::duration_us(
+                                  h2d_end, forward_enqueue_end);
+                }
+                if (forward_enqueue_end !=
+                        fire_timing::Clock::time_point{} &&
+                    settlement_enqueue_end !=
+                    fire_timing::Clock::time_point{}) {
+                    output << R"(,"settlement_enqueue_us":)"
+                           << fire_timing::duration_us(
+                                  forward_enqueue_end,
+                                  settlement_enqueue_end);
+                }
+                output << R"(,"host_total_us":)"
+                       << fire_timing::duration_us(t0, now) << '}';
+                fire_timing::write(output.str());
+            } catch (...) {
+            }
         }
-    } dbg_ft{t_entry, dbg_R, dbg_N, img_num_images, req_id, dbg_fire};
+    } dbg_ft{
+        .t0 = t_entry,
+        .requests = dbg_R,
+        .tokens = dbg_N,
+        .images = img_num_images,
+        .wave_id = completion.wait_id,
+        .fire_count = dbg_logical_fire_ids.size(),
+        .membership_hash = dbg_fire
+            ? fire_timing::membership_hash(dbg_logical_fire_ids)
+            : 0,
+        .uncaught = std::uncaught_exceptions(),
+        .enabled = dbg_fire,
+    };
 
     std::unique_ptr<pipeline::StagedLaunch> staged_launch;
     try {
@@ -624,7 +707,10 @@ void handle_fire_batch(
         const std::vector<std::uint32_t> mtp_draft_counts =
             engine.dispatch->mtp_draft_rows(dispatch_view);
 
-        const auto t_wire_parse_end = clock::now();
+        const auto t_wire_parse_end = dbg_fire
+            ? clock::now()
+            : clock::time_point{};
+        dbg_ft.wire_parse_end = t_wire_parse_end;
 
         const int N = static_cast<int>(tok_view.size());
         const int num_sampling = static_cast<int>(sidx_view.size());
@@ -771,6 +857,9 @@ void handle_fire_batch(
             engine.dispatch->finish(
                 *staged_launch, dispatch_view, nullptr, 0,
                 engine.cublas.stream(), &runtime, completion);
+            if (dbg_fire) {
+                dbg_ft.settlement_enqueue_end = clock::now();
+            }
             return;
         }
         if (forward_N > max_workspace_tokens) {
@@ -1136,7 +1225,10 @@ void handle_fire_batch(
             engine.rs_cache->set_verify_frozen(false);
         }
 
-        const auto t_plan_end = clock::now();
+        const auto t_plan_end = dbg_fire
+            ? clock::now()
+            : clock::time_point{};
+        dbg_ft.plan_end = t_plan_end;
         const bool has_attention_stages =
             engine.dispatch->launch_has_attention_stages(dispatch_view);
         if (rs_is_fold && has_attention_stages) {
@@ -1346,7 +1438,10 @@ void handle_fire_batch(
 
         forward_fn.invoke_set_logits_argmax_only(false);
         forward_fn.invoke_set_fused_argmax_output(nullptr);
-        const auto t_h2d_end = clock::now();
+        const auto t_h2d_end = dbg_fire
+            ? clock::now()
+            : clock::time_point{};
+        dbg_ft.h2d_end = t_h2d_end;
 
         // ── Forward pass ────────────────────────────────────────
         StepProfileTimer verify_timer(
@@ -1465,9 +1560,15 @@ void handle_fire_batch(
         dump_rs("POST");
         if (rs_is_fold) {
             verify_timer.finish(cublas.stream());
+            if (dbg_fire) {
+                dbg_ft.forward_enqueue_end = clock::now();
+            }
             engine.dispatch->finish(
                 *staged_launch, dispatch_view, nullptr, 0,
                 engine.cublas.stream(), &runtime, completion);
+            if (dbg_fire) {
+                dbg_ft.settlement_enqueue_end = clock::now();
+            }
             return;
         }
         if (ir_trace) {
@@ -1475,12 +1576,10 @@ void handle_fire_batch(
             std::cerr.flush();
         }
         verify_timer.finish(cublas.stream());
-        const auto t_kernel_launch_end = clock::now();
-        static_cast<void>(t_entry);
-        static_cast<void>(t_wire_parse_end);
-        static_cast<void>(t_plan_end);
-        static_cast<void>(t_h2d_end);
-        static_cast<void>(t_kernel_launch_end);
+        const auto t_kernel_launch_end = dbg_fire
+            ? clock::now()
+            : clock::time_point{};
+        dbg_ft.forward_enqueue_end = t_kernel_launch_end;
 
         if (view.ptir_program_hashes.empty()) {
             throw std::runtime_error(
@@ -1507,6 +1606,9 @@ void handle_fire_batch(
                 ? reinterpret_cast<const std::int32_t*>(
                       pi.sampled.data())
                 : nullptr);
+        if (dbg_fire) {
+            dbg_ft.settlement_enqueue_end = clock::now();
+        }
         return;
 
     } catch (const std::exception& e) {
