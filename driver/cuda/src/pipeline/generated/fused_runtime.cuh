@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -112,6 +113,277 @@ class PinnedUploadStaging {
     std::size_t next_slot_ = 0;
 };
 
+class PersistentDeviceWorkspace;
+
+class PersistentDeviceLease {
+  public:
+    PersistentDeviceLease() = default;
+    PersistentDeviceLease(
+        PersistentDeviceWorkspace* owner,
+        std::size_t slot,
+        std::uint8_t* metadata,
+        std::uint8_t* scratch,
+        cudaStream_t stream)
+        : owner_(owner),
+          slot_(slot),
+          metadata_(metadata),
+          scratch_(scratch),
+          stream_(stream) {}
+    ~PersistentDeviceLease();
+    PersistentDeviceLease(const PersistentDeviceLease&) = delete;
+    PersistentDeviceLease& operator=(const PersistentDeviceLease&) = delete;
+    PersistentDeviceLease(PersistentDeviceLease&& other) noexcept;
+    PersistentDeviceLease& operator=(PersistentDeviceLease&& other) noexcept;
+
+    std::uint8_t* metadata() const noexcept { return metadata_; }
+    std::uint8_t* scratch() const noexcept { return scratch_; }
+    void record();
+
+  private:
+    void reset() noexcept;
+
+    PersistentDeviceWorkspace* owner_ = nullptr;
+    std::size_t slot_ = 0;
+    std::uint8_t* metadata_ = nullptr;
+    std::uint8_t* scratch_ = nullptr;
+    cudaStream_t stream_ = nullptr;
+};
+
+class PersistentDeviceWorkspace {
+  public:
+    PersistentDeviceWorkspace() = default;
+    PersistentDeviceWorkspace(const PersistentDeviceWorkspace&) = delete;
+    PersistentDeviceWorkspace& operator=(const PersistentDeviceWorkspace&) = delete;
+
+    ~PersistentDeviceWorkspace() {
+        for (Slot& slot : slots_) {
+            if (slot.quarantined || slot.leased) continue;
+            if (slot.pending && slot.done != nullptr) {
+                const cudaError_t status =
+                    cudaEventSynchronize(slot.done);
+                if (status != cudaSuccess) {
+                    std::fprintf(
+                        stderr,
+                        "[pie-driver-cuda] generated device slot teardown fence failed: %s\n",
+                        cudaGetErrorString(status));
+                    continue;
+                }
+            }
+            if (slot.done != nullptr) cudaEventDestroy(slot.done);
+            if (slot.metadata != nullptr) cudaFree(slot.metadata);
+            if (slot.scratch != nullptr) cudaFree(slot.scratch);
+            for (const Allocation& allocation : slot.retired) {
+                if (allocation.pointer != nullptr) {
+                    cudaFree(allocation.pointer);
+                }
+            }
+        }
+    }
+
+    std::size_t retained_bytes() const noexcept {
+        std::size_t total = 0;
+        for (const Slot& slot : slots_) {
+            total += slot.metadata_capacity + slot.scratch_capacity;
+            for (const Allocation& allocation : slot.retired) {
+                total += allocation.bytes;
+            }
+        }
+        return total;
+    }
+
+    std::optional<std::pair<PersistentDeviceLease, std::size_t>>
+    try_acquire(
+        std::size_t metadata_bytes,
+        std::size_t scratch_bytes,
+        cudaStream_t stream,
+        std::size_t available_budget) {
+        std::size_t slot_index = slots_.size();
+        for (std::size_t offset = 0; offset < slots_.size(); ++offset) {
+            const std::size_t candidate =
+                (next_slot_ + offset) % slots_.size();
+            Slot& slot = slots_[candidate];
+            if (slot.leased || slot.quarantined) continue;
+            if (slot.pending) {
+                const cudaError_t status = cudaEventQuery(slot.done);
+                if (status == cudaErrorNotReady) continue;
+                if (status != cudaSuccess) {
+                    slot.quarantined = true;
+                    slot.pending = false;
+                    std::fprintf(
+                        stderr,
+                        "[pie-driver-cuda] generated device slot query failed: %s\n",
+                        cudaGetErrorString(status));
+                    continue;
+                }
+                slot.pending = false;
+            }
+            slot_index = candidate;
+            break;
+        }
+        if (slot_index == slots_.size()) return std::nullopt;
+        Slot& slot = slots_[slot_index];
+        const std::size_t additional =
+            (metadata_bytes > slot.metadata_capacity ? metadata_bytes : 0) +
+            (scratch_bytes > slot.scratch_capacity ? scratch_bytes : 0);
+        if (additional > available_budget) return std::nullopt;
+        next_slot_ = (slot_index + 1) % slots_.size();
+        if (slot.done == nullptr) {
+            CUDA_CHECK(cudaEventCreateWithFlags(
+                &slot.done, cudaEventDisableTiming));
+        }
+
+        const bool grow_metadata =
+            metadata_bytes > slot.metadata_capacity;
+        const bool grow_scratch =
+            scratch_bytes > slot.scratch_capacity;
+        slot.retired.reserve(
+            slot.retired.size() +
+            (grow_metadata && slot.metadata != nullptr ? 1 : 0) +
+            (grow_scratch && slot.scratch != nullptr ? 1 : 0));
+        std::uint8_t* next_metadata = nullptr;
+        std::uint8_t* next_scratch = nullptr;
+        try {
+            if (grow_metadata) {
+                CUDA_CHECK(cudaMallocAsync(
+                    reinterpret_cast<void**>(&next_metadata),
+                    std::max<std::size_t>(metadata_bytes, 1),
+                    stream));
+            }
+            if (grow_scratch) {
+                CUDA_CHECK(cudaMallocAsync(
+                    reinterpret_cast<void**>(&next_scratch),
+                    std::max<std::size_t>(scratch_bytes, 1),
+                    stream));
+            }
+        } catch (...) {
+            if (next_metadata != nullptr) {
+                cudaFreeAsync(next_metadata, stream);
+            }
+            if (next_scratch != nullptr) {
+                cudaFreeAsync(next_scratch, stream);
+            }
+            throw;
+        }
+        if (next_metadata != nullptr) {
+            if (slot.metadata != nullptr) {
+                slot.retired.push_back(
+                    {slot.metadata, slot.metadata_capacity});
+            }
+            slot.metadata = next_metadata;
+            slot.metadata_capacity = metadata_bytes;
+        }
+        if (next_scratch != nullptr) {
+            if (slot.scratch != nullptr) {
+                slot.retired.push_back(
+                    {slot.scratch, slot.scratch_capacity});
+            }
+            slot.scratch = next_scratch;
+            slot.scratch_capacity = scratch_bytes;
+        }
+        slot.leased = true;
+        return std::make_optional(std::make_pair(
+            PersistentDeviceLease(
+                this,
+                slot_index,
+                slot.metadata,
+                slot.scratch,
+                stream),
+            additional));
+    }
+
+  private:
+    friend class PersistentDeviceLease;
+
+    struct Allocation {
+        std::uint8_t* pointer = nullptr;
+        std::size_t bytes = 0;
+    };
+
+    struct Slot {
+        std::uint8_t* metadata = nullptr;
+        std::uint8_t* scratch = nullptr;
+        std::size_t metadata_capacity = 0;
+        std::size_t scratch_capacity = 0;
+        cudaEvent_t done = nullptr;
+        bool pending = false;
+        bool leased = false;
+        bool quarantined = false;
+        std::vector<Allocation> retired;
+    };
+
+    void record(std::size_t index, cudaStream_t stream) {
+        Slot& slot = slots_[index];
+        const cudaError_t status = cudaEventRecord(slot.done, stream);
+        if (status != cudaSuccess) {
+            const cudaError_t sync_status = cudaStreamSynchronize(stream);
+            slot.leased = false;
+            slot.pending = false;
+            if (sync_status != cudaSuccess) slot.quarantined = true;
+            CUDA_CHECK(status);
+        }
+        slot.pending = true;
+        slot.leased = false;
+    }
+
+    void cancel(std::size_t index, cudaStream_t stream) noexcept {
+        Slot& slot = slots_[index];
+        if (slot.quarantined) return;
+        const cudaError_t status = cudaStreamSynchronize(stream);
+        if (status == cudaSuccess) {
+            slot.leased = false;
+        } else {
+            slot.quarantined = true;
+            slot.leased = false;
+            std::fprintf(
+                stderr,
+                "[pie-driver-cuda] generated device slot cleanup failed: %s\n",
+                cudaGetErrorString(status));
+        }
+    }
+
+    static constexpr std::size_t kDepth = 2;
+    std::array<Slot, kDepth> slots_{};
+    std::size_t next_slot_ = 0;
+};
+
+inline PersistentDeviceLease::~PersistentDeviceLease() {
+    reset();
+}
+
+inline PersistentDeviceLease::PersistentDeviceLease(
+    PersistentDeviceLease&& other) noexcept
+    : owner_(std::exchange(other.owner_, nullptr)),
+      slot_(other.slot_),
+      metadata_(other.metadata_),
+      scratch_(other.scratch_),
+      stream_(other.stream_) {}
+
+inline PersistentDeviceLease& PersistentDeviceLease::operator=(
+    PersistentDeviceLease&& other) noexcept {
+    if (this != &other) {
+        reset();
+        owner_ = std::exchange(other.owner_, nullptr);
+        slot_ = other.slot_;
+        metadata_ = other.metadata_;
+        scratch_ = other.scratch_;
+        stream_ = other.stream_;
+    }
+    return *this;
+}
+
+inline void PersistentDeviceLease::record() {
+    if (owner_ == nullptr) return;
+    owner_->record(slot_, stream_);
+    owner_ = nullptr;
+}
+
+inline void PersistentDeviceLease::reset() noexcept {
+    if (owner_ != nullptr) {
+        owner_->cancel(slot_, stream_);
+        owner_ = nullptr;
+    }
+}
+
 inline std::size_t align_generated(std::size_t value) {
     return (value + 255) / 256 * 256;
 }
@@ -185,39 +457,42 @@ class GeneratedRuntimeContext {
     detail::PinnedUploadStaging& metadata_staging(
         std::uint64_t runtime_id,
         cudaStream_t stream) {
-        if (runtime_id == 0) {
-            throw std::runtime_error(
-                "generated executable has no runtime identity");
-        }
-        const Key key{runtime_id, stream};
-        const auto found = entries_.find(key);
-        if (found != entries_.end()) {
-            found->second.last_use = ++clock_;
-            return *found->second.staging;
-        }
-        if (entries_.size() >= kMaximumEntries) {
-            const auto victim = std::min_element(
-                entries_.begin(), entries_.end(),
-                [](const auto& left, const auto& right) {
-                    return left.second.last_use <
-                        right.second.last_use;
-                });
-            entries_.erase(victim);
-        }
-        Entry entry{
-            std::make_unique<detail::PinnedUploadStaging>(),
-            ++clock_,
-        };
-        auto [inserted, _] =
-            entries_.emplace(key, std::move(entry));
-        return *inserted->second.staging;
+        return *entry(runtime_id, stream).staging;
     }
 
-    void clear() { entries_.clear(); }
+    std::optional<detail::PersistentDeviceLease> acquire_device_workspace(
+        std::uint64_t runtime_id,
+        cudaStream_t stream,
+        std::size_t metadata_bytes,
+        std::size_t scratch_bytes) {
+        Entry& selected = entry(runtime_id, stream);
+        auto acquired = selected.workspace.try_acquire(
+            metadata_bytes,
+            scratch_bytes,
+            stream,
+            kMaximumRetainedDeviceBytes -
+                std::min(
+                    retained_device_bytes_,
+                    kMaximumRetainedDeviceBytes));
+        if (!acquired.has_value()) return std::nullopt;
+        retained_device_bytes_ += acquired->second;
+        return std::optional<detail::PersistentDeviceLease>(
+            std::move(acquired->first));
+    }
+
+    void clear() {
+        entries_.clear();
+        retained_device_bytes_ = 0;
+    }
     std::size_t size() const noexcept { return entries_.size(); }
+    std::size_t retained_device_bytes() const noexcept {
+        return retained_device_bytes_;
+    }
 
   private:
     static constexpr std::size_t kMaximumEntries = 1024;
+    static constexpr std::size_t kMaximumRetainedDeviceBytes =
+        256ull * 1024ull * 1024ull;
 
     struct Key {
         std::uint64_t runtime_id = 0;
@@ -238,11 +513,38 @@ class GeneratedRuntimeContext {
 
     struct Entry {
         std::unique_ptr<detail::PinnedUploadStaging> staging;
+        detail::PersistentDeviceWorkspace workspace;
         std::uint64_t last_use = 0;
     };
 
+    Entry& entry(
+        std::uint64_t runtime_id,
+        cudaStream_t stream) {
+        if (runtime_id == 0) {
+            throw std::runtime_error(
+                "generated executable has no runtime identity");
+        }
+        const Key key{runtime_id, stream};
+        const auto found = entries_.find(key);
+        if (found != entries_.end()) {
+            found->second.last_use = ++clock_;
+            return found->second;
+        }
+        if (entries_.size() >= kMaximumEntries) {
+            throw std::runtime_error(
+                "generated runtime context is at capacity");
+        }
+        auto staging =
+            std::make_unique<detail::PinnedUploadStaging>();
+        auto [inserted, _] = entries_.try_emplace(key);
+        inserted->second.staging = std::move(staging);
+        inserted->second.last_use = ++clock_;
+        return inserted->second;
+    }
+
     std::unordered_map<Key, Entry, KeyHash> entries_;
     std::uint64_t clock_ = 0;
+    std::size_t retained_device_bytes_ = 0;
 };
 
 static __global__ void k_generated_scan_f32(
@@ -914,21 +1216,9 @@ inline GroupedLaunchResult run_generated_stage(
         channel_count,
         0,
     };
-    auto* device_scratch =
-        allocations.allocate<std::uint8_t>(
-            scratch_stride * lane_count);
+    std::uint8_t* device_scratch = nullptr;
     std::vector<std::uint64_t> host_value_pointers(
         static_cast<std::size_t>(lane_count) * value_count);
-    for (std::uint32_t lane = 0; lane < lane_count; ++lane) {
-        for (std::uint32_t value = 0; value < value_count; ++value) {
-            host_value_pointers[
-                static_cast<std::size_t>(lane) * value_count + value] =
-                reinterpret_cast<std::uint64_t>(
-                    device_scratch +
-                    static_cast<std::size_t>(lane) * scratch_stride +
-                    host_offsets[value]);
-        }
-    }
     struct Segment {
         std::size_t offset = 0;
         std::size_t bytes = 0;
@@ -983,6 +1273,32 @@ inline GroupedLaunchResult run_generated_stage(
     const Segment intrinsic_offsets_segment =
         reserve_segment(
             host_intrinsic_offsets.size(), sizeof(std::uint32_t));
+    auto device_workspace = runtime.acquire_device_workspace(
+        executable.runtime_id,
+        stream,
+        metadata_bytes,
+        scratch_stride * lane_count);
+    std::uint8_t* device_metadata = nullptr;
+    if (device_workspace.has_value()) {
+        device_metadata = device_workspace->metadata();
+        device_scratch = device_workspace->scratch();
+    } else {
+        device_metadata =
+            allocations.allocate<std::uint8_t>(metadata_bytes);
+        device_scratch =
+            allocations.allocate<std::uint8_t>(
+                scratch_stride * lane_count);
+    }
+    for (std::uint32_t lane = 0; lane < lane_count; ++lane) {
+        for (std::uint32_t value = 0; value < value_count; ++value) {
+            host_value_pointers[
+                static_cast<std::size_t>(lane) * value_count + value] =
+                reinterpret_cast<std::uint64_t>(
+                    device_scratch +
+                    static_cast<std::size_t>(lane) * scratch_stride +
+                    host_offsets[value]);
+        }
+    }
     auto& metadata_staging =
         runtime.metadata_staging(executable.runtime_id, stream);
     const detail::PinnedUploadLease metadata_lease =
@@ -1013,8 +1329,6 @@ inline GroupedLaunchResult run_generated_stage(
     pack(intrinsic_widths_segment, host_intrinsic_widths.data());
     pack(intrinsic_strides_segment, host_intrinsic_strides.data());
     pack(intrinsic_offsets_segment, host_intrinsic_offsets.data());
-    auto* device_metadata =
-        allocations.allocate<std::uint8_t>(metadata_bytes);
     CUDA_CHECK(cudaMemcpyAsync(
         device_metadata,
         host_metadata,
@@ -1468,6 +1782,9 @@ inline GroupedLaunchResult run_generated_stage(
                         : message));
         }
         ++result.body_op_launches;
+    }
+    if (device_workspace.has_value()) {
+        device_workspace->record();
     }
     return result;
 }
