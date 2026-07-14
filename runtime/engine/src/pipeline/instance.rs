@@ -192,6 +192,9 @@ pub struct ForwardPass {
     /// fire-time host-known gate
     /// ([`crate::pipeline::fire::kv::canonical_fire_evidence`]).
     pub canonical_kv: bool,
+    /// Number of token rows whose geometry is fixed when the fire is submitted
+    /// while their contents remain loop-carried on device.
+    pub fixed_device_tokens: u32,
     /// The pass binds an `AttnMask` descriptor channel (dense device mask).
     /// Its fires are marked mask-carrying on the launch plan so the
     /// scheduler batches them SOLO (the composed multi-program batch does
@@ -804,6 +807,7 @@ mod tests {
                         max_forward_tokens: 64,
                         max_page_refs: 64,
                     },
+                    supports_fixed_device_tokens: false,
                 },
                 driver::DriverBackend::Dummy(driver::DummyDriver::new(DummyDriverOptions {
                     operation_log: Some(operation_log),
@@ -910,6 +914,7 @@ mod tests {
                 failed: None,
                 devgeo: None,
                 canonical_kv: false,
+                fixed_device_tokens: 0,
                 dense_mask: false,
                 fired_once: false,
                 closed: false,

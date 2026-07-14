@@ -12,7 +12,7 @@
 
 namespace pie_cuda_driver::pipeline::generated {
 
-inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 11;
+inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 12;
 
 inline bool validate_generated_region(
     const pie_native::ptir::plan::StagePlan& stage,
@@ -1114,6 +1114,12 @@ __device__ __forceinline__ void ptir_fast_argmax_intrinsic(
   __shared__ M1ArgmaxCandidate candidates[256];
   int* result = reinterpret_cast<int*>(output);
   for (m1_u32 row = 0; row < input_desc.rows; ++row) {
+    if (mode == 3u) {
+      if (threadIdx.x == 0u)
+        result[row] = reinterpret_cast<const int*>(input)[row];
+      __syncthreads();
+      continue;
+    }
     M1ArgmaxCandidate candidate{
         m1_neg_inf(), 0u, 0u, 0u};
     for (m1_u32 index = threadIdx.x;

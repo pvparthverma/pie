@@ -149,6 +149,7 @@ pub struct DriverConfig {
     pub has_mtp_logits: bool,
     pub has_mtp_drafts: bool,
     pub has_value_head: bool,
+    pub supports_fixed_device_tokens: bool,
     pub limits: crate::driver::SchedulerLimits,
     pub driver_backend: crate::driver::DriverBackend,
 }
@@ -290,6 +291,8 @@ async fn bootstrap_inner(config: Config) -> Result<BootstrapHandle> {
                 driver::DriverSpec {
                     num_kv_pages: d.total_pages,
                     limits: d.limits,
+                    supports_fixed_device_tokens:
+                        d.supports_fixed_device_tokens,
                 },
                 d.driver_backend,
             )

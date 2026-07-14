@@ -192,6 +192,7 @@ void llama_like_forward_paged(
     // (physical page, offset) kernel instead of the page-derived write.
     const std::uint32_t* w_page_d = nullptr,
     const std::uint32_t* w_off_d = nullptr,
+    const std::uint8_t* row_valid_d = nullptr,
     bool has_write_desc = false,
     int runtime_window_left = -2,
     // Qwen3-VL multimodal side-inputs (nullptr = plain text forward).

@@ -782,6 +782,47 @@ generated_compact_argmax_value(
     return argmax_value;
 }
 
+inline bool generated_stage_accepts_precomputed_argmax(
+    const plan::StagePlan& stage) {
+    std::vector<std::uint32_t> bases(stage.ops.size(), 0);
+    std::uint32_t next_value = 0;
+    for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+        bases[node] = next_value;
+        next_value += stage.ops[node].op.results;
+    }
+    if (next_value != stage.value_types.size()) return false;
+
+    bool found = false;
+    std::vector<std::uint8_t> direct_logits(stage.ops.size(), 0);
+    for (const plan::Region& region : stage.fused.regions) {
+        if (region.library) continue;
+        const DirectArgmaxAnalysis direct =
+            analyze_direct_argmax(stage, region, bases);
+        for (const std::uint32_t node : region.nodes) {
+            const auto& op = stage.ops[node].op;
+            if (op.tag == PTIR_OP_REDUCE_ARGMAX &&
+                direct.intrinsic[node] == PTIR_INTR_LOGITS) {
+                found = true;
+            }
+            if (op.tag == PTIR_OP_INTRINSIC_VAL &&
+                op.intr == PTIR_INTR_LOGITS &&
+                direct.skipped[node] != 0) {
+                direct_logits[node] = 1;
+            }
+        }
+    }
+    if (!found) return false;
+    for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+        const auto& op = stage.ops[node].op;
+        if (op.tag == PTIR_OP_INTRINSIC_VAL &&
+            op.intr == PTIR_INTR_LOGITS &&
+            direct_logits[node] == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline GroupedLaunchResult run_generated_stage(
     const std::vector<GroupedLaneBinding>& lanes,
     const FusedStageExecutable& executable,
@@ -1160,7 +1201,13 @@ inline GroupedLaunchResult run_generated_stage(
             host_intrinsic_widths[index] =
                 descriptor.last;
             if (op.intr == PTIR_INTR_LOGITS) {
-                if (bf16_row_offsets[lane] != UINT32_MAX) {
+                if (lanes[lane].precomputed_argmax != nullptr) {
+                    host_intrinsic_bases[index] =
+                        reinterpret_cast<std::uint64_t>(
+                            lanes[lane].precomputed_argmax);
+                    host_intrinsic_modes[index] = 3;
+                    host_intrinsic_strides[index] = 1;
+                } else if (bf16_row_offsets[lane] != UINT32_MAX) {
                     host_intrinsic_bases[index] =
                         reinterpret_cast<std::uint64_t>(
                             device_bf16_rows + bf16_row_offsets[lane]);

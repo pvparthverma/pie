@@ -59,6 +59,25 @@ pub enum GeometryError {
 }
 
 impl ReqGeometry {
+    /// Submission-fixed ordinary decode geometry. Token storage is reserved on
+    /// the wire, but the CUDA driver overlays its device-carried value after
+    /// the prior epilogue produces it.
+    pub fn fixed_decode(token_count: u32) -> Self {
+        let mut geometry = Self {
+            token_ids: vec![0; token_count as usize],
+            position_ids: vec![0; token_count as usize],
+            qo_indptr: vec![0, token_count],
+            ..Self::default()
+        };
+        if token_count != 0 {
+            geometry.sampling_indices.push(token_count - 1);
+            geometry.sampling_indptr = vec![0, 1];
+        } else {
+            geometry.sampling_indptr = vec![0, 0];
+        }
+        geometry
+    }
+
     /// Write this geometry into a [`LaunchPlan`]'s forward-geometry fields
     /// (the host-known prefill for a PTIR fire). One-to-one with the request's
     /// `token_ids`/`position_ids`/`qo_indptr`/`kv_page_*`/`kv_last_page_lens`/

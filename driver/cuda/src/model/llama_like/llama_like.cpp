@@ -280,6 +280,7 @@ void llama_like_forward_paged(
     const std::int32_t* custom_mask_indptr_d,
     const std::uint32_t* w_page_d,
     const std::uint32_t* w_off_d,
+    const std::uint8_t* row_valid_d,
     bool has_write_desc,
     int runtime_window_left,
     const LlamaLikeVisionInputs* vision)
@@ -597,13 +598,13 @@ void llama_like_forward_paged(
             kernels::launch_write_kv_explicit_bf16(
                 kv_view,
                 const_cast<void*>(attn_k), const_cast<void*>(attn_v),
-                w_page_d, w_off_d, N, stream);
+                w_page_d, w_off_d, N, stream, row_valid_d);
         } else {
             kernels::launch_write_kv_to_pages(
                 kv_view,
                 const_cast<void*>(attn_k), const_cast<void*>(attn_v),
                 qo_indptr, kv_page_indices, kv_page_indptr, kv_last_page_lens,
-                N, R, stream);
+                N, R, stream, row_valid_d);
         }
 
         // Per-layer sliding-window dispatch (OLMo-3, Mistral). When

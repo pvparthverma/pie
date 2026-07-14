@@ -166,6 +166,10 @@ void tp_broadcast_inputs(NcclComm& comm, PersistentInputs& pi,
         NCCL_CHECK(ncclBroadcast(pi.positions.data(), pi.positions.data(),
                                  static_cast<std::size_t>(N) * 4, ncclChar, 0,
                                  comm.comm(), stream));
+        NCCL_CHECK(ncclBroadcast(
+            pi.row_valid.data(), pi.row_valid.data(),
+            static_cast<std::size_t>(N), ncclChar, 0,
+            comm.comm(), stream));
     }
     if (!state_only_fold && has_write_desc && N > 0) {
         NCCL_CHECK(ncclBroadcast(
@@ -434,6 +438,10 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
             NCCL_CHECK(ncclBroadcast(pi.positions.data(), pi.positions.data(),
                                      static_cast<std::size_t>(N) * 4,
                                      ncclChar, 0, comm.comm(), stream));
+            NCCL_CHECK(ncclBroadcast(
+                pi.row_valid.data(), pi.row_valid.data(),
+                static_cast<std::size_t>(N), ncclChar, 0,
+                comm.comm(), stream));
         }
         if (!state_only_fold && has_write_desc && N > 0) {
             NCCL_CHECK(ncclBroadcast(
@@ -756,6 +764,7 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
             fwd_in.runtime_window_left = structured_window_left;
             fwd_in.w_page_d = has_write_desc ? pi.w_page.data() : nullptr;
             fwd_in.w_off_d = has_write_desc ? pi.w_off.data() : nullptr;
+            fwd_in.row_valid_d = pi.row_valid.data();
             fwd_in.has_write_desc = has_write_desc;
             engine.forward_fn.invoke_body(
                 engine.ws, engine.kv_cache, engine.attn_ws, engine.cublas,

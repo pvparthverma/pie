@@ -55,6 +55,7 @@ fn dummy_driver_backend(
         has_mtp_logits: true,
         has_mtp_drafts: true,
         has_value_head: true,
+        supports_fixed_device_tokens: false,
         callback_delay_ms: 0,
         reject_launches: false,
         reject_launches_remaining: 0,

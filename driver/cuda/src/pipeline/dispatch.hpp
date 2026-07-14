@@ -78,6 +78,39 @@ struct DispatchStats {
     std::uint64_t generated_stage_cache_entries = 0;
     std::uint64_t generated_program_cache_entries = 0;
     std::uint64_t generated_negative_cache_entries = 0;
+    std::uint64_t descriptor_readback_batches = 0;
+    std::uint64_t descriptor_readback_cells = 0;
+    std::uint64_t descriptor_readback_bytes = 0;
+    std::uint64_t fixed_decode_batches = 0;
+    std::uint64_t fixed_decode_lanes = 0;
+    std::uint64_t fixed_token_batches = 0;
+    std::uint64_t fixed_token_lanes = 0;
+};
+
+struct FixedDecodeDeviceBuffers {
+    std::uint32_t* token_ids = nullptr;
+    std::uint32_t* position_ids = nullptr;
+    std::uint32_t* qo_indptr = nullptr;
+    std::uint32_t* kv_page_indices = nullptr;
+    std::uint32_t* kv_page_indptr = nullptr;
+    std::uint32_t* kv_last_page_lens = nullptr;
+    std::uint32_t* w_page = nullptr;
+    std::uint32_t* w_off = nullptr;
+    std::uint8_t* row_valid = nullptr;
+    std::size_t token_capacity = 0;
+    std::size_t request_capacity = 0;
+    std::size_t page_capacity = 0;
+    std::uint32_t dummy_page = 0;
+};
+
+struct FixedTokenDeviceBuffers {
+    std::uint32_t* token_ids = nullptr;
+    std::uint32_t* position_ids = nullptr;
+    std::uint32_t* kv_page_indices = nullptr;
+    const std::uint32_t* kv_page_indptr = nullptr;
+    std::uint32_t* kv_last_page_lens = nullptr;
+    std::uint8_t* row_valid = nullptr;
+    std::uint32_t dummy_page = 0;
 };
 
 class Dispatch {
@@ -139,7 +172,8 @@ class Dispatch {
         const std::uint32_t* direct_row_indices = nullptr,
         std::span<const std::uint32_t> mtp_draft_row_starts = {},
         std::span<const std::uint32_t> mtp_draft_row_counts = {},
-        std::uint32_t direct_bf16_row_capacity = 0);
+        std::uint32_t direct_bf16_row_capacity = 0,
+        const std::int32_t* precomputed_argmax = nullptr);
 
     void abort(StagedLaunch& launch, cudaStream_t stream) noexcept;
 
@@ -189,6 +223,32 @@ class Dispatch {
                              std::string* err,
                              bool allow_structured_masks = false,
                              StagedLaunch* launch = nullptr);
+
+    // Enqueue the fixed-capacity single-token decode lowering directly into
+    // stable model input buffers. Returns false with an empty error when the
+    // launched programs require general host composition.
+    bool enqueue_fixed_decode(
+        const pie_native::LaunchView& view,
+        std::uint32_t page_size,
+        std::uint32_t device_pages,
+        const FixedDecodeDeviceBuffers& buffers,
+        std::string* err,
+        StagedLaunch& launch);
+
+    // Overlay device-carried token contents onto submission-fixed geometry.
+    // Invalid/not-ready lanes are converted to safe dummy rows and leave their
+    // pass commit predicate clear, so completion retries without mutating KV.
+    bool enqueue_fixed_tokens(
+        const pie_native::LaunchView& view,
+        std::span<const std::uint32_t> program_token_starts,
+        std::span<const std::uint32_t> program_request_starts,
+        const FixedTokenDeviceBuffers& buffers,
+        StagedLaunch& launch);
+
+    bool supports_precomputed_argmax(
+        const pie_native::LaunchView& view) const;
+    bool has_submission_fixed_tokens(
+        const pie_native::LaunchView& view) const;
 
     DispatchStats stats() const;
     std::uint64_t compiled_program_set_hash(

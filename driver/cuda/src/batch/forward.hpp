@@ -125,6 +125,7 @@ struct ForwardFn {
         // fork's cell must not be overwritten by the standard derivation).
         const std::uint32_t* w_page_d             = nullptr;
         const std::uint32_t* w_off_d              = nullptr;
+        const std::uint8_t*  row_valid_d           = nullptr;
         bool                 has_write_desc       = false;
 
         // Optional: per-request rs-cache slot info
@@ -517,6 +518,7 @@ struct ForwardDispatchInputs {
     int num_sampling = 0;
     bool is_pure_decode = false;
     bool have_custom_mask = false;
+    bool precompute_greedy_argmax = false;
     int structured_window_left = -2;
     std::uint64_t program_set_hash = 0;
     // Explicit KV-write descriptor present (device-geometry WSlot/WOff, B2).

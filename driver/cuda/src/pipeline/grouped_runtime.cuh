@@ -48,6 +48,7 @@ struct GroupedLaneBinding {
     const void* layer_base = nullptr;
     const std::vector<std::uint64_t>* logits_bf16_rows = nullptr;
     const std::vector<std::uint64_t>* mtp_logits_bf16_rows = nullptr;
+    const std::int32_t* precomputed_argmax = nullptr;
     const std::uint32_t* row_seeds = nullptr;
     // Launch-scoped staged execution overlays. A stage reads a channel written
     // by an earlier stage from its pending cell, and readiness treats prior

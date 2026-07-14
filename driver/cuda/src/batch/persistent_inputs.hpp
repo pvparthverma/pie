@@ -57,6 +57,10 @@ struct PersistentInputs {
     // because prefill descriptors carry one target per token row.
     DeviceBuffer<std::uint32_t> w_page;
     DeviceBuffer<std::uint32_t> w_off;
+    // Device-composed fixed decode marks rows whose descriptor inputs were
+    // ready and valid. Invalid rows execute against isolated dummy geometry
+    // but must not mutate KV.
+    DeviceBuffer<std::uint8_t> row_valid;
 
     // Per-request linear-attention rs_cache slot ids (Qwen3.5 / 3.6).
     // Capacity = max_requests. Inert (zero-length writes) on archs that

@@ -27,6 +27,7 @@ PersistentInputs PersistentInputs::allocate(
         DeviceBuffer<kernels::StructuredMaskParams>::alloc(max_requests);
     p.w_page             = DeviceBuffer<std::uint32_t>::alloc(max_workspace_tokens);
     p.w_off              = DeviceBuffer<std::uint32_t>::alloc(max_workspace_tokens);
+    p.row_valid          = DeviceBuffer<std::uint8_t>::alloc(max_workspace_tokens);
     p.slot_ids           = DeviceBuffer<std::int32_t >::alloc(max_requests);
     p.is_fresh           = DeviceBuffer<std::uint8_t >::alloc(max_requests);
     p.rs_slot_flags      = DeviceBuffer<std::uint8_t >::alloc(max_requests);
@@ -77,7 +78,7 @@ std::size_t persistent_input_bytes(int N,
     bytes += static_cast<std::size_t>(R + 1) * 4;
     bytes += static_cast<std::size_t>(R) *
         (sizeof(std::uint32_t) + sizeof(kernels::StructuredMaskParams));
-    bytes += static_cast<std::size_t>(N) * (4 + 4);  // w_page + w_off
+    bytes += static_cast<std::size_t>(N) * (4 + 4 + 1);
     return bytes;
 }
 

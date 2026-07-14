@@ -1026,10 +1026,83 @@ void run_declared_phase_case(
     view.channel_expected_tail =
         pie_native::slice_from_u64(
             expected_tails, std::size(expected_tails));
+    const std::uint32_t translation[] = {0, 1, 2, 3};
+    const std::uint32_t translation_indptr[] = {0, 4};
+    view.kv_translation =
+        pie_native::slice_from_u32(
+            translation, std::size(translation));
+    view.kv_translation_indptr =
+        pie_native::slice_from_u32(
+            translation_indptr, std::size(translation_indptr));
+    const std::uint32_t fixed_position[] = {0};
+    view.position_ids = pie_native::slice_from_u32(
+        fixed_position, std::size(fixed_position));
 
     cudaStream_t stream = nullptr;
     cudaStreamCreate(&stream);
     auto launch = dispatch.begin(view, stream);
+    std::uint32_t* fixed_tokens = nullptr;
+    std::uint32_t* fixed_positions = nullptr;
+    std::uint32_t* fixed_qo = nullptr;
+    std::uint32_t* fixed_pages = nullptr;
+    std::uint32_t* fixed_page_indptr = nullptr;
+    std::uint32_t* fixed_last_page_lens = nullptr;
+    std::uint32_t* fixed_w_page = nullptr;
+    std::uint32_t* fixed_w_off = nullptr;
+    std::uint8_t* fixed_valid = nullptr;
+    cudaMalloc(&fixed_tokens, sizeof(std::uint32_t));
+    cudaMalloc(&fixed_positions, sizeof(std::uint32_t));
+    cudaMalloc(&fixed_qo, 2 * sizeof(std::uint32_t));
+    cudaMalloc(&fixed_pages, 4 * sizeof(std::uint32_t));
+    cudaMalloc(&fixed_page_indptr, 2 * sizeof(std::uint32_t));
+    cudaMalloc(&fixed_last_page_lens, sizeof(std::uint32_t));
+    cudaMalloc(&fixed_w_page, sizeof(std::uint32_t));
+    cudaMalloc(&fixed_w_off, sizeof(std::uint32_t));
+    cudaMalloc(&fixed_valid, sizeof(std::uint8_t));
+    expect(
+        dispatch.enqueue_fixed_decode(
+            view,
+            16,
+            4,
+            pie_cuda_driver::pipeline::FixedDecodeDeviceBuffers{
+                .token_ids = fixed_tokens,
+                .position_ids = fixed_positions,
+                .qo_indptr = fixed_qo,
+                .kv_page_indices = fixed_pages,
+                .kv_page_indptr = fixed_page_indptr,
+                .kv_last_page_lens = fixed_last_page_lens,
+                .w_page = fixed_w_page,
+                .w_off = fixed_w_off,
+                .row_valid = fixed_valid,
+                .token_capacity = 1,
+                .request_capacity = 1,
+                .page_capacity = 4,
+                .dummy_page = 3,
+            },
+            &error,
+            *launch),
+        "fixed decode composes staged geometry on device: " + error);
+    cudaStreamSynchronize(stream);
+    std::uint32_t fixed_token = 0;
+    std::uint8_t fixed_row_valid = 0;
+    cudaMemcpy(
+        &fixed_token, fixed_tokens, sizeof(fixed_token),
+        cudaMemcpyDeviceToHost);
+    cudaMemcpy(
+        &fixed_row_valid, fixed_valid, sizeof(fixed_row_valid),
+        cudaMemcpyDeviceToHost);
+    expect(
+        fixed_token == source_token && fixed_row_valid == 1,
+        "fixed decode preserves the staged token and validity");
+    cudaFree(fixed_tokens);
+    cudaFree(fixed_positions);
+    cudaFree(fixed_qo);
+    cudaFree(fixed_pages);
+    cudaFree(fixed_page_indptr);
+    cudaFree(fixed_last_page_lens);
+    cudaFree(fixed_w_page);
+    cudaFree(fixed_w_off);
+    cudaFree(fixed_valid);
     pie_native::ptir::ResolvedPrograms resolved;
     expect(
         dispatch.resolve_descriptors(
@@ -1039,6 +1112,12 @@ void run_declared_phase_case(
                 std::vector<std::uint32_t>{source_token},
         "prologue pending geometry resolves into the same forward: " +
             error);
+    const DispatchStats descriptor_stats = dispatch.stats();
+    expect(
+        descriptor_stats.descriptor_readback_batches == 1 &&
+            descriptor_stats.descriptor_readback_cells != 0 &&
+            descriptor_stats.descriptor_readback_bytes != 0,
+        "descriptor resolution uses one packed readback");
 
     const std::uint32_t sample_ptr[] = {0, 1};
     const std::uint32_t sample_start[] = {0};

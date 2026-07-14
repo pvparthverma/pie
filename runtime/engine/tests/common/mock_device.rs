@@ -212,6 +212,7 @@ fn register_dummy_driver(
         DriverSpec {
             num_kv_pages,
             limits,
+            supports_fixed_device_tokens: false,
         },
         backend,
     );

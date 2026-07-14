@@ -310,6 +310,7 @@ cudaGraphExec_t capture_forward_graph_exec(
         fwd_in.tp_greedy_argmax    = tp_greedy_argmax;
         fwd_in.w_page_d = w_page_d;
         fwd_in.w_off_d = w_off_d;
+        fwd_in.row_valid_d = pi.row_valid.data();
         fwd_in.has_write_desc = has_write_desc;
         fwd_in.runtime_window_left = runtime_window_left;
         engine.forward_fn.invoke_body(
@@ -431,6 +432,9 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
         pi.kv_page_indices.copy_from_host(std::span<const std::uint32_t>(kvpi));
         pi.kv_page_indptr.copy_from_host(std::span<const std::uint32_t>(kvpp));
         pi.kv_last_page_lens.copy_from_host(std::span<const std::uint32_t>(kvlpl));
+        CUDA_CHECK(cudaMemsetAsync(
+            pi.row_valid.data(), 1,
+            static_cast<std::size_t>(N), nullptr));
         if (!slot_ids.empty()) {
             pi.slot_ids.copy_from_host(std::span<const std::int32_t>(slot_ids));
         }
@@ -552,7 +556,7 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
         const std::uint32_t graph_variant =
             make_graph_variant(
                 /*tp_greedy_argmax=*/false,
-                /*single_gpu_graph_argmax=*/false,
+                in.precompute_greedy_argmax,
                 /*fwd_handles=*/false,
                 /*small_spec=*/false,
                 /*rs_verify=*/false,
@@ -584,7 +588,7 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
                 in.use_slots ? pi.slot_ids.data() : nullptr,
                 nullptr,
                 0,
-                false,
+                in.precompute_greedy_argmax,
                 false,
                 in.has_write_desc ? pi.w_page.data() : nullptr,
                 in.has_write_desc ? pi.w_off.data() : nullptr,
@@ -615,6 +619,7 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
     fwd_in.runtime_window_left = in.structured_window_left;
     fwd_in.w_page_d             = in.has_write_desc ? pi.w_page.data() : nullptr;
     fwd_in.w_off_d              = in.has_write_desc ? pi.w_off.data()  : nullptr;
+    fwd_in.row_valid_d          = pi.row_valid.data();
     fwd_in.has_write_desc       = in.has_write_desc;
     fwd_in.slot_ids_h          = in.use_slots ? in.slot_ids_h_data : nullptr;
     fwd_in.is_fresh_h          = in.use_slots ? in.is_fresh_h_data : nullptr;
@@ -654,6 +659,36 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
     fwd_in.precomputed_embeddings       = in.precomputed_embeddings;
     fwd_in.stage_hooks                  = in.stage_hooks;
     forward_fn.invoke_body(ws, kv_cache, attn_ws, cublas, fwd_in);
+    if (in.precompute_greedy_argmax) {
+        const int parts = greedy_argmax_parts(
+            engine.loaded_model.hf_config().vocab_size);
+        if (parts > 1 && !engine.ws.greedy_pairs_all.empty()) {
+            kernels::launch_argmax_bf16_partitioned_pairs(
+                engine.ws.logits.data(),
+                reinterpret_cast<std::uint64_t*>(
+                    engine.ws.greedy_pairs_all.data()),
+                in.forward_N,
+                engine.loaded_model.hf_config().vocab_size,
+                parts,
+                cublas.stream());
+            kernels::launch_select_global_argmax_pairs(
+                reinterpret_cast<const std::uint64_t*>(
+                    engine.ws.greedy_pairs_all.data()),
+                reinterpret_cast<std::int32_t*>(
+                    pi.sampled.data()),
+                in.forward_N,
+                parts,
+                cublas.stream());
+        } else {
+            kernels::launch_argmax_bf16(
+                engine.ws.logits.data(),
+                reinterpret_cast<std::int32_t*>(
+                    pi.sampled.data()),
+                in.forward_N,
+                engine.loaded_model.hf_config().vocab_size,
+                cublas.stream());
+        }
+    }
 }
 
 }  // namespace pie_cuda_driver

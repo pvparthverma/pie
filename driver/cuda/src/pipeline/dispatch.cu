@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstddef>
 #include <deque>
 #include <cstring>
 #include <limits>
@@ -69,6 +70,743 @@ struct BoundInstance {
 
 struct NotifyContext;
 
+namespace {
+
+constexpr std::uint64_t kNoDescriptorReadyOffset =
+    std::numeric_limits<std::uint64_t>::max();
+constexpr std::size_t kDescriptorCopiesPerBlock = 8;
+constexpr std::size_t kDescriptorCopyChunkBytes = 4096;
+constexpr std::size_t kFixedDecodeMaxLanes = 512;
+constexpr std::size_t kFixedDecodePortCount = 7;
+
+struct DescriptorPackCopy {
+    std::uint64_t source = 0;
+    std::uint64_t ready_source = 0;
+    std::uint64_t destination_offset = 0;
+    std::uint64_t ready_offset = kNoDescriptorReadyOffset;
+    std::uint32_t byte_count = 0;
+    std::uint8_t default_ready = 0;
+    std::uint8_t reserved[3] = {};
+};
+
+static_assert(std::is_standard_layout_v<DescriptorPackCopy>);
+static_assert(std::is_trivially_copyable_v<DescriptorPackCopy>);
+
+__global__ void pack_descriptor_cells(
+    const DescriptorPackCopy* copies,
+    std::size_t count,
+    std::uint8_t* output) {
+    const std::size_t warp = threadIdx.x / warpSize;
+    const std::size_t lane = threadIdx.x % warpSize;
+    const std::size_t stride =
+        static_cast<std::size_t>(gridDim.x) *
+        kDescriptorCopiesPerBlock;
+    for (std::size_t index =
+             static_cast<std::size_t>(blockIdx.x) *
+                 kDescriptorCopiesPerBlock +
+             warp;
+         index < count;
+         index += stride) {
+        const DescriptorPackCopy copy = copies[index];
+        const auto* source = reinterpret_cast<const std::uint8_t*>(
+            static_cast<std::uintptr_t>(copy.source));
+        for (std::size_t byte = lane;
+             byte < copy.byte_count;
+             byte += warpSize) {
+            output[copy.destination_offset + byte] = source[byte];
+        }
+        if (lane == 0 && copy.ready_offset != kNoDescriptorReadyOffset) {
+            const auto* ready =
+                reinterpret_cast<const std::uint8_t*>(
+                    static_cast<std::uintptr_t>(copy.ready_source));
+            output[copy.ready_offset] =
+                ready == nullptr ? copy.default_ready : *ready;
+        }
+    }
+}
+
+class DescriptorReadbackArena {
+  public:
+    ~DescriptorReadbackArena() noexcept {
+        if (device_copies_ != nullptr) cudaFree(device_copies_);
+        if (host_copies_ != nullptr) cudaFreeHost(host_copies_);
+        if (device_bytes_ != nullptr) cudaFree(device_bytes_);
+        if (host_bytes_ != nullptr) cudaFreeHost(host_bytes_);
+    }
+
+    DescriptorReadbackArena() = default;
+    DescriptorReadbackArena(const DescriptorReadbackArena&) = delete;
+    DescriptorReadbackArena& operator=(const DescriptorReadbackArena&) =
+        delete;
+
+    const std::uint8_t* read(
+        std::span<const DescriptorPackCopy> copies,
+        std::size_t bytes,
+        cudaStream_t stream) {
+        if (copies.empty() || bytes == 0) return nullptr;
+        reserve_copies(copies.size());
+        reserve_bytes(bytes);
+        std::memcpy(
+            host_copies_, copies.data(),
+            copies.size_bytes());
+
+        bool submitted = false;
+        try {
+            CUDA_CHECK(cudaMemcpyAsync(
+                device_copies_, host_copies_, copies.size_bytes(),
+                cudaMemcpyHostToDevice, stream));
+            submitted = true;
+            const std::size_t required_blocks =
+                (copies.size() + kDescriptorCopiesPerBlock - 1) /
+                kDescriptorCopiesPerBlock;
+            const std::uint32_t blocks = static_cast<std::uint32_t>(
+                std::min<std::size_t>(required_blocks, 65535));
+            pack_descriptor_cells<<<
+                blocks,
+                kDescriptorCopiesPerBlock * 32,
+                0,
+                stream>>>(
+                device_copies_, copies.size(), device_bytes_);
+            CUDA_CHECK(cudaGetLastError());
+            CUDA_CHECK(cudaMemcpyAsync(
+                host_bytes_, device_bytes_, bytes,
+                cudaMemcpyDeviceToHost, stream));
+            CUDA_CHECK(cudaStreamSynchronize(stream));
+        } catch (...) {
+            if (submitted) {
+                static_cast<void>(cudaStreamSynchronize(stream));
+            }
+            throw;
+        }
+        return host_bytes_;
+    }
+
+  private:
+    static std::size_t grown_capacity(
+        std::size_t current,
+        std::size_t required,
+        std::size_t minimum) {
+        if (current >= required) return current;
+        if (current == 0) return std::max(required, minimum);
+        if (current > std::numeric_limits<std::size_t>::max() / 2) {
+            return required;
+        }
+        return std::max(required, current * 2);
+    }
+
+    void reserve_copies(std::size_t required) {
+        if (required <= copy_capacity_) return;
+        const std::size_t capacity =
+            grown_capacity(copy_capacity_, required, 64);
+        DescriptorPackCopy* host = nullptr;
+        DescriptorPackCopy* device = nullptr;
+        CUDA_CHECK(cudaMallocHost(
+            reinterpret_cast<void**>(&host),
+            capacity * sizeof(DescriptorPackCopy)));
+        try {
+            CUDA_CHECK(cudaMalloc(
+                reinterpret_cast<void**>(&device),
+                capacity * sizeof(DescriptorPackCopy)));
+        } catch (...) {
+            cudaFreeHost(host);
+            throw;
+        }
+        if (device_copies_ != nullptr) cudaFree(device_copies_);
+        if (host_copies_ != nullptr) cudaFreeHost(host_copies_);
+        device_copies_ = device;
+        host_copies_ = host;
+        copy_capacity_ = capacity;
+    }
+
+    void reserve_bytes(std::size_t required) {
+        if (required <= byte_capacity_) return;
+        const std::size_t capacity =
+            grown_capacity(byte_capacity_, required, 4096);
+        std::uint8_t* host = nullptr;
+        std::uint8_t* device = nullptr;
+        CUDA_CHECK(cudaMallocHost(
+            reinterpret_cast<void**>(&host), capacity));
+        try {
+            CUDA_CHECK(cudaMalloc(
+                reinterpret_cast<void**>(&device), capacity));
+        } catch (...) {
+            cudaFreeHost(host);
+            throw;
+        }
+        if (device_bytes_ != nullptr) cudaFree(device_bytes_);
+        if (host_bytes_ != nullptr) cudaFreeHost(host_bytes_);
+        device_bytes_ = device;
+        host_bytes_ = host;
+        byte_capacity_ = capacity;
+    }
+
+    DescriptorPackCopy* host_copies_ = nullptr;
+    DescriptorPackCopy* device_copies_ = nullptr;
+    std::uint8_t* host_bytes_ = nullptr;
+    std::uint8_t* device_bytes_ = nullptr;
+    std::size_t copy_capacity_ = 0;
+    std::size_t byte_capacity_ = 0;
+};
+
+struct FixedDecodeLane {
+    std::uint64_t token = 0;
+    std::uint64_t position = 0;
+    std::uint64_t pages = 0;
+    std::uint64_t page_indptr = 0;
+    std::uint64_t kv_len = 0;
+    std::uint64_t w_slot = 0;
+    std::uint64_t w_off = 0;
+    std::uint64_t ready[kFixedDecodePortCount] = {};
+    std::uint64_t pass_commit = 0;
+    std::uint64_t translation = 0;
+    std::uint32_t translation_len = 0;
+    std::uint32_t pages_capacity = 0;
+};
+
+struct FixedDecodeOutputs {
+    std::uint32_t* token_ids = nullptr;
+    std::uint32_t* position_ids = nullptr;
+    std::uint32_t* qo_indptr = nullptr;
+    std::uint32_t* kv_page_indices = nullptr;
+    std::uint32_t* kv_page_indptr = nullptr;
+    std::uint32_t* kv_last_page_lens = nullptr;
+    std::uint32_t* w_page = nullptr;
+    std::uint32_t* w_off = nullptr;
+    std::uint8_t* row_valid = nullptr;
+    std::uint32_t dummy_page = 0;
+    std::uint32_t page_size = 0;
+    std::uint32_t device_pages = 0;
+};
+
+static_assert(std::is_standard_layout_v<FixedDecodeLane>);
+static_assert(std::is_trivially_copyable_v<FixedDecodeLane>);
+static_assert(std::is_standard_layout_v<FixedDecodeOutputs>);
+
+template <typename T>
+__device__ const T* fixed_decode_pointer(std::uint64_t address) {
+    return reinterpret_cast<const T*>(
+        static_cast<std::uintptr_t>(address));
+}
+
+__global__ void compose_fixed_decode(
+    const FixedDecodeLane* lanes,
+    std::uint32_t lane_count,
+    FixedDecodeOutputs output) {
+    extern __shared__ std::uint32_t page_offsets[];
+    const std::uint32_t lane = threadIdx.x;
+    bool valid = lane < lane_count;
+    const FixedDecodeLane* descriptor =
+        valid ? &lanes[lane] : nullptr;
+
+    if (valid) {
+        const auto* commit =
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->pass_commit);
+        valid = commit != nullptr && *commit != 0;
+        for (std::size_t port = 0;
+             port < kFixedDecodePortCount;
+             ++port) {
+            const auto* ready =
+                fixed_decode_pointer<std::uint8_t>(
+                    descriptor->ready[port]);
+            if (ready != nullptr && *ready == 0) valid = false;
+        }
+    }
+
+    std::uint32_t page_count = 1;
+    std::uint32_t kv_len = 1;
+    std::uint32_t write_page = output.dummy_page;
+    std::uint32_t write_offset = 0;
+    if (valid) {
+        const auto* page_indptr =
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->page_indptr);
+        const auto* pages =
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->pages);
+        const auto* translation =
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->translation);
+        const auto* kv_len_source =
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->kv_len);
+        const auto* w_slot =
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->w_slot);
+        const auto* w_off =
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->w_off);
+        if (page_indptr == nullptr || pages == nullptr ||
+            translation == nullptr || kv_len_source == nullptr ||
+            w_slot == nullptr || w_off == nullptr ||
+            page_indptr[0] != 0) {
+            valid = false;
+        } else {
+            page_count = page_indptr[1];
+            kv_len = *kv_len_source;
+            write_offset = *w_off;
+            const std::uint32_t logical_write_page = *w_slot;
+            const std::uint32_t expected_pages =
+                kv_len == 0 || output.page_size == 0
+                    ? 0
+                    : (kv_len + output.page_size - 1) /
+                          output.page_size;
+            if (page_count == 0 ||
+                page_count > descriptor->pages_capacity ||
+                page_count > descriptor->translation_len ||
+                page_count != expected_pages ||
+                logical_write_page >= descriptor->translation_len ||
+                write_offset >= output.page_size) {
+                valid = false;
+            } else {
+                write_page = translation[logical_write_page];
+                if (write_page >= output.device_pages) valid = false;
+                for (std::uint32_t page = 0;
+                     page < page_count;
+                     ++page) {
+                    const std::uint32_t logical_page = pages[page];
+                    if (logical_page >= descriptor->translation_len ||
+                        translation[logical_page] >= output.device_pages) {
+                        valid = false;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (!valid && lane < lane_count) {
+        auto* commit = const_cast<std::uint32_t*>(
+            fixed_decode_pointer<std::uint32_t>(
+                descriptor->pass_commit));
+        if (commit != nullptr) *commit = 0;
+        page_count = 1;
+        kv_len = 1;
+        write_page = output.dummy_page;
+        write_offset = 0;
+    }
+    if (lane < lane_count) {
+        page_offsets[lane] = page_count;
+    }
+    __syncthreads();
+
+    if (lane == 0) {
+        std::uint32_t page_cursor = 0;
+        output.qo_indptr[0] = 0;
+        output.kv_page_indptr[0] = 0;
+        for (std::uint32_t index = 0;
+             index < lane_count;
+             ++index) {
+            const std::uint32_t count = page_offsets[index];
+            page_offsets[index] = page_cursor;
+            page_cursor += count;
+            output.qo_indptr[index + 1] = index + 1;
+            output.kv_page_indptr[index + 1] = page_cursor;
+        }
+    }
+    __syncthreads();
+
+    if (lane >= lane_count) return;
+    output.row_valid[lane] = static_cast<std::uint8_t>(valid);
+    output.token_ids[lane] = valid
+        ? *fixed_decode_pointer<std::uint32_t>(descriptor->token)
+        : 0;
+    const auto* position =
+        fixed_decode_pointer<std::uint32_t>(descriptor->position);
+    output.position_ids[lane] =
+        valid && position != nullptr ? *position : 0;
+    output.kv_last_page_lens[lane] =
+        valid
+            ? ((kv_len - 1) % output.page_size) + 1
+            : 1;
+    output.w_page[lane] = write_page;
+    output.w_off[lane] = write_offset;
+
+    const std::uint32_t page_base = page_offsets[lane];
+    if (!valid) {
+        output.kv_page_indices[page_base] = output.dummy_page;
+        return;
+    }
+    const auto* pages =
+        fixed_decode_pointer<std::uint32_t>(
+            descriptor->pages);
+    const auto* translation =
+        fixed_decode_pointer<std::uint32_t>(
+            descriptor->translation);
+    for (std::uint32_t page = 0;
+         page < page_count;
+         ++page) {
+        output.kv_page_indices[page_base + page] =
+            translation[pages[page]];
+    }
+}
+
+class FixedDecodeUploadArena {
+  public:
+    ~FixedDecodeUploadArena() noexcept {
+        if (device_lanes_ != nullptr) cudaFree(device_lanes_);
+        if (device_translation_ != nullptr) cudaFree(device_translation_);
+        if (device_done_ != nullptr) cudaEventDestroy(device_done_);
+        for (HostSlot& slot : host_slots_) {
+            if (slot.lanes != nullptr) cudaFreeHost(slot.lanes);
+            if (slot.translation != nullptr) {
+                cudaFreeHost(slot.translation);
+            }
+            if (slot.copy_done != nullptr) {
+                cudaEventDestroy(slot.copy_done);
+            }
+        }
+    }
+
+    FixedDecodeUploadArena() = default;
+    FixedDecodeUploadArena(const FixedDecodeUploadArena&) = delete;
+    FixedDecodeUploadArena& operator=(
+        const FixedDecodeUploadArena&) = delete;
+
+    void reserve(
+        std::size_t lanes,
+        std::size_t translations,
+        cudaStream_t stream) {
+        if (lanes <= lane_capacity_ &&
+            translations <= translation_capacity_) {
+            return;
+        }
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        device_pending_ = false;
+        for (HostSlot& slot : host_slots_) slot.pending = false;
+
+        const std::size_t lane_capacity =
+            grown_capacity(lane_capacity_, lanes, kFixedDecodeMaxLanes);
+        const std::size_t translation_capacity =
+            grown_capacity(translation_capacity_, translations, 16384);
+        FixedDecodeLane* device_lanes = nullptr;
+        std::uint32_t* device_translation = nullptr;
+        CUDA_CHECK(cudaMalloc(
+            reinterpret_cast<void**>(&device_lanes),
+            lane_capacity * sizeof(FixedDecodeLane)));
+        try {
+            CUDA_CHECK(cudaMalloc(
+                reinterpret_cast<void**>(&device_translation),
+                translation_capacity * sizeof(std::uint32_t)));
+        } catch (...) {
+            cudaFree(device_lanes);
+            throw;
+        }
+        if (device_lanes_ != nullptr) cudaFree(device_lanes_);
+        if (device_translation_ != nullptr) cudaFree(device_translation_);
+        device_lanes_ = device_lanes;
+        device_translation_ = device_translation;
+        lane_capacity_ = lane_capacity;
+        translation_capacity_ = translation_capacity;
+    }
+
+    const std::uint32_t* translation_at(
+        std::size_t offset) const noexcept {
+        return device_translation_ + offset;
+    }
+
+    const FixedDecodeLane* upload(
+        std::span<const FixedDecodeLane> lanes,
+        std::span<const std::uint32_t> translation,
+        cudaStream_t stream) {
+        if (device_pending_) {
+            CUDA_CHECK(cudaStreamWaitEvent(stream, device_done_, 0));
+        }
+        HostSlot& slot = host_slots_[next_slot_];
+        next_slot_ = (next_slot_ + 1) % host_slots_.size();
+        acquire_host_slot(slot, stream);
+        std::memcpy(
+            slot.lanes, lanes.data(), lanes.size_bytes());
+        std::memcpy(
+            slot.translation, translation.data(),
+            translation.size_bytes());
+
+        bool submitted = false;
+        try {
+            CUDA_CHECK(cudaMemcpyAsync(
+                device_translation_, slot.translation,
+                translation.size_bytes(),
+                cudaMemcpyHostToDevice, stream));
+            submitted = true;
+            CUDA_CHECK(cudaMemcpyAsync(
+                device_lanes_, slot.lanes, lanes.size_bytes(),
+                cudaMemcpyHostToDevice, stream));
+            CUDA_CHECK(cudaEventRecord(slot.copy_done, stream));
+            slot.pending = true;
+        } catch (...) {
+            if (submitted) {
+                static_cast<void>(cudaStreamSynchronize(stream));
+            }
+            slot.pending = false;
+            throw;
+        }
+        return device_lanes_;
+    }
+
+    void mark_used(cudaStream_t stream) {
+        if (device_done_ == nullptr) {
+            CUDA_CHECK(cudaEventCreateWithFlags(
+                &device_done_, cudaEventDisableTiming));
+        }
+        CUDA_CHECK(cudaEventRecord(device_done_, stream));
+        device_pending_ = true;
+    }
+
+  private:
+    struct HostSlot {
+        FixedDecodeLane* lanes = nullptr;
+        std::uint32_t* translation = nullptr;
+        cudaEvent_t copy_done = nullptr;
+        bool pending = false;
+        std::size_t lane_capacity = 0;
+        std::size_t translation_capacity = 0;
+    };
+
+    static std::size_t grown_capacity(
+        std::size_t current,
+        std::size_t required,
+        std::size_t minimum) {
+        if (current >= required) return current;
+        if (current == 0) return std::max(required, minimum);
+        if (current > std::numeric_limits<std::size_t>::max() / 2) {
+            return required;
+        }
+        return std::max(required, current * 2);
+    }
+
+    void acquire_host_slot(HostSlot& slot, cudaStream_t stream) {
+        if (slot.pending) {
+            CUDA_CHECK(cudaEventSynchronize(slot.copy_done));
+            slot.pending = false;
+        }
+        if (slot.lane_capacity < lane_capacity_) {
+            FixedDecodeLane* replacement = nullptr;
+            CUDA_CHECK(cudaMallocHost(
+                reinterpret_cast<void**>(&replacement),
+                lane_capacity_ * sizeof(FixedDecodeLane)));
+            if (slot.lanes != nullptr) cudaFreeHost(slot.lanes);
+            slot.lanes = replacement;
+            slot.lane_capacity = lane_capacity_;
+        }
+        if (slot.translation_capacity < translation_capacity_) {
+            std::uint32_t* replacement = nullptr;
+            CUDA_CHECK(cudaMallocHost(
+                reinterpret_cast<void**>(&replacement),
+                translation_capacity_ * sizeof(std::uint32_t)));
+            if (slot.translation != nullptr) {
+                cudaFreeHost(slot.translation);
+            }
+            slot.translation = replacement;
+            slot.translation_capacity = translation_capacity_;
+        }
+        if (slot.copy_done == nullptr) {
+            CUDA_CHECK(cudaEventCreateWithFlags(
+                &slot.copy_done, cudaEventDisableTiming));
+        }
+        static_cast<void>(stream);
+    }
+
+    std::array<HostSlot, 2> host_slots_{};
+    FixedDecodeLane* device_lanes_ = nullptr;
+    std::uint32_t* device_translation_ = nullptr;
+    cudaEvent_t device_done_ = nullptr;
+    bool device_pending_ = false;
+    std::size_t lane_capacity_ = 0;
+    std::size_t translation_capacity_ = 0;
+    std::size_t next_slot_ = 0;
+};
+
+struct FixedTokenLane {
+    std::uint64_t token_source = 0;
+    std::uint64_t token_ready = 0;
+    std::uint64_t pass_commit = 0;
+    std::uint32_t token_index = 0;
+    std::uint32_t request_index = 0;
+};
+
+struct FixedTokenOutputs {
+    std::uint32_t* token_ids = nullptr;
+    std::uint32_t* position_ids = nullptr;
+    std::uint32_t* kv_page_indices = nullptr;
+    const std::uint32_t* kv_page_indptr = nullptr;
+    std::uint32_t* kv_last_page_lens = nullptr;
+    std::uint8_t* row_valid = nullptr;
+    std::uint32_t dummy_page = 0;
+};
+
+__global__ void overlay_fixed_tokens(
+    const FixedTokenLane* lanes,
+    std::uint32_t lane_count,
+    FixedTokenOutputs output) {
+    const std::uint32_t lane_index =
+        static_cast<std::uint32_t>(blockIdx.x) * blockDim.x +
+        threadIdx.x;
+    if (lane_index >= lane_count) return;
+    const FixedTokenLane lane = lanes[lane_index];
+    const auto* commit =
+        fixed_decode_pointer<std::uint32_t>(lane.pass_commit);
+    const auto* ready =
+        fixed_decode_pointer<std::uint8_t>(lane.token_ready);
+    const bool valid =
+        commit != nullptr && *commit != 0 &&
+        (ready == nullptr || *ready != 0);
+    if (valid) {
+        output.token_ids[lane.token_index] =
+            *fixed_decode_pointer<std::uint32_t>(
+                lane.token_source);
+        output.row_valid[lane.token_index] = 1;
+        return;
+    }
+
+    if (commit != nullptr) {
+        *const_cast<std::uint32_t*>(commit) = 0;
+    }
+    output.token_ids[lane.token_index] = 0;
+    output.position_ids[lane.token_index] = 0;
+    output.row_valid[lane.token_index] = 0;
+    const std::uint32_t page_begin =
+        output.kv_page_indptr[lane.request_index];
+    const std::uint32_t page_end =
+        output.kv_page_indptr[lane.request_index + 1];
+    for (std::uint32_t page = page_begin;
+         page < page_end;
+         ++page) {
+        output.kv_page_indices[page] = output.dummy_page;
+    }
+    output.kv_last_page_lens[lane.request_index] = 1;
+}
+
+class FixedTokenUploadArena {
+  public:
+    ~FixedTokenUploadArena() noexcept {
+        if (device_ != nullptr) cudaFree(device_);
+        if (device_done_ != nullptr) cudaEventDestroy(device_done_);
+        for (HostSlot& slot : host_slots_) {
+            if (slot.host != nullptr) cudaFreeHost(slot.host);
+            if (slot.copy_done != nullptr) {
+                cudaEventDestroy(slot.copy_done);
+            }
+        }
+    }
+
+    const FixedTokenLane* upload(
+        std::span<const FixedTokenLane> lanes,
+        cudaStream_t stream) {
+        reserve(lanes.size(), stream);
+        if (device_pending_) {
+            CUDA_CHECK(cudaStreamWaitEvent(stream, device_done_, 0));
+        }
+        HostSlot& slot = host_slots_[next_slot_];
+        next_slot_ = (next_slot_ + 1) % host_slots_.size();
+        if (slot.pending) {
+            CUDA_CHECK(cudaEventSynchronize(slot.copy_done));
+            slot.pending = false;
+        }
+        std::memcpy(slot.host, lanes.data(), lanes.size_bytes());
+        bool submitted = false;
+        try {
+            CUDA_CHECK(cudaMemcpyAsync(
+                device_, slot.host, lanes.size_bytes(),
+                cudaMemcpyHostToDevice, stream));
+            submitted = true;
+            CUDA_CHECK(cudaEventRecord(slot.copy_done, stream));
+            slot.pending = true;
+        } catch (...) {
+            if (submitted) {
+                static_cast<void>(cudaStreamSynchronize(stream));
+            }
+            slot.pending = false;
+            throw;
+        }
+        return device_;
+    }
+
+    void mark_used(cudaStream_t stream) {
+        if (device_done_ == nullptr) {
+            CUDA_CHECK(cudaEventCreateWithFlags(
+                &device_done_, cudaEventDisableTiming));
+        }
+        CUDA_CHECK(cudaEventRecord(device_done_, stream));
+        device_pending_ = true;
+    }
+
+  private:
+    struct HostSlot {
+        FixedTokenLane* host = nullptr;
+        cudaEvent_t copy_done = nullptr;
+        bool pending = false;
+    };
+
+    void reserve(std::size_t required, cudaStream_t stream) {
+        if (required <= capacity_) return;
+        CUDA_CHECK(cudaStreamSynchronize(stream));
+        const std::size_t capacity =
+            std::max(required, kFixedDecodeMaxLanes);
+        if (capacity >
+            std::numeric_limits<std::size_t>::max() /
+                sizeof(FixedTokenLane)) {
+            throw std::runtime_error(
+                "fixed-token staging capacity overflow");
+        }
+        FixedTokenLane* replacement_device = nullptr;
+        std::array<HostSlot, 2> replacement_slots{};
+        auto release_replacements = [&] {
+            if (replacement_device != nullptr) {
+                cudaFree(replacement_device);
+                replacement_device = nullptr;
+            }
+            for (HostSlot& slot : replacement_slots) {
+                if (slot.host != nullptr) {
+                    cudaFreeHost(slot.host);
+                    slot.host = nullptr;
+                }
+                if (slot.copy_done != nullptr) {
+                    cudaEventDestroy(slot.copy_done);
+                    slot.copy_done = nullptr;
+                }
+            }
+        };
+        try {
+            CUDA_CHECK(cudaMalloc(
+                reinterpret_cast<void**>(&replacement_device),
+                capacity * sizeof(FixedTokenLane)));
+            for (HostSlot& slot : replacement_slots) {
+                CUDA_CHECK(cudaMallocHost(
+                    reinterpret_cast<void**>(&slot.host),
+                    capacity * sizeof(FixedTokenLane)));
+                CUDA_CHECK(cudaEventCreateWithFlags(
+                    &slot.copy_done, cudaEventDisableTiming));
+            }
+        } catch (...) {
+            release_replacements();
+            throw;
+        }
+
+        if (device_ != nullptr) cudaFree(device_);
+        for (HostSlot& slot : host_slots_) {
+            if (slot.host != nullptr) cudaFreeHost(slot.host);
+            if (slot.copy_done != nullptr) {
+                cudaEventDestroy(slot.copy_done);
+            }
+        }
+        device_ = replacement_device;
+        replacement_device = nullptr;
+        host_slots_ = replacement_slots;
+        capacity_ = capacity;
+        device_pending_ = false;
+        next_slot_ = 0;
+    }
+
+    std::array<HostSlot, 2> host_slots_{};
+    FixedTokenLane* device_ = nullptr;
+    cudaEvent_t device_done_ = nullptr;
+    bool device_pending_ = false;
+    std::size_t capacity_ = 0;
+    std::size_t next_slot_ = 0;
+};
+
+}  // namespace
+
 struct Dispatch::Impl {
     static constexpr std::size_t kSignatureStreamCount = 4;
     static constexpr std::size_t kMaxRetainedInstanceResources = 2048;
@@ -83,6 +821,9 @@ struct Dispatch::Impl {
         std::shared_ptr<const GroupedStageStaticPlan>> grouped_plans;
     DeviceChannelRegistry channels;
     std::unordered_map<std::uint64_t, BoundInstance> instances;
+    DescriptorReadbackArena descriptor_readback;
+    FixedDecodeUploadArena fixed_decode_upload;
+    FixedTokenUploadArena fixed_token_upload;
     std::vector<cudaEvent_t> available_publish_events;
     std::vector<BoundInstance::CommitSnapshot> available_commit_snapshots;
     std::vector<std::unique_ptr<NotifyContext>> settlement_arenas;
@@ -128,6 +869,7 @@ struct StagedLane {
     std::uint32_t logical_vocab = 0;
     std::vector<std::uint64_t> logits_bf16_rows;
     std::vector<std::uint64_t> mtp_logits_bf16_rows;
+    const std::int32_t* precomputed_argmax = nullptr;
 };
 
 struct StagedLaunch::State {
@@ -1423,6 +2165,65 @@ bool Dispatch::launch_has_attention_stages(
     return false;
 }
 
+bool Dispatch::supports_precomputed_argmax(
+    const pie_native::LaunchView& view) const {
+    const std::size_t programs = view.ptir_program_hashes.size();
+    if (programs == 0 ||
+        view.ptir_program_instances.size() != programs) {
+        return false;
+    }
+    for (std::size_t program = 0; program < programs; ++program) {
+        const std::uint64_t instance_id =
+            view.ptir_program_instances.data()[program];
+        const auto instance = impl_->instances.find(instance_id);
+        if (instance == impl_->instances.end() ||
+            instance->second.trace == nullptr ||
+            !is_submission_fixed_token_trace(
+                *instance->second.trace)) {
+            return false;
+        }
+        const auto* plans =
+            impl_->cache.plans(
+                view.ptir_program_hashes.data()[program]);
+        if (plans == nullptr) return false;
+        bool found_epilogue = false;
+        for (const plan::StagePlan& stage : *plans) {
+            if (stage.stage != PTIR_STAGE_EPILOGUE) continue;
+            if (found_epilogue ||
+                !generated::generated_stage_accepts_precomputed_argmax(
+                    stage)) {
+                return false;
+            }
+            found_epilogue = true;
+        }
+        if (!found_epilogue) return false;
+    }
+    return true;
+}
+
+bool Dispatch::has_submission_fixed_tokens(
+    const pie_native::LaunchView& view) const {
+    if (view.ptir_program_instances.size() !=
+        view.ptir_program_hashes.size()) {
+        return false;
+    }
+    for (std::size_t program = 0;
+         program < view.ptir_program_instances.size();
+         ++program) {
+        const auto instance = impl_->instances.find(
+            view.ptir_program_instances.data()[program]);
+        if (instance != impl_->instances.end() &&
+            instance->second.trace != nullptr &&
+            instance->second.program_hash ==
+                view.ptir_program_hashes.data()[program] &&
+            is_submission_fixed_token_trace(
+                *instance->second.trace)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace {
 
 GroupedLaneBinding make_staged_binding(
@@ -1453,6 +2254,7 @@ GroupedLaneBinding make_staged_binding(
         .mtp_logits_bf16_rows = lane.mtp_logits_bf16_rows.empty()
             ? nullptr
             : &lane.mtp_logits_bf16_rows,
+        .precomputed_argmax = lane.precomputed_argmax,
         .prior_put_slots = &lane.prior_put_slots,
         .prior_take_slots = &lane.prior_take_slots,
         .commit_slot = lane.snapshot->device,
@@ -2090,7 +2892,8 @@ bool Dispatch::finish(
     const std::uint32_t* direct_row_indices,
     std::span<const std::uint32_t> mtp_draft_row_starts,
     std::span<const std::uint32_t> mtp_draft_row_counts,
-    std::uint32_t direct_bf16_row_capacity) {
+    std::uint32_t direct_bf16_row_capacity,
+    const std::int32_t* precomputed_argmax) {
     StagedLaunch::State& state = *launch.state_;
     if (!state.active || state.failed ||
         state.lanes.size() != view.ptir_program_hashes.size()) {
@@ -2137,6 +2940,22 @@ bool Dispatch::finish(
         lane.logical_vocab = logical_vocab == 0 ? vocab : logical_vocab;
         lane.logits_bf16_rows.clear();
         lane.mtp_logits_bf16_rows.clear();
+        lane.precomputed_argmax = nullptr;
+        if (precomputed_argmax != nullptr &&
+            lane.sampled_rows == 1 &&
+            lane.logical_vocab == vocab) {
+            const std::uint32_t source =
+                direct_row_indices == nullptr
+                    ? lane.row_offset
+                    : direct_row_indices[lane.row_offset];
+            if (direct_bf16_row_capacity != 0 &&
+                source >= direct_bf16_row_capacity) {
+                throw std::runtime_error(
+                    "precomputed argmax row exceeds the logits layout");
+            }
+            lane.precomputed_argmax =
+                precomputed_argmax + source;
+        }
         if (direct_bf16_logits != nullptr &&
             direct_row_indices != nullptr) {
             lane.logits_bf16_rows.reserve(lane.sampled_rows);
@@ -2547,6 +3366,409 @@ Dispatch::settle_failed_launch(
     return notifications;
 }
 
+bool Dispatch::enqueue_fixed_tokens(
+    const pie_native::LaunchView& view,
+    std::span<const std::uint32_t> program_token_starts,
+    std::span<const std::uint32_t> program_request_starts,
+    const FixedTokenDeviceBuffers& buffers,
+    StagedLaunch& launch) {
+    Impl& state = *impl_;
+    StagedLaunch::State& staged = *launch.state_;
+    const std::size_t programs = view.ptir_program_hashes.size();
+    if (!staged.active || staged.lanes.size() != programs ||
+        program_token_starts.size() != programs ||
+        program_request_starts.size() != programs ||
+        buffers.token_ids == nullptr ||
+        buffers.position_ids == nullptr ||
+        buffers.kv_page_indices == nullptr ||
+        buffers.kv_page_indptr == nullptr ||
+        buffers.kv_last_page_lens == nullptr ||
+        buffers.row_valid == nullptr) {
+        return false;
+    }
+
+    std::vector<FixedTokenLane> lanes;
+    lanes.reserve(programs);
+    for (std::size_t program = 0; program < programs; ++program) {
+        const std::uint64_t instance_id =
+            view.ptir_program_instances.data()[program];
+        auto found = state.instances.find(instance_id);
+        if (found == state.instances.end() ||
+            found->second.trace == nullptr ||
+            !is_submission_fixed_token_trace(
+                *found->second.trace)) {
+            continue;
+        }
+        const PortBinding* token = nullptr;
+        for (const PortBinding& binding :
+             found->second.trace->ports) {
+            if (!binding.is_const &&
+                binding.port == kPortEmbedTokens) {
+                token = &binding;
+                break;
+            }
+        }
+        if (token == nullptr) continue;
+        ChannelView& channel_view =
+            found->second.instance->view();
+        const std::uint32_t slot =
+            channel_view.slot(token->channel);
+        const auto& pending_slots =
+            staged.lanes[program]->prior_put_slots;
+        const bool pending = pending_slots.contains(slot);
+        lanes.push_back(FixedTokenLane{
+            .token_source = reinterpret_cast<std::uintptr_t>(
+                pending
+                    ? channel_view.pending_cell(token->channel)
+                    : channel_view.committed_cell(token->channel)),
+            .token_ready = pending
+                ? 0
+                : reinterpret_cast<std::uintptr_t>(
+                      channel_view.d_full() +
+                      static_cast<std::size_t>(slot) * kMaxRing +
+                      channel_view.registry()->host_head(slot)),
+            .pass_commit = reinterpret_cast<std::uintptr_t>(
+                staged.lanes[program]->snapshot->device),
+            .token_index = program_token_starts[program],
+            .request_index = program_request_starts[program],
+        });
+    }
+    if (lanes.empty()) return false;
+
+    const FixedTokenLane* device_lanes =
+        state.fixed_token_upload.upload(lanes, staged.stream);
+    const FixedTokenOutputs outputs{
+        .token_ids = buffers.token_ids,
+        .position_ids = buffers.position_ids,
+        .kv_page_indices = buffers.kv_page_indices,
+        .kv_page_indptr = buffers.kv_page_indptr,
+        .kv_last_page_lens = buffers.kv_last_page_lens,
+        .row_valid = buffers.row_valid,
+        .dummy_page = buffers.dummy_page,
+    };
+    constexpr std::uint32_t threads = 128;
+    const std::uint32_t blocks = static_cast<std::uint32_t>(
+        (lanes.size() + threads - 1) / threads);
+    overlay_fixed_tokens<<<blocks, threads, 0, staged.stream>>>(
+        device_lanes,
+        static_cast<std::uint32_t>(lanes.size()),
+        outputs);
+    CUDA_CHECK(cudaGetLastError());
+    state.fixed_token_upload.mark_used(staged.stream);
+    {
+        std::lock_guard<std::mutex> lock(state.stats_mutex);
+        ++state.stats.fixed_token_batches;
+        state.stats.fixed_token_lanes += lanes.size();
+    }
+    return true;
+}
+
+bool Dispatch::enqueue_fixed_decode(
+    const pie_native::LaunchView& view,
+    std::uint32_t page_size,
+    std::uint32_t device_pages,
+    const FixedDecodeDeviceBuffers& buffers,
+    std::string* err,
+    StagedLaunch& launch) {
+    if (err != nullptr) err->clear();
+    Impl& state = *impl_;
+    StagedLaunch::State& staged = *launch.state_;
+    const std::size_t programs = view.ptir_program_hashes.size();
+    if (programs == 0 ||
+        programs > kFixedDecodeMaxLanes ||
+        view.ptir_program_instances.size() != programs ||
+        staged.lanes.size() != programs ||
+        !staged.active ||
+        page_size == 0 ||
+        device_pages == 0 ||
+        buffers.dummy_page >= device_pages) {
+        return false;
+    }
+    if (buffers.token_ids == nullptr ||
+        buffers.position_ids == nullptr ||
+        buffers.qo_indptr == nullptr ||
+        buffers.kv_page_indices == nullptr ||
+        buffers.kv_page_indptr == nullptr ||
+        buffers.kv_last_page_lens == nullptr ||
+        buffers.w_page == nullptr ||
+        buffers.w_off == nullptr ||
+        buffers.row_valid == nullptr ||
+        buffers.token_capacity < programs ||
+        buffers.request_capacity < programs) {
+        if (err != nullptr) {
+            *err = "ptir fixed decode output buffers are undersized";
+        }
+        return false;
+    }
+    if (view.kv_translation_indptr.size() != programs + 1 ||
+        view.kv_translation_indptr.data()[0] != 0 ||
+        view.kv_translation_indptr.data()[programs] !=
+            view.kv_translation.size()) {
+        return false;
+    }
+
+    constexpr std::uint8_t required_ports[] = {
+        kPortEmbedTokens,
+        kPortPages,
+        kPortPageIndptr,
+        kPortKvLen,
+        kPortWSlot,
+        kPortWOff,
+    };
+    struct ProgramPorts {
+        BoundInstance* instance = nullptr;
+        std::array<const PortBinding*, 10> by_tag{};
+        std::uint32_t translation_begin = 0;
+        std::uint32_t translation_len = 0;
+        std::uint32_t pages_capacity = 0;
+        std::size_t wire_position_offset =
+            std::numeric_limits<std::size_t>::max();
+    };
+    std::vector<ProgramPorts> ports(programs);
+    std::size_t maximum_pages = 0;
+    for (std::size_t program = 0; program < programs; ++program) {
+        const std::uint64_t instance_id =
+            view.ptir_program_instances.data()[program];
+        auto found = state.instances.find(instance_id);
+        if (found == state.instances.end() ||
+            found->second.trace == nullptr ||
+            found->second.program_hash !=
+                view.ptir_program_hashes.data()[program] ||
+            !requires_descriptor_resolution(
+                *found->second.trace)) {
+            return false;
+        }
+        const Trace& trace = *found->second.trace;
+        ProgramPorts& program_ports = ports[program];
+        program_ports.instance = &found->second;
+        for (const PortBinding& binding : trace.ports) {
+            if (binding.is_const) continue;
+            if (binding.port > kPortAttnMask ||
+                program_ports.by_tag[binding.port] != nullptr) {
+                return false;
+            }
+            program_ports.by_tag[binding.port] = &binding;
+        }
+        if (program_ports.by_tag[kPortEmbedIndptr] != nullptr ||
+            program_ports.by_tag[kPortReadout] != nullptr ||
+            program_ports.by_tag[kPortAttnMask] != nullptr) {
+            return false;
+        }
+        for (const std::uint8_t port : required_ports) {
+            if (program_ports.by_tag[port] == nullptr) return false;
+        }
+        auto channel_numel = [&](std::uint8_t port) {
+            const ChannelId channel =
+                program_ports.by_tag[port]->channel;
+            return channel < trace.channels.size()
+                ? trace.channels[channel].type.shape.numel()
+                : std::size_t{0};
+        };
+        auto channel_dtype = [&](std::uint8_t port) {
+            const ChannelId channel =
+                program_ports.by_tag[port]->channel;
+            return trace.channels[channel].type.dtype;
+        };
+        if (channel_numel(kPortEmbedTokens) != 1 ||
+            channel_numel(kPortPageIndptr) != 2 ||
+            channel_numel(kPortKvLen) != 1 ||
+            channel_numel(kPortWSlot) != 1 ||
+            channel_numel(kPortWOff) != 1 ||
+            (channel_dtype(kPortEmbedTokens) != DType::I32 &&
+             channel_dtype(kPortEmbedTokens) != DType::U32) ||
+            channel_dtype(kPortPages) != DType::U32 ||
+            channel_dtype(kPortPageIndptr) != DType::U32 ||
+            channel_dtype(kPortKvLen) != DType::U32 ||
+            channel_dtype(kPortWSlot) != DType::U32 ||
+            channel_dtype(kPortWOff) != DType::U32) {
+            return false;
+        }
+        if (program_ports.by_tag[kPortPositions] != nullptr) {
+            if (channel_numel(kPortPositions) != 1 ||
+                channel_dtype(kPortPositions) != DType::U32) {
+                return false;
+            }
+        } else if (view.position_ids.size() != programs) {
+            return false;
+        }
+        const ChannelId pages_channel =
+            program_ports.by_tag[kPortPages]->channel;
+        if (pages_channel >= trace.channels.size()) {
+            return false;
+        }
+        const auto& page_dims =
+            trace.channels[pages_channel].type.shape.dims;
+        if (page_dims.size() != 1 &&
+            (page_dims.size() != 2 || page_dims[0] != 1)) {
+            return false;
+        }
+        program_ports.pages_capacity = static_cast<std::uint32_t>(
+            channel_numel(kPortPages));
+
+        const std::uint32_t translation_begin =
+            view.kv_translation_indptr.data()[program];
+        const std::uint32_t translation_end =
+            view.kv_translation_indptr.data()[program + 1];
+        if (translation_end < translation_begin ||
+            translation_end > view.kv_translation.size() ||
+            translation_end == translation_begin) {
+            return false;
+        }
+        program_ports.translation_begin = translation_begin;
+        program_ports.translation_len =
+            translation_end - translation_begin;
+        const std::size_t lane_pages = std::max<std::size_t>(
+            1,
+            std::min<std::size_t>(
+                program_ports.pages_capacity,
+                program_ports.translation_len));
+        if (lane_pages >
+            std::numeric_limits<std::size_t>::max() - maximum_pages) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode page capacity overflow";
+            }
+            return false;
+        }
+        maximum_pages += lane_pages;
+    }
+    if (maximum_pages > buffers.page_capacity) {
+        if (err != nullptr) {
+            *err = "ptir fixed decode page output exceeds capacity";
+        }
+        return false;
+    }
+
+    std::vector<std::vector<std::vector<std::uint8_t>>> writer_staging(
+        programs);
+    bool pulled_writer_input = false;
+    for (std::size_t program = 0; program < programs; ++program) {
+        BoundInstance& instance = *ports[program].instance;
+        std::string value_error;
+        if (!instance.instance->writer_inputs_available(
+                &value_error)) {
+            throw RetryableLaunchError(value_error);
+        }
+        pulled_writer_input =
+            instance.instance->pull_writer_inputs(
+                nullptr, writer_staging[program]) ||
+            pulled_writer_input;
+    }
+    if (pulled_writer_input) {
+        CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    }
+
+    std::vector<std::uint32_t> upload_values(
+        view.kv_translation.data(),
+        view.kv_translation.data() + view.kv_translation.size());
+    for (std::size_t program = 0; program < programs; ++program) {
+        if (ports[program].by_tag[kPortPositions] != nullptr) continue;
+        ports[program].wire_position_offset = upload_values.size();
+        upload_values.push_back(view.position_ids.data()[program]);
+    }
+    state.fixed_decode_upload.reserve(
+        programs, upload_values.size(), staged.stream);
+    std::vector<FixedDecodeLane> lanes(programs);
+    for (std::size_t program = 0; program < programs; ++program) {
+        ProgramPorts& program_ports = ports[program];
+        ChannelView& channel_view =
+            program_ports.instance->instance->view();
+        const auto& pending_slots =
+            staged.lanes[program]->prior_put_slots;
+        FixedDecodeLane& lane = lanes[program];
+        const std::uint8_t ports_in_lane[] = {
+            kPortEmbedTokens,
+            kPortPositions,
+            kPortPages,
+            kPortPageIndptr,
+            kPortKvLen,
+            kPortWSlot,
+            kPortWOff,
+        };
+        std::uint64_t* sources[] = {
+            &lane.token,
+            &lane.position,
+            &lane.pages,
+            &lane.page_indptr,
+            &lane.kv_len,
+            &lane.w_slot,
+            &lane.w_off,
+        };
+        for (std::size_t index = 0;
+             index < kFixedDecodePortCount;
+             ++index) {
+            const PortBinding* binding =
+                program_ports.by_tag[ports_in_lane[index]];
+            if (binding == nullptr) {
+                *sources[index] = 0;
+                lane.ready[index] = 0;
+                continue;
+            }
+            const std::uint32_t slot =
+                channel_view.slot(binding->channel);
+            const bool pending = pending_slots.contains(slot);
+            *sources[index] = reinterpret_cast<std::uintptr_t>(
+                pending
+                    ? channel_view.pending_cell(binding->channel)
+                    : channel_view.committed_cell(binding->channel));
+            lane.ready[index] = pending
+                ? 0
+                : reinterpret_cast<std::uintptr_t>(
+                      channel_view.d_full() +
+                      static_cast<std::size_t>(slot) * kMaxRing +
+                      channel_view.registry()->host_head(slot));
+        }
+        lane.pass_commit = reinterpret_cast<std::uintptr_t>(
+            staged.lanes[program]->snapshot->device);
+        if (program_ports.wire_position_offset !=
+            std::numeric_limits<std::size_t>::max()) {
+            lane.position = reinterpret_cast<std::uintptr_t>(
+                state.fixed_decode_upload.translation_at(
+                    program_ports.wire_position_offset));
+        }
+        lane.translation = reinterpret_cast<std::uintptr_t>(
+            state.fixed_decode_upload.translation_at(
+                program_ports.translation_begin));
+        lane.translation_len = program_ports.translation_len;
+        lane.pages_capacity = program_ports.pages_capacity;
+    }
+
+    const FixedDecodeLane* device_lanes =
+        state.fixed_decode_upload.upload(
+            lanes, upload_values, staged.stream);
+    const FixedDecodeOutputs outputs{
+        .token_ids = buffers.token_ids,
+        .position_ids = buffers.position_ids,
+        .qo_indptr = buffers.qo_indptr,
+        .kv_page_indices = buffers.kv_page_indices,
+        .kv_page_indptr = buffers.kv_page_indptr,
+        .kv_last_page_lens = buffers.kv_last_page_lens,
+        .w_page = buffers.w_page,
+        .w_off = buffers.w_off,
+        .row_valid = buffers.row_valid,
+        .dummy_page = buffers.dummy_page,
+        .page_size = page_size,
+        .device_pages = device_pages,
+    };
+    std::uint32_t threads = 32;
+    while (threads < programs) threads *= 2;
+    compose_fixed_decode<<<
+        1,
+        threads,
+        programs * sizeof(std::uint32_t),
+        staged.stream>>>(
+        device_lanes,
+        static_cast<std::uint32_t>(programs),
+        outputs);
+    CUDA_CHECK(cudaGetLastError());
+    state.fixed_decode_upload.mark_used(staged.stream);
+    {
+        std::lock_guard<std::mutex> lock(state.stats_mutex);
+        ++state.stats.fixed_decode_batches;
+        state.stats.fixed_decode_lanes += programs;
+    }
+    return true;
+}
+
 bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
                                    std::uint32_t page_size,
                                    std::uint32_t device_pages,
@@ -2620,10 +3842,33 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
         std::uint32_t slot = 0;
         const void* source = nullptr;
         const std::uint8_t* ready_source = nullptr;
+        std::size_t payload_offset = 0;
+        std::size_t ready_offset = 0;
     };
     std::vector<PortCopy> port_copies;
     std::vector<std::uint32_t> ready(n_prog, 1);
-    bool copied_readiness = false;
+    std::vector<std::size_t> snapshot_offsets(
+        n_prog, std::numeric_limits<std::size_t>::max());
+    std::size_t packed_bytes = 0;
+    auto reserve_packed = [&](std::size_t bytes, std::size_t alignment) {
+        if (alignment == 0 ||
+            packed_bytes >
+                std::numeric_limits<std::size_t>::max() -
+                    (alignment - 1)) {
+            throw std::runtime_error(
+                "ptir descriptor readback size overflow");
+        }
+        packed_bytes =
+            (packed_bytes + alignment - 1) & ~(alignment - 1);
+        const std::size_t offset = packed_bytes;
+        if (bytes >
+            std::numeric_limits<std::size_t>::max() - packed_bytes) {
+            throw std::runtime_error(
+                "ptir descriptor readback size overflow");
+        }
+        packed_bytes += bytes;
+        return offset;
+    };
     cudaStream_t descriptor_stream =
         staged == nullptr ? nullptr : staged->stream;
     for (std::size_t p = 0; p < n_prog; ++p) {
@@ -2646,6 +3891,11 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
             if (!inserted) continue;
             cell->second.bytes.resize(
                 channel_view.cell_bytes(binding.channel));
+            const std::size_t ready_offset =
+                reserve_packed(sizeof(std::uint8_t), alignof(std::uint8_t));
+            const std::size_t payload_offset =
+                reserve_packed(
+                    cell->second.bytes.size(), alignof(std::uint32_t));
             const bool pending =
                 pending_slots != nullptr &&
                 pending_slots->contains(slot);
@@ -2661,37 +3911,106 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
                     : channel_view.d_full() +
                           static_cast<std::size_t>(slot) * kMaxRing +
                           channel_view.registry()->host_head(slot),
+                .payload_offset = payload_offset,
+                .ready_offset = ready_offset,
             });
         }
         if (staged != nullptr) {
-            CUDA_CHECK(cudaMemcpyAsync(
-                &ready[p],
-                staged->lanes[p]->snapshot->device,
-                sizeof(std::uint32_t),
-                cudaMemcpyDeviceToHost,
-                descriptor_stream));
-            copied_readiness = true;
+            snapshot_offsets[p] = reserve_packed(
+                sizeof(std::uint32_t), alignof(std::uint32_t));
         }
+    }
+
+    std::vector<DescriptorPackCopy> pack_copies;
+    for (const PortCopy& copy : port_copies) {
+        const std::size_t bytes =
+            cached_cells[copy.program].at(copy.slot).bytes.size();
+        if (bytes == 0) {
+            pack_copies.push_back(DescriptorPackCopy{
+                .source = reinterpret_cast<std::uintptr_t>(copy.source),
+                .ready_source =
+                    reinterpret_cast<std::uintptr_t>(copy.ready_source),
+                .destination_offset = copy.payload_offset,
+                .ready_offset = copy.ready_offset,
+                .byte_count = 0,
+                .default_ready =
+                    static_cast<std::uint8_t>(
+                        copy.ready_source == nullptr),
+            });
+            continue;
+        }
+        for (std::size_t offset = 0; offset < bytes;) {
+            const std::size_t chunk = std::min(
+                kDescriptorCopyChunkBytes, bytes - offset);
+            pack_copies.push_back(DescriptorPackCopy{
+                .source = reinterpret_cast<std::uintptr_t>(
+                    static_cast<const std::uint8_t*>(copy.source) + offset),
+                .ready_source =
+                    reinterpret_cast<std::uintptr_t>(copy.ready_source),
+                .destination_offset = copy.payload_offset + offset,
+                .ready_offset =
+                    offset == 0
+                        ? static_cast<std::uint64_t>(copy.ready_offset)
+                        : kNoDescriptorReadyOffset,
+                .byte_count = static_cast<std::uint32_t>(chunk),
+                .default_ready =
+                    static_cast<std::uint8_t>(
+                        copy.ready_source == nullptr),
+            });
+            offset += chunk;
+        }
+    }
+    if (staged != nullptr) {
+        for (std::size_t p = 0; p < n_prog; ++p) {
+            if (!requires_descriptor_resolution(
+                    *s.instances.at(
+                         view.ptir_program_instances.data()[p])
+                         .trace)) {
+                continue;
+            }
+            pack_copies.push_back(DescriptorPackCopy{
+                .source = reinterpret_cast<std::uintptr_t>(
+                    staged->lanes[p]->snapshot->device),
+                .ready_source = 0,
+                .destination_offset = snapshot_offsets[p],
+                .ready_offset = kNoDescriptorReadyOffset,
+                .byte_count = sizeof(std::uint32_t),
+                .default_ready = 0,
+            });
+        }
+    }
+
+    const std::uint8_t* packed = nullptr;
+    if (!pack_copies.empty()) {
+        packed = s.descriptor_readback.read(
+            pack_copies, packed_bytes, descriptor_stream);
     }
     for (const PortCopy& copy : port_copies) {
         auto& destination = cached_cells[copy.program].at(copy.slot);
-        CUDA_CHECK(cudaMemcpyAsync(
-            destination.bytes.data(),
-            copy.source,
-            destination.bytes.size(),
-            cudaMemcpyDeviceToHost,
-            descriptor_stream));
-        if (copy.ready_source != nullptr) {
-            CUDA_CHECK(cudaMemcpyAsync(
-                &destination.ready,
-                copy.ready_source,
-                sizeof(destination.ready),
-                cudaMemcpyDeviceToHost,
-                descriptor_stream));
+        if (!destination.bytes.empty()) {
+            std::memcpy(
+                destination.bytes.data(),
+                packed + copy.payload_offset,
+                destination.bytes.size());
+        }
+        destination.ready = packed[copy.ready_offset];
+    }
+    if (staged != nullptr && packed != nullptr) {
+        for (std::size_t p = 0; p < n_prog; ++p) {
+            if (snapshot_offsets[p] ==
+                std::numeric_limits<std::size_t>::max()) {
+                continue;
+            }
+            std::memcpy(
+                &ready[p], packed + snapshot_offsets[p],
+                sizeof(std::uint32_t));
         }
     }
-    if (copied_readiness || !port_copies.empty()) {
-        CUDA_CHECK(cudaStreamSynchronize(descriptor_stream));
+    if (!pack_copies.empty()) {
+        std::lock_guard<std::mutex> lock(s.stats_mutex);
+        ++s.stats.descriptor_readback_batches;
+        s.stats.descriptor_readback_cells += port_copies.size();
+        s.stats.descriptor_readback_bytes += packed_bytes;
     }
 
     for (std::size_t p = 0; p < n_prog; ++p) {

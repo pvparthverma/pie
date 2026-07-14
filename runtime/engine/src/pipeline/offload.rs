@@ -1826,6 +1826,7 @@ mod tests {
                     max_forward_tokens: 128,
                     max_page_refs: 128,
                 },
+                supports_fixed_device_tokens: false,
             },
             crate::driver::DriverBackend::Remote(remote),
         );
@@ -1959,6 +1960,7 @@ mod tests {
                     max_forward_tokens: 128,
                     max_page_refs: 128,
                 },
+                supports_fixed_device_tokens: false,
             },
             crate::driver::DriverBackend::Remote(remote),
         );

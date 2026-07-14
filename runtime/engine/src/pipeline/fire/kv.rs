@@ -621,6 +621,94 @@ pub fn canonical_kv_shape(container: &pie_ptir::container::TraceContainer) -> bo
             .any(|s| matches!(s.stage, Stage::OnAttnProj | Stage::OnAttn))
 }
 
+/// A canonical single-token decode whose token and full-context length are
+/// loop-carried on device. Its layout is fixed by submission; only token
+/// contents cross the epilogue-to-next-forward dependency.
+pub fn submission_fixed_token_count(
+    container: &pie_ptir::container::TraceContainer,
+) -> Option<u32> {
+    use pie_ptir::container::PortSource;
+    use pie_ptir::op::{IntrinsicId, Op};
+    use pie_ptir::registry::Port;
+    use pie_ptir::types::DType;
+
+    if !canonical_kv_shape(container) {
+        return None;
+    }
+    for binding in &container.ports {
+        match (&binding.port, &binding.source) {
+            (Port::EmbedTokens, PortSource::Channel(_))
+            | (Port::KvLen, PortSource::Channel(_)) => {}
+            (
+                Port::EmbedIndptr,
+                PortSource::Const { data, .. },
+            ) if data == &[
+                0, 0, 0, 0,
+                1, 0, 0, 0,
+            ] => {}
+            _ => return None,
+        }
+    }
+    if container.stages.iter().any(|stage| {
+        stage.ops.iter().any(|op| {
+            matches!(
+                op,
+                Op::IntrinsicVal {
+                    intr: IntrinsicId::MtpLogits
+                        | IntrinsicId::MtpDrafts,
+                    ..
+                }
+            )
+        })
+    }) {
+        return None;
+    }
+    let token_channel = container.ports.iter().find_map(|binding| {
+        if binding.port != Port::EmbedTokens {
+            return None;
+        }
+        match &binding.source {
+            PortSource::Channel(channel) => Some(*channel as usize),
+            PortSource::Const { .. } => None,
+        }
+    })?;
+    let kv_len_channel = container.ports.iter().find_map(|binding| {
+        if binding.port != Port::KvLen {
+            return None;
+        }
+        match &binding.source {
+            PortSource::Channel(channel) => Some(*channel as usize),
+            PortSource::Const { .. } => None,
+        }
+    })?;
+    let token = container.channels.get(token_channel)?;
+    let kv_len = container.channels.get(kv_len_channel)?;
+    if token.shape.dims() != [1]
+        || kv_len.shape.dims() != [1]
+        || !matches!(
+            token.dtype,
+            pie_ptir::container::ChanDType::Concrete(DType::I32)
+        )
+        || !matches!(
+            kv_len.dtype,
+            pie_ptir::container::ChanDType::Concrete(DType::U32)
+        )
+    {
+        return None;
+    }
+    let puts_token = container.stages.iter().any(|stage| {
+        stage.ops.iter().any(
+            |op| matches!(op, Op::ChanPut { chan, .. } if *chan as usize == token_channel),
+        )
+    });
+    let puts_kv_len = container.stages.iter().any(|stage| {
+        stage.ops.iter().any(
+            |op| matches!(op, Op::ChanPut { chan, .. } if *chan as usize == kv_len_channel),
+        )
+    });
+    (puts_token && puts_kv_len).then_some(1)
+}
+
 /// Reinterpret a little-endian byte payload as `u32`s.
 fn decode_le_u32s(bytes: &[u8]) -> Option<Vec<u32>> {
     if bytes.len() % 4 != 0 {
@@ -701,6 +789,7 @@ mod tests {
     }
 
     use pie_ptir::container::{ChanDType, ChannelDecl, HostRole, PortBinding, StageProgram};
+    use pie_ptir::op::Op;
     use pie_ptir::registry::{Port, Stage};
     use pie_ptir::types::{DType, Shape};
 
@@ -744,6 +833,36 @@ mod tests {
     #[test]
     fn canonical_shape_accepts_the_plain_decode() {
         assert!(canonical_kv_shape(&plain_decode_container()));
+    }
+
+    #[test]
+    fn submission_fixed_decode_requires_loop_carried_token_and_length() {
+        let mut container = plain_decode_container();
+        container.stages[0].ops = vec![
+            Op::ChanTake(0),
+            Op::ChanPut { chan: 0, value: 0 },
+            Op::ChanTake(1),
+            Op::ChanPut { chan: 1, value: 1 },
+        ];
+        assert_eq!(submission_fixed_token_count(&container), Some(1));
+
+        let mut positioned = container.clone();
+        positioned.ports.push(PortBinding {
+            port: Port::Positions,
+            source: pie_ptir::container::PortSource::Channel(1),
+        });
+        assert_eq!(submission_fixed_token_count(&positioned), None);
+
+        let mut readout = container;
+        readout.ports.push(PortBinding {
+            port: Port::Readout,
+            source: pie_ptir::container::PortSource::Const {
+                dtype: DType::U32,
+                shape: Shape::vector(1),
+                data: 0u32.to_le_bytes().to_vec(),
+            },
+        });
+        assert_eq!(submission_fixed_token_count(&readout), None);
     }
 
     #[test]

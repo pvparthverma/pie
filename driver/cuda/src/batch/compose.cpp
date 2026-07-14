@@ -1113,6 +1113,18 @@ void handle_fire_batch(
             pi.sample_idx.copy_from_host(
                 std::span<const std::int32_t>(sample_rows));
         }
+        bool precompute_greedy_argmax =
+            is_pure_decode &&
+            sample_rows.size() == static_cast<std::size_t>(N) &&
+            engine.dispatch->supports_precomputed_argmax(
+                dispatch_view);
+        for (std::size_t row = 0;
+             precompute_greedy_argmax && row < sample_rows.size();
+             ++row) {
+            if (sample_rows[row] != static_cast<std::int32_t>(row)) {
+                precompute_greedy_argmax = false;
+            }
+        }
         const MtpDraftPlan mtp_draft_plan =
             preflight_mtp_draft_logits(
                 engine, composed, sample_rows, mtp_draft_counts);
@@ -1245,6 +1257,35 @@ void handle_fire_batch(
             }
         }
 
+        CUDA_CHECK(cudaMemsetAsync(
+            pi.row_valid.data(), 1,
+            static_cast<std::size_t>(forward_N),
+            cublas.stream()));
+        if (composed_ready &&
+            engine.dispatch->has_submission_fixed_tokens(
+                dispatch_view)) {
+            if (engine.graph_pad_page < 0 ||
+                !engine.dispatch->enqueue_fixed_tokens(
+                dispatch_view,
+                program_token_starts,
+                composed.prog_request_starts,
+                pipeline::FixedTokenDeviceBuffers{
+                    .token_ids = pi.tokens.data(),
+                    .position_ids = pi.positions.data(),
+                    .kv_page_indices = pi.kv_page_indices.data(),
+                    .kv_page_indptr = pi.kv_page_indptr.data(),
+                    .kv_last_page_lens =
+                        pi.kv_last_page_lens.data(),
+                    .row_valid = pi.row_valid.data(),
+                    .dummy_page = static_cast<std::uint32_t>(
+                        engine.graph_pad_page),
+                },
+                *staged_launch)) {
+                throw std::runtime_error(
+                    "submission-fixed token overlay is unavailable");
+            }
+        }
+
         // TP fan-out. Rank 0 broadcasts the per-fire payload (header +
         // refilled persistent_inputs) to every follower so they can run
         // the same forward kernels against an identical view of inputs.
@@ -1374,6 +1415,8 @@ void handle_fire_batch(
                 .num_sampling = num_sampling,
                 .is_pure_decode = is_pure_decode,
                 .have_custom_mask = have_custom_mask,
+                .precompute_greedy_argmax =
+                    precompute_greedy_argmax,
                 .structured_window_left = structured_window_left,
                 .program_set_hash = ptir_program_set_hash,
                 .has_write_desc = has_write_desc,
@@ -1459,7 +1502,11 @@ void handle_fire_batch(
             reinterpret_cast<const std::uint32_t*>(sample_rows.data()),
             mtp_draft_plan.draft_starts,
             mtp_draft_counts,
-            static_cast<std::uint32_t>(tensor_rows(engine.ws.logits)));
+            static_cast<std::uint32_t>(tensor_rows(engine.ws.logits)),
+            precompute_greedy_argmax
+                ? reinterpret_cast<const std::int32_t*>(
+                      pi.sampled.data())
+                : nullptr);
         return;
 
     } catch (const std::exception& e) {

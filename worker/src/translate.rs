@@ -100,6 +100,7 @@ fn build_model(
         .into_iter()
         .map(|g| {
             let backend_kind = g.backend.kind().to_string();
+            let supports_fixed_device_tokens = backend_kind == "cuda";
             pie_engine::bootstrap::DriverConfig {
                 total_pages: g.caps.total_pages as usize,
                 cpu_pages: g.caps.swap_pool_size as usize,
@@ -111,6 +112,7 @@ fn build_model(
                 has_mtp_logits: g.caps.has_mtp_logits,
                 has_mtp_drafts: g.caps.has_mtp_drafts,
                 has_value_head: g.caps.has_value_head,
+                supports_fixed_device_tokens,
                 limits: pie_engine::driver::SchedulerLimits {
                     max_forward_requests: g.caps.max_forward_requests as usize,
                     max_forward_tokens: g.caps.max_forward_tokens as usize,

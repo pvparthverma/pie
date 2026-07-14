@@ -304,6 +304,12 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 )));
             }
             let ws_rep = kv_working_sets[0].rep();
+            let ws_res: Resource<KvWorkingSet> =
+                Resource::new_borrow(ws_rep);
+            let bound_ws = self.ctx().table.get(&ws_res)?.clone();
+            let supports_fixed_device_tokens =
+                crate::driver::get_spec(bound_ws.driver as usize)?
+                    .supports_fixed_device_tokens;
             let rs_reps = rs_working_sets.iter().map(Resource::rep).collect();
 
             // Device-geometry pass (Track B): seed the physical-page lease with
@@ -316,10 +322,15 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let devgeo =
                 match crate::pipeline::fire::lease::detect_device_geometry(&prog.bound.container) {
                     Some((b, fresh_dense, w_cont_dense)) => {
-                        let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
-                        let ws = self.ctx().table.get(&ws_res)?.clone();
-                        let stores = crate::store::registry::get(ws.model, ws.driver as usize);
-                        let reserved = stores.kv.lock().unwrap().reserve(ws.id, b as u64);
+                        let stores = crate::store::registry::get(
+                            bound_ws.model,
+                            bound_ws.driver as usize,
+                        );
+                        let reserved = stores
+                            .kv
+                            .lock()
+                            .unwrap()
+                            .reserve(bound_ws.id, b as u64);
                         let seed_pages: Vec<u32> = match reserved {
                             Ok(range) => (range.start as u32..range.end as u32).collect(),
                             Err(e) => {
@@ -495,6 +506,15 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             }
             let canonical_kv =
                 crate::pipeline::fire::kv::canonical_kv_shape(&instance.program.bound.container);
+            let fixed_device_tokens =
+                if supports_fixed_device_tokens {
+                    crate::pipeline::fire::kv::submission_fixed_token_count(
+                        &instance.program.bound.container,
+                    )
+                    .unwrap_or(0)
+                } else {
+                    0
+                };
             let dense_mask = instance.program.bound.container.ports.iter().any(|p| {
                 matches!(p.port, pie_ptir::registry::Port::AttnMask)
                     && matches!(p.source, pie_ptir::container::PortSource::Channel(_))
@@ -512,6 +532,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 failed: None,
                 devgeo,
                 canonical_kv,
+                fixed_device_tokens,
                 dense_mask,
                 fired_once: false,
                 closed: false,
