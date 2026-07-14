@@ -366,16 +366,39 @@ struct LoadedPartnerMetadata {
 
 fn model_identity(
     user_cfg: &config::Config,
+    caps: &DriverCapabilities,
     artifact_digest: &[u8; 32],
     component: pie_driver_abi::ModelComponent,
-) -> pie_driver_abi::ModelIdentity {
+) -> Result<pie_driver_abi::ModelIdentity> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(user_cfg.model.name.as_bytes());
     hasher.update(artifact_digest);
-    pie_driver_abi::ModelIdentity {
+    hasher.update(caps.arch_name.as_bytes());
+    hasher.update(&caps.vocab_size.to_le_bytes());
+    hasher.update(&caps.max_model_len.to_le_bytes());
+    hasher.update(caps.activation_dtype.as_bytes());
+    hasher.update(&caps.hidden_size.to_le_bytes());
+    hasher.update(format!("{:?}", user_cfg.model.driver.kind).as_bytes());
+    hasher.update(user_cfg.model.driver.activation_dtype.as_bytes());
+    match user_cfg.model.driver.kind {
+        config::DriverKind::CudaNative => {
+            let options: config::CudaNativeDriverOptions =
+                toml::Value::Table(user_cfg.model.driver.options.clone())
+                    .try_into()
+                    .context("normalizing CUDA options for model identity")?;
+            hasher.update(options.runtime_quant.as_bytes());
+            hasher.update(options.mxfp4_moe.as_bytes());
+            hasher.update(options.weight_dtype.as_bytes());
+        }
+        config::DriverKind::Dummy => {
+            hasher.update(&user_cfg.model.driver.random_seed.to_le_bytes());
+        }
+        config::DriverKind::Metal => {}
+    }
+    Ok(pie_driver_abi::ModelIdentity {
         hash: *hasher.finalize().as_bytes(),
         component,
-    }
+    })
 }
 
 fn model_artifact_digest(snapshot_dir: &Path) -> Result<[u8; 32]> {
@@ -512,14 +535,16 @@ fn load_model_drivers(
         model: user_cfg.model.name.clone(),
         full_identity: model_identity(
             user_cfg,
+            &caps,
             &artifact_digest,
             pie_driver_abi::ModelComponent::Full,
-        ),
+        )?,
         encode_identity: model_identity(
             user_cfg,
+            &caps,
             &artifact_digest,
             pie_driver_abi::ModelComponent::Encode,
-        ),
+        )?,
         caps,
         kv_handle,
         drivers: driver_groups,
@@ -999,7 +1024,7 @@ fn group_driver(m: &config::ModelConfig, group_idx: usize, driver_idx: usize) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{StartupBanner, model_artifact_digest};
+    use super::{StartupBanner, model_artifact_digest, model_identity};
 
     #[test]
     fn startup_banner_render_includes_public_startup_fields_only() {
@@ -1038,5 +1063,60 @@ mod tests {
         std::fs::write(local.join("weights.bin"), b"second").unwrap();
         let second = model_artifact_digest(&local).unwrap();
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn component_identity_ignores_kv_capacity_but_covers_weight_semantics() {
+        let config = crate::config::Config::parse(
+            r#"
+            [model]
+            name = "test"
+            hf_repo = "local"
+
+            [model.driver]
+            type = "dummy"
+            device = ["cpu"]
+
+            [model.driver.options]
+            vocab_size = 32
+            arch_name = "dummy"
+            "#,
+        )
+        .unwrap();
+        let driver = pie_engine::driver::DummyDriver::new(
+            pie_driver_dummy_lib::DummyDriverOptions::default(),
+        );
+        let full_caps = driver.capabilities().clone();
+        let mut encode_caps = full_caps.clone();
+        encode_caps.total_pages = 0;
+        encode_caps.kv_page_size = 0;
+        encode_caps.kv_handle = None;
+        let artifact = [7; 32];
+        let full = model_identity(
+            &config,
+            &full_caps,
+            &artifact,
+            pie_driver_abi::ModelComponent::Full,
+        )
+        .unwrap();
+        let encode = model_identity(
+            &config,
+            &encode_caps,
+            &artifact,
+            pie_driver_abi::ModelComponent::Encode,
+        )
+        .unwrap();
+        assert_eq!(full.hash, encode.hash);
+        assert_ne!(full.component, encode.component);
+
+        encode_caps.activation_dtype = "f16".to_string();
+        let incompatible = model_identity(
+            &config,
+            &encode_caps,
+            &artifact,
+            pie_driver_abi::ModelComponent::Encode,
+        )
+        .unwrap();
+        assert_ne!(encode.hash, incompatible.hash);
     }
 }

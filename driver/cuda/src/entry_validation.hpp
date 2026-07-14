@@ -21,8 +21,10 @@ inline int validate_encode_resources(
     const PieEncodeDesc& encode,
     const MultimodalLimits& multimodal,
     int hidden_size) noexcept {
-    if (multimodal.gemma4_pool_kernel <= 0 ||
-        multimodal.gemma4_position_table <= 0 || hidden_size <= 0) {
+    if (hidden_size <= 0 ||
+        (encode.image_anchor_rows.len != 0 &&
+         (multimodal.gemma4_pool_kernel <= 0 ||
+          multimodal.gemma4_position_table <= 0))) {
         return PIE_STATUS_UNSUPPORTED;
     }
     const std::uint64_t patch_bytes =
@@ -45,6 +47,7 @@ inline int validate_encode_resources(
                 patches / pool_area) {
             return PIE_STATUS_INVALID_ARGUMENT;
         }
+        std::uint32_t max_x = 0;
         for (std::uint64_t patch = 0; patch < patches; ++patch) {
             const std::uint64_t position = (patch_count + patch) * 2;
             if (position + 1 >= encode.image_patch_positions.len ||
@@ -56,6 +59,27 @@ inline int validate_encode_resources(
                         multimodal.gemma4_position_table)) {
                 return PIE_STATUS_INVALID_ARGUMENT;
             }
+            max_x = std::max(
+                max_x, encode.image_patch_positions.ptr[position]);
+        }
+        const std::uint64_t groups_x =
+            (static_cast<std::uint64_t>(max_x) + 1) /
+            static_cast<std::uint64_t>(
+                multimodal.gemma4_pool_kernel);
+        const std::uint64_t image_output_rows = patches / pool_area;
+        if (groups_x == 0) return PIE_STATUS_INVALID_ARGUMENT;
+        for (std::uint64_t patch = 0; patch < patches; ++patch) {
+            const std::uint64_t position = (patch_count + patch) * 2;
+            const std::uint64_t x =
+                encode.image_patch_positions.ptr[position];
+            const std::uint64_t y =
+                encode.image_patch_positions.ptr[position + 1];
+            const std::uint64_t group =
+                x / multimodal.gemma4_pool_kernel +
+                groups_x * (y / multimodal.gemma4_pool_kernel);
+            if (group >= image_output_rows) {
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
         }
         patch_count += patches;
         output_rows += patches / pool_area;
@@ -65,6 +89,38 @@ inline int validate_encode_resources(
             static_cast<std::size_t>(patch_count) * 2 ||
         output_rows > std::numeric_limits<std::uint32_t>::max()) {
         return PIE_STATUS_INVALID_ARGUMENT;
+    }
+    if (encode.audio_anchor_rows.len != 0) {
+        if (multimodal.audio_mel_bins <= 0) {
+            return PIE_STATUS_UNSUPPORTED;
+        }
+        const std::uint64_t frame_bytes =
+            static_cast<std::uint64_t>(multimodal.audio_mel_bins) *
+            sizeof(float);
+        const auto subsampled_len = [](std::uint64_t frames) {
+            const auto conv = [](std::uint64_t rows) {
+                return (rows + 2 - 3) / 2 + 1;
+            };
+            return conv(conv(frames));
+        };
+        for (std::size_t clip = 0; clip < encode.audio_anchor_rows.len;
+             ++clip) {
+            const std::uint64_t begin =
+                encode.audio_feature_indptr.ptr[clip];
+            const std::uint64_t end =
+                encode.audio_feature_indptr.ptr[clip + 1];
+            if (end <= begin || (end - begin) % frame_bytes != 0) {
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
+            const std::uint64_t frames = (end - begin) / frame_bytes;
+            const std::uint64_t rows = subsampled_len(frames);
+            if (frames == 0 || rows == 0 ||
+                output_rows >
+                    std::numeric_limits<std::uint64_t>::max() - rows) {
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
+            output_rows += rows;
+        }
     }
     const std::uint64_t required_bytes =
         output_rows * static_cast<std::uint64_t>(hidden_size) *

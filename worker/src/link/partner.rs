@@ -149,7 +149,7 @@ impl PartnerLinkManager {
             pie_engine::offload::PartnerRole::Prefill => self.config.full_identity.clone(),
             pie_engine::offload::PartnerRole::Encode => self.config.encode_identity.clone(),
         };
-        let client = executor::connect(&peer.addr).await?;
+        let (client, local_ip) = executor::connect_with_local_ip(&peer.addr).await?;
         let peer_conn = {
             #[cfg(feature = "nixl")]
             {
@@ -205,6 +205,7 @@ impl PartnerLinkManager {
                 pie_driver_abi::RemoteTransferKind::Inline,
                 Some(client.clone()),
             );
+            partner.set_blob_host(local_ip);
             return Ok(PartnerLink {
                 peer,
                 driver_id: None,

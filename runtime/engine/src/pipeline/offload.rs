@@ -1,13 +1,16 @@
 //! Remote executor partner registry, admission, transfer, and prefix adoption.
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, ensure};
 use pie_driver_abi::{
-    ExecutorRequest, ExecutorResponse, InlineKvPayload, MemoryDomain, PushKv, RemoteTransferKind,
+    ExecutorRequest, ExecutorResponse, InlineKvPayload, MemoryDomain, PushKv, RemoteMediaBlob,
+    RemoteMediaKind, RemoteTransferKind,
 };
 
 use crate::pipeline::program::RegisteredProgram;
@@ -26,6 +29,7 @@ pub struct Partner {
     role: PartnerRole,
     transfer: RemoteTransferKind,
     client: Option<pie_driver_abi::ExecutorRpcClient>,
+    blob_host: RwLock<Option<IpAddr>>,
     max_outstanding: u32,
     outstanding: AtomicU32,
     available: AtomicBool,
@@ -60,6 +64,10 @@ impl Partner {
 
     pub fn mark_available(&self) {
         self.available.store(true, Ordering::Release);
+    }
+
+    pub fn set_blob_host(&self, host: IpAddr) {
+        *self.blob_host.write().unwrap() = Some(host);
     }
 
     pub async fn wait_drained(&self) {
@@ -126,7 +134,7 @@ impl Partner {
 
     pub async fn encode(
         &self,
-        plan: pie_driver_abi::LaunchPlan,
+        mut plan: pie_driver_abi::LaunchPlan,
     ) -> Result<pie_driver_abi::RemoteEmbeddings> {
         let client = self
             .client
@@ -134,10 +142,43 @@ impl Partner {
             .ok_or_else(|| anyhow!("partner has no executor client"))?;
         let mut context = tarpc::context::current();
         context.deadline = Instant::now() + Duration::from_secs(300);
+        let mut blobs = Vec::new();
+        let mut blob_leases = Vec::new();
+        let threshold = SETTINGS.read().unwrap().encode_blob_threshold;
+        let payload_bytes = plan
+            .image_pixels
+            .len()
+            .checked_add(plan.audio_features.len())
+            .ok_or_else(|| anyhow!("aggregate encode media size overflow"))?;
+        if payload_bytes >= threshold {
+            let blob_host = self
+                .blob_host
+                .read()
+                .unwrap()
+                .ok_or_else(|| anyhow!("encode partner has no routed blob host"))?;
+            if !plan.image_pixels.is_empty() {
+                let (blob, lease) = publish_encode_blob(
+                    RemoteMediaKind::ImagePixels,
+                    std::mem::take(&mut plan.image_pixels),
+                    blob_host,
+                )?;
+                blobs.push(blob);
+                blob_leases.push(lease);
+            }
+            if !plan.audio_features.is_empty() {
+                let (blob, lease) = publish_encode_blob(
+                    RemoteMediaKind::AudioFeatures,
+                    std::mem::take(&mut plan.audio_features),
+                    blob_host,
+                )?;
+                blobs.push(blob);
+                blob_leases.push(lease);
+            }
+        }
         let response = client
             .execute(
                 context,
-                ExecutorRequest::Encode(pie_driver_abi::RemoteEncode { plan }),
+                ExecutorRequest::Encode(pie_driver_abi::RemoteEncode { plan, blobs }),
             )
             .await
             .map_err(|error| anyhow!("encode transport failed: {error}"))?
@@ -217,6 +258,7 @@ pub fn register_partner(
         role,
         transfer,
         client,
+        blob_host: RwLock::new(None),
         max_outstanding: max_outstanding.max(1),
         outstanding: AtomicU32::new(0),
         available: AtomicBool::new(true),
@@ -351,6 +393,7 @@ struct OffloadSettings {
     prefill_min_suffix_tokens: usize,
     encode_injection: bool,
     encode_hidden_size: u32,
+    encode_blob_threshold: usize,
 }
 
 static SETTINGS: LazyLock<RwLock<OffloadSettings>> = LazyLock::new(|| {
@@ -359,8 +402,246 @@ static SETTINGS: LazyLock<RwLock<OffloadSettings>> = LazyLock::new(|| {
         prefill_min_suffix_tokens: 0,
         encode_injection: false,
         encode_hidden_size: 0,
+        encode_blob_threshold: 4 * 1024 * 1024,
     })
 });
+static ENCODE_BLOB_REGISTRY: LazyLock<Mutex<EncodeBlobRegistry>> =
+    LazyLock::new(|| Mutex::new(EncodeBlobRegistry::default()));
+
+#[derive(Default)]
+struct EncodeBlobRegistry {
+    server: Option<Arc<EncodeBlobServer>>,
+    blobs: HashMap<[u8; 32], EncodeBlobEntry>,
+}
+
+struct EncodeBlobEntry {
+    bytes: Arc<Vec<u8>>,
+    leases: usize,
+}
+
+struct EncodeBlobServer {
+    port: u16,
+    host: IpAddr,
+    shutdown: Arc<AtomicBool>,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+struct EncodeBlobLease {
+    hash: [u8; 32],
+}
+
+impl Drop for EncodeBlobLease {
+    fn drop(&mut self) {
+        let server = {
+            let mut registry = ENCODE_BLOB_REGISTRY.lock().unwrap();
+            let Some(entry) = registry.blobs.get_mut(&self.hash) else {
+                return;
+            };
+            entry.leases -= 1;
+            if entry.leases == 0 {
+                registry.blobs.remove(&self.hash);
+            }
+            registry
+                .blobs
+                .is_empty()
+                .then(|| registry.server.take())
+                .flatten()
+        };
+        if let Some(server) = server {
+            server.stop();
+        };
+    }
+}
+
+impl EncodeBlobServer {
+    fn start(host: IpAddr) -> Result<Arc<Self>> {
+        let listener = TcpListener::bind(SocketAddr::new(host, 0))
+            .map_err(|error| anyhow!("binding encode blob listener: {error}"))?;
+        listener
+            .set_nonblocking(true)
+            .map_err(|error| anyhow!("configuring encode blob listener: {error}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| anyhow!("reading encode blob listener address: {error}"))?
+            .port();
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let thread_shutdown = Arc::clone(&shutdown);
+        let thread = std::thread::Builder::new()
+            .name("pie-encode-blob".to_string())
+            .spawn(move || {
+                let (connections, receiver) = std::sync::mpsc::sync_channel(16);
+                let receiver = Arc::new(Mutex::new(receiver));
+                let mut workers = Vec::with_capacity(4);
+                for index in 0..4 {
+                    let receiver = Arc::clone(&receiver);
+                    if let Ok(worker) = std::thread::Builder::new()
+                        .name(format!("pie-encode-blob-{index}"))
+                        .spawn(move || {
+                            loop {
+                                let connection = receiver.lock().unwrap().recv();
+                                match connection {
+                                    Ok(stream) => serve_encode_blob(stream),
+                                    Err(_) => break,
+                                }
+                            }
+                        })
+                    {
+                        workers.push(worker);
+                    }
+                }
+                while !thread_shutdown.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+                            if connections.try_send(stream).is_err() {
+                                tracing::warn!("encode blob connection queue is full");
+                            }
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "encode blob accept failed");
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                }
+                drop(connections);
+                for worker in workers {
+                    let _ = worker.join();
+                }
+            })
+            .map_err(|error| anyhow!("spawning encode blob listener: {error}"))?;
+        Ok(Arc::new(Self {
+            port,
+            host,
+            shutdown,
+            thread: Mutex::new(Some(thread)),
+        }))
+    }
+
+    fn stop(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.lock().unwrap().take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn publish_encode_blob(
+    kind: RemoteMediaKind,
+    bytes: Vec<u8>,
+    host: IpAddr,
+) -> Result<(RemoteMediaBlob, EncodeBlobLease)> {
+    ensure!(!bytes.is_empty(), "cannot publish an empty encode blob");
+    let size = u64::try_from(bytes.len()).map_err(|_| anyhow!("encode blob is too large"))?;
+    let hash = *blake3::hash(&bytes).as_bytes();
+    let server = {
+        let mut registry = ENCODE_BLOB_REGISTRY.lock().unwrap();
+        if registry.server.is_none() {
+            registry.server = Some(EncodeBlobServer::start(host)?);
+        } else if registry
+            .server
+            .as_ref()
+            .is_some_and(|server| server.host != host)
+        {
+            return Err(anyhow!(
+                "encode blob listener is active on {}, not routed host {host}",
+                registry.server.as_ref().expect("server exists").host
+            ));
+        }
+        let entry = registry
+            .blobs
+            .entry(hash)
+            .or_insert_with(|| EncodeBlobEntry {
+                bytes: Arc::new(bytes),
+                leases: 0,
+            });
+        entry.leases += 1;
+        Arc::clone(registry.server.as_ref().expect("blob server is present"))
+    };
+    let authority = if server.host.is_ipv6() {
+        format!("[{}]:{}", server.host, server.port)
+    } else {
+        format!("{}:{}", server.host, server.port)
+    };
+    Ok((
+        RemoteMediaBlob {
+            kind,
+            hash,
+            size,
+            origin: format!("http://{authority}"),
+        },
+        EncodeBlobLease { hash },
+    ))
+}
+
+fn serve_encode_blob(mut stream: TcpStream) {
+    let mut request = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    while request.len() <= 8192 && !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+        let Ok(read) = stream.read(&mut chunk) else {
+            return;
+        };
+        if read == 0 {
+            return;
+        }
+        request.extend_from_slice(&chunk[..read]);
+    }
+    let request = String::from_utf8_lossy(&request);
+    let hash = request
+        .lines()
+        .next()
+        .and_then(|line| {
+            let mut fields = line.split_ascii_whitespace();
+            (fields.next() == Some("GET"))
+                .then(|| fields.next())
+                .flatten()
+        })
+        .and_then(|path| path.strip_prefix("/encode-blob/"))
+        .and_then(parse_blob_hash);
+    let bytes = hash.and_then(|hash| {
+        ENCODE_BLOB_REGISTRY
+            .lock()
+            .unwrap()
+            .blobs
+            .get(&hash)
+            .map(|entry| Arc::clone(&entry.bytes))
+    });
+    if let Some(bytes) = bytes {
+        let header = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(header.as_bytes());
+        let _ = stream.write_all(&bytes);
+    } else {
+        let _ = stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+    }
+}
+
+fn parse_blob_hash(value: &str) -> Option<[u8; 32]> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let mut hash = [0u8; 32];
+    for (output, pair) in hash.iter_mut().zip(bytes.chunks_exact(2)) {
+        *output = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+    }
+    Some(hash)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
 
 static HOME_KV_HANDLE: LazyLock<RwLock<Option<pie_driver_abi::KvHandle>>> =
     LazyLock::new(|| RwLock::new(None));
@@ -568,7 +849,10 @@ pub fn counters() -> OffloadCounterSnapshot {
 
 pub(crate) async fn try_encode(request: &mut pie_driver_abi::LaunchPlan) -> bool {
     let settings = *SETTINGS.read().unwrap();
-    if !settings.enabled || !settings.encode_injection || request.image_pixels.is_empty() {
+    if !settings.enabled
+        || !settings.encode_injection
+        || (request.image_pixels.is_empty() && request.audio_features.is_empty())
+    {
         return false;
     }
     let Some(partner_guard) = select_partner(PartnerRole::Encode) else {
@@ -583,45 +867,18 @@ pub(crate) async fn try_encode(request: &mut pie_driver_abi::LaunchPlan) -> bool
             return false;
         }
     };
-    let blocks = embeddings.dtypes.len();
-    let valid = blocks > 0
-        && settings.encode_hidden_size > 0
-        && embeddings.indptr.len() == blocks + 1
-        && embeddings.shapes.len() == blocks * 2
-        && embeddings.anchor_rows.len() == blocks
-        && embeddings.indptr.first().copied() == Some(0)
-        && embeddings.indptr.last().copied() == Some(embeddings.rows.len() as u32)
-        && embeddings
-            .indptr
-            .windows(2)
-            .all(|window| window[0] <= window[1])
-        && (0..blocks).all(|block| {
-            let rows = embeddings.shapes[2 * block] as usize;
-            let width = embeddings.shapes[2 * block + 1];
-            let begin = embeddings.indptr[block] as usize;
-            let end = embeddings.indptr[block + 1] as usize;
-            embeddings.dtypes[block] == 2
-                && rows > 0
-                && width == settings.encode_hidden_size
-                && end >= begin
-                && rows
-                    .checked_mul(width as usize)
-                    .and_then(|elements| elements.checked_mul(2))
-                    == Some(end - begin)
-                && (embeddings.anchor_rows[block] as usize)
-                    .checked_add(rows)
-                    .is_some_and(|end_row| end_row <= request.token_ids.len())
-        });
-    if !valid {
+    let Some((embeddings, block_indptr)) =
+        canonicalize_remote_embeddings(request, embeddings, settings.encode_hidden_size)
+    else {
         tracing::debug!("encode partner returned malformed embedding metadata");
         return false;
-    }
+    };
     request.embed_rows = embeddings.rows;
     request.embed_indptr = embeddings.indptr;
     request.embed_shapes = embeddings.shapes;
     request.embed_dtypes = embeddings.dtypes;
     request.embed_anchor_rows = embeddings.anchor_rows;
-    request.embed_block_indptr = vec![0, blocks as u32];
+    request.embed_block_indptr = block_indptr;
     request.image_indptr.clear();
     request.image_grids.clear();
     request.image_anchor_positions.clear();
@@ -636,6 +893,100 @@ pub(crate) async fn try_encode(request: &mut pie_driver_abi::LaunchPlan) -> bool
     request.audio_anchor_rows.clear();
     request.audio_indptr.clear();
     true
+}
+
+fn canonicalize_remote_embeddings(
+    request: &pie_driver_abi::LaunchPlan,
+    embeddings: pie_driver_abi::RemoteEmbeddings,
+    hidden_size: u32,
+) -> Option<(pie_driver_abi::RemoteEmbeddings, Vec<u32>)> {
+    let expected_anchors = request
+        .image_anchor_rows
+        .iter()
+        .chain(&request.audio_anchor_rows)
+        .copied()
+        .collect::<Vec<_>>();
+    let blocks = embeddings.dtypes.len();
+    let row_bytes = usize::try_from(hidden_size).ok()?.checked_mul(2)?;
+    let payload_len = u32::try_from(embeddings.rows.len()).ok()?;
+    if hidden_size == 0
+        || blocks == 0
+        || blocks != expected_anchors.len()
+        || embeddings.anchor_rows != expected_anchors
+        || embeddings.indptr.len() != blocks + 1
+        || embeddings.shapes.len() != blocks * 2
+        || embeddings.indptr.first().copied() != Some(0)
+        || embeddings.indptr.last().copied() != Some(payload_len)
+        || !embeddings
+            .indptr
+            .windows(2)
+            .all(|window| window[0] <= window[1])
+        || request.qo_indptr.len() < 2
+        || request.qo_indptr.first().copied() != Some(0)
+        || request.qo_indptr.last().copied() != u32::try_from(request.token_ids.len()).ok()
+        || !request
+            .qo_indptr
+            .windows(2)
+            .all(|window| window[0] <= window[1])
+    {
+        return None;
+    }
+
+    let mut indexed = Vec::with_capacity(blocks);
+    for block in 0..blocks {
+        let rows = embeddings.shapes[2 * block] as usize;
+        let width = embeddings.shapes[2 * block + 1];
+        let begin = embeddings.indptr[block] as usize;
+        let end = embeddings.indptr[block + 1] as usize;
+        let anchor = embeddings.anchor_rows[block] as usize;
+        let end_row = anchor.checked_add(rows)?;
+        if embeddings.dtypes[block] != 2
+            || rows == 0
+            || width != hidden_size
+            || end < begin
+            || rows.checked_mul(row_bytes)? != end - begin
+        {
+            return None;
+        }
+        let row = request
+            .qo_indptr
+            .windows(2)
+            .position(|bounds| anchor >= bounds[0] as usize && end_row <= bounds[1] as usize)?;
+        indexed.push((row, anchor, block));
+    }
+    indexed.sort_by_key(|&(row, anchor, block)| (row, anchor, block));
+
+    let mut canonical = pie_driver_abi::RemoteEmbeddings {
+        rows: Vec::with_capacity(embeddings.rows.len()),
+        indptr: vec![0],
+        shapes: Vec::with_capacity(embeddings.shapes.len()),
+        dtypes: Vec::with_capacity(blocks),
+        anchor_rows: Vec::with_capacity(blocks),
+    };
+    let mut counts = vec![0u32; request.qo_indptr.len() - 1];
+    for (row, _, block) in indexed {
+        let begin = embeddings.indptr[block] as usize;
+        let end = embeddings.indptr[block + 1] as usize;
+        canonical
+            .rows
+            .extend_from_slice(&embeddings.rows[begin..end]);
+        canonical
+            .indptr
+            .push(u32::try_from(canonical.rows.len()).ok()?);
+        canonical
+            .shapes
+            .extend_from_slice(&embeddings.shapes[2 * block..2 * block + 2]);
+        canonical.dtypes.push(embeddings.dtypes[block]);
+        canonical.anchor_rows.push(embeddings.anchor_rows[block]);
+        counts[row] = counts[row].checked_add(1)?;
+    }
+    let mut block_indptr: Vec<u32> = Vec::with_capacity(counts.len() + 1);
+    block_indptr.push(0);
+    for count in counts {
+        let next = block_indptr.last().copied()?.checked_add(count)?;
+        block_indptr.push(next);
+    }
+    Some((canonical, block_indptr))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1672,6 +2023,7 @@ mod tests {
         );
         let mut plan = pie_driver_abi::LaunchPlan {
             token_ids: vec![7, 8],
+            qo_indptr: vec![0, 2],
             image_pixels: vec![1, 2, 3, 4],
             image_anchor_rows: vec![0],
             ..Default::default()
@@ -1688,5 +2040,38 @@ mod tests {
         configure(false, 0);
         clear_partners();
         server_task.abort();
+    }
+
+    #[test]
+    fn remote_embeddings_require_exact_media_attribution_and_reorder_by_row() {
+        let request = pie_driver_abi::LaunchPlan {
+            token_ids: vec![1, 2, 3, 4],
+            qo_indptr: vec![0, 2, 4],
+            image_anchor_rows: vec![2],
+            audio_anchor_rows: vec![0],
+            ..Default::default()
+        };
+        let embeddings = pie_driver_abi::RemoteEmbeddings {
+            rows: vec![2, 0, 1, 0],
+            indptr: vec![0, 2, 4],
+            shapes: vec![1, 1, 1, 1],
+            dtypes: vec![2, 2],
+            anchor_rows: vec![2, 0],
+        };
+        let (canonical, block_indptr) =
+            canonicalize_remote_embeddings(&request, embeddings, 1).unwrap();
+        assert_eq!(canonical.anchor_rows, vec![0, 2]);
+        assert_eq!(canonical.rows, vec![1, 0, 2, 0]);
+        assert_eq!(block_indptr, vec![0, 1, 2]);
+
+        let missing = pie_driver_abi::RemoteEmbeddings {
+            rows: vec![2, 0],
+            indptr: vec![0, 2],
+            shapes: vec![1, 1],
+            dtypes: vec![2],
+            anchor_rows: vec![2],
+        };
+        assert!(canonicalize_remote_embeddings(&request, missing, 1).is_none());
+        assert!(parse_blob_hash(&"é".repeat(32)).is_none());
     }
 }

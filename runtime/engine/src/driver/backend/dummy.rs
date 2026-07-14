@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 
 use crate::driver::abi::{
-    ChannelDescBorrow, InstanceDescBorrow, KvCopyDescBorrow, LaunchDescBorrow,
+    ChannelDescBorrow, EncodeDescBorrow, InstanceDescBorrow, KvCopyDescBorrow, LaunchDescBorrow,
     PoolResizeDescBorrow, ProgramDescBorrow, StateCopyDescBorrow,
 };
 use crate::driver::channel::RegisteredChannel;
@@ -91,10 +91,11 @@ impl DummyDriver {
         Ok(completion)
     }
 
-    pub fn encode(&mut self, _plan: &mut MediaEncodePlan) -> Result<SubmissionCompletion> {
-        Err(anyhow!(
-            "dummy media encode is implemented by the executor service"
-        ))
+    pub fn encode(&mut self, plan: &mut MediaEncodePlan) -> Result<SubmissionCompletion> {
+        let (raw, completion) = self.broker.pie_completion(1);
+        let borrowed = EncodeDescBorrow::new(plan);
+        self.inner.encode(borrowed.as_raw(), raw)?;
+        Ok(completion)
     }
 
     pub fn copy_kv(&mut self, desc: &KvCopyPlan) -> Result<SubmissionCompletion> {

@@ -25,16 +25,9 @@
 #include <memory>
 #include <pie_driver_abi.h>
 
-namespace pie_cuda_driver {
+#include "model/precomputed_embedding_inputs.hpp"
 
-struct PrecomputedEmbeddingInputs {
-    const std::uint8_t* rows_h = nullptr;
-    const std::uint32_t* byte_indptr_h = nullptr;
-    const std::uint32_t* shapes_h = nullptr;
-    const std::uint8_t* dtypes_h = nullptr;
-    const std::uint32_t* anchor_rows_h = nullptr;
-    int num_blocks = 0;
-};
+namespace pie_cuda_driver {
 
 class LoadedModel;
 class KvCache;

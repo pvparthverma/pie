@@ -5,11 +5,12 @@ execution. Rust owns scheduling, inferlet execution, and the control plane.
 
 ## ABI
 
-`interface/driver/include/pie_driver_abi.h` is the frozen boundary. The driver
-implements the shared direct exports, including the two boot calls:
+`interface/driver/include/pie_driver_abi.h` is the versioned stable boundary
+(currently ABI v6). The driver implements the shared direct exports, including
+the two boot calls:
 
 `pie_cuda_create`, `pie_cuda_load_model`, `pie_cuda_register_program`, `pie_cuda_register_channel`,
-`pie_cuda_bind_instance`, `pie_cuda_launch`, `pie_cuda_copy_kv`,
+`pie_cuda_bind_instance`, `pie_cuda_launch`, `pie_cuda_encode`, `pie_cuda_copy_kv`,
 `pie_cuda_copy_state`, `pie_cuda_resize_pool`, `pie_cuda_close_instance`,
 `pie_cuda_close_channel`, and `pie_cuda_destroy`.
 

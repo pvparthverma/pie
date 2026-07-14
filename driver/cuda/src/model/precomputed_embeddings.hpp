@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 
-#include "batch/forward.hpp"
+#include "model/precomputed_embedding_inputs.hpp"
 
 namespace pie_cuda_driver::model {
 

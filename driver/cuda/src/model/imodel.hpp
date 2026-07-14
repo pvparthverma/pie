@@ -41,6 +41,10 @@ struct MediaEncodeInputs {
     const std::uint32_t* image_patch_positions_h = nullptr;
     const std::uint32_t* image_anchor_rows_h = nullptr;
     int num_images = 0;
+    const float* audio_features_h = nullptr;
+    const std::uint32_t* audio_feature_byte_indptr_h = nullptr;
+    const std::uint32_t* audio_anchor_rows_h = nullptr;
+    int num_clips = 0;
     std::uint16_t* output_rows_h = nullptr;
     std::size_t output_bytes = 0;
     std::uint32_t* output_row_indptr_h = nullptr;

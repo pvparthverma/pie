@@ -344,6 +344,8 @@ fn compile_load_plan_bytes(
                     abi.retain_outputs(|name| {
                         name.starts_with("model.vision_tower.")
                             || name.starts_with("model.embed_vision.")
+                            || name.starts_with("model.audio_tower.")
+                            || name.starts_with("model.embed_audio.")
                     })
                 })
                 .map_err(|err| anyhow!("encode component ABI planning failed: {err}"))?;
@@ -686,8 +688,9 @@ mod tests {
 
     #[test]
     fn caps_json_round_trips() {
-        let json = r#"{
-            "abi_version": 4,
+        let json = format!(
+            r#"{{
+            "abi_version": {},
             "total_pages": 1024,
             "kv_page_size": 32,
             "swap_pool_size": 0,
@@ -699,8 +702,10 @@ mod tests {
             "max_model_len": 4096,
             "activation_dtype": "bfloat16",
             "snapshot_dir": "/tmp/snap"
-        }"#;
-        let caps = parse_caps_json(json).unwrap();
+        }}"#,
+            pie_driver_abi::PIE_DRIVER_ABI_VERSION
+        );
+        let caps = parse_caps_json(&json).unwrap();
         assert_eq!(caps.abi_version, pie_driver_abi::PIE_DRIVER_ABI_VERSION);
         assert_eq!(caps.total_pages, 1024);
         assert_eq!(caps.arch_name, "qwen3");
@@ -791,8 +796,21 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert!(finalized.len() > 10);
+        assert!(
+            finalized
+                .iter()
+                .any(|name| name.starts_with("model.vision_tower."))
+        );
+        assert!(
+            finalized
+                .iter()
+                .any(|name| name.starts_with("model.audio_tower."))
+        );
         assert!(finalized.iter().all(|name| {
-            name.starts_with("model.vision_tower.") || name.starts_with("model.embed_vision.")
+            name.starts_with("model.vision_tower.")
+                || name.starts_with("model.embed_vision.")
+                || name.starts_with("model.audio_tower.")
+                || name.starts_with("model.embed_audio.")
         }));
     }
 
@@ -837,9 +855,26 @@ mod tests {
                 image_pixel_indptr: vec![0, pixel_bytes as u32],
                 image_patch_positions: patch_positions,
                 image_anchor_rows: vec![0],
+                audio_features: Vec::new(),
+                audio_feature_indptr: Vec::new(),
+                audio_anchor_rows: Vec::new(),
                 output_rows: vec![0; hidden_size as usize * 2],
                 output_row_indptr: vec![0; 2],
             }
+        };
+        let audio_frames = 16usize;
+        let audio_rows = 4usize;
+        let make_audio = || pie_driver_abi::MediaEncodePlan {
+            image_grids: Vec::new(),
+            image_pixels: Vec::new(),
+            image_pixel_indptr: Vec::new(),
+            image_patch_positions: Vec::new(),
+            image_anchor_rows: Vec::new(),
+            audio_features: vec![0; audio_frames * 128 * std::mem::size_of::<f32>()],
+            audio_feature_indptr: vec![0, (audio_frames * 128 * std::mem::size_of::<f32>()) as u32],
+            audio_anchor_rows: vec![0],
+            output_rows: vec![0; audio_rows * hidden_size as usize * 2],
+            output_row_indptr: vec![0; 2],
         };
         let mut encode = make_encode();
         let completion = group.backend.encode(&mut encode).unwrap();
@@ -850,7 +885,110 @@ mod tests {
         assert_eq!(encode.output_row_indptr, vec![0, 1]);
         assert!(encode.output_rows.iter().any(|byte| *byte != 0));
         let tower_rows = encode.output_rows;
-        drop(group);
+        let mut audio = make_audio();
+        let completion = group.backend.encode(&mut audio).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(300), completion)
+            .await
+            .expect("audio encode completion timed out")
+            .unwrap();
+        assert_eq!(audio.output_row_indptr, vec![0, audio_rows as u32]);
+        assert!(audio.output_rows.iter().any(|byte| *byte != 0));
+        let tower_audio_rows = audio.output_rows;
+
+        let model = pie_driver_abi::ModelIdentity {
+            hash: [9; 32],
+            component: pie_driver_abi::ModelComponent::Encode,
+        };
+        let layout = pie_driver_abi::KvLayout {
+            num_layers: 0,
+            num_kv_heads: 0,
+            head_dim: 0,
+            page_size: 0,
+            dtype: pie_driver_abi::KvDtype::Bf16,
+            kind: pie_driver_abi::KvLayoutKind::KvSeparate,
+            storage_format: String::new(),
+            region_page_bytes: Vec::new(),
+        };
+        let server = crate::executor::ExecutorServer::bind(
+            "127.0.0.1:0",
+            crate::translate::ModelDrivers {
+                groups: vec![group],
+            },
+            model.clone(),
+            1,
+        )
+        .await
+        .unwrap();
+        let client = crate::executor::connect(server.endpoint()).await.unwrap();
+        let hello = client
+            .execute(
+                tarpc::context::current(),
+                pie_driver_abi::ExecutorRequest::Hello(pie_driver_abi::HelloRequest {
+                    wire_version: pie_driver_abi::REMOTE_WIRE_VERSION,
+                    client_nonce: 1,
+                    model,
+                    kv_layout: layout,
+                    peer_conn: None,
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pie_driver_abi::ExecutorResponse::Hello(hello) = hello else {
+            panic!("executor Hello response");
+        };
+        assert_eq!(hello.grant.num_pages, 0);
+
+        let image = make_encode();
+        let response = client
+            .execute(
+                tarpc::context::current(),
+                pie_driver_abi::ExecutorRequest::Encode(pie_driver_abi::RemoteEncode {
+                    plan: pie_driver_abi::LaunchPlan {
+                        token_ids: vec![0],
+                        qo_indptr: vec![0, 1],
+                        image_grids: image.image_grids,
+                        image_pixels: image.image_pixels,
+                        image_pixel_indptr: image.image_pixel_indptr,
+                        image_patch_positions: image.image_patch_positions,
+                        image_anchor_rows: image.image_anchor_rows,
+                        ..Default::default()
+                    },
+                    blobs: Vec::new(),
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pie_driver_abi::ExecutorResponse::Embeddings(image) = response else {
+            panic!("executor image response");
+        };
+        assert_eq!(image.rows, tower_rows);
+
+        let audio = make_audio();
+        let response = client
+            .execute(
+                tarpc::context::current(),
+                pie_driver_abi::ExecutorRequest::Encode(pie_driver_abi::RemoteEncode {
+                    plan: pie_driver_abi::LaunchPlan {
+                        token_ids: vec![0; audio_rows],
+                        qo_indptr: vec![0, audio_rows as u32],
+                        audio_features: audio.audio_features,
+                        audio_feature_indptr: audio.audio_feature_indptr,
+                        audio_anchor_rows: audio.audio_anchor_rows,
+                        ..Default::default()
+                    },
+                    blobs: Vec::new(),
+                }),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let pie_driver_abi::ExecutorResponse::Embeddings(audio) = response else {
+            panic!("executor audio response");
+        };
+        assert_eq!(audio.rows, tower_audio_rows);
+        server.shutdown().await;
 
         let full_options = DriverOptions::CudaNative(CudaNativeDriverOptions {
             device: "cuda:0".to_string(),
@@ -876,6 +1014,14 @@ mod tests {
             .unwrap();
         assert_eq!(inline.output_row_indptr, vec![0, 1]);
         assert_eq!(inline.output_rows, tower_rows);
+        let mut inline_audio = make_audio();
+        let completion = full.backend.encode(&mut inline_audio).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(300), completion)
+            .await
+            .expect("full-model audio encode completion timed out")
+            .unwrap();
+        assert_eq!(inline_audio.output_row_indptr, vec![0, audio_rows as u32]);
+        assert_eq!(inline_audio.output_rows, tower_audio_rows);
     }
 
     #[test]

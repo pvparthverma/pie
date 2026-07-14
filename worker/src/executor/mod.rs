@@ -1,6 +1,7 @@
 //! Executor verb server and shared FIFO driver actor.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
@@ -11,8 +12,9 @@ use pie_driver_abi::{
     HelloRequest, HelloResponse, InlineKvPayload, MemoryDomain, ModelIdentity,
     PIE_TERMINAL_OUTCOME_FAILED, PIE_TERMINAL_OUTCOME_PENDING, PIE_TERMINAL_OUTCOME_SUCCESS,
     PieTerminalCell, PushKv, REMOTE_WIRE_VERSION, RemoteBindInstance, RemoteBindResponse,
-    RemoteChannelBinding, RemoteError, RemoteErrorKind, RemoteLaunch, RemotePeerConn,
-    RemoteRegisterChannel, RemoteTerminal, RemoteTransferKind, ScratchGrant, TerminalCellState,
+    RemoteChannelBinding, RemoteEncode, RemoteError, RemoteErrorKind, RemoteLaunch,
+    RemoteMediaBlob, RemoteMediaKind, RemotePeerConn, RemoteRegisterChannel, RemoteTerminal,
+    RemoteTransferKind, ScratchGrant, TerminalCellState,
 };
 use pie_engine::driver::{
     BoundInstance, ChannelValue, DriverBackend, InstanceBindingPlan, LaunchSubmission,
@@ -20,11 +22,24 @@ use pie_engine::driver::{
 use tarpc::serde_transport::tcp;
 use tarpc::server::{BaseChannel, Channel};
 use tarpc::tokio_serde::formats::Bincode;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Notify, mpsc, oneshot};
 
 use crate::translate::ModelDrivers;
 
 type ClientId = u64;
+const EXECUTOR_MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
+const MAX_INLINE_ENCODE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ENCODE_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_ENCODE_BLOB_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_GLOBAL_BLOB_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_CLIENT_BLOB_FETCHES: u32 = 2;
+const MAX_GLOBAL_BLOB_FETCHES: u32 = 4;
+const MAX_CONCURRENT_RPCS_PER_CLIENT: usize = 4;
+static NEXT_ENCODE_RESERVATION: AtomicU64 = AtomicU64::new(1);
+#[cfg(not(test))]
+const EXECUTOR_HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(test)]
+const EXECUTOR_HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 
 #[cfg(feature = "driver-cuda")]
 unsafe extern "C" {
@@ -150,12 +165,249 @@ fn zero_grant(handle: &pie_driver_abi::KvHandle, grant: ScratchGrant) -> Result<
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) async fn connect(addr: &str) -> Result<pie_driver_abi::ExecutorRpcClient> {
+    Ok(connect_with_local_ip(addr).await?.0)
+}
+
+pub(crate) async fn connect_with_local_ip(
+    addr: &str,
+) -> Result<(pie_driver_abi::ExecutorRpcClient, IpAddr)> {
     let tcp_addr = addr.strip_prefix("tcp://").unwrap_or(addr);
-    let transport = tcp::connect(tcp_addr, Bincode::default)
+    let mut connection = tcp::connect(tcp_addr, Bincode::default);
+    connection
+        .config_mut()
+        .max_frame_length(EXECUTOR_MAX_FRAME_BYTES);
+    let transport = connection
         .await
         .with_context(|| format!("dialing executor at {addr}"))?;
-    Ok(pie_driver_abi::ExecutorRpcClient::new(tarpc::client::Config::default(), transport).spawn())
+    let local_ip = normalize_ip(
+        transport
+            .local_addr()
+            .context("reading executor client socket address")?
+            .ip(),
+    );
+    Ok((
+        pie_driver_abi::ExecutorRpcClient::new(tarpc::client::Config::default(), transport).spawn(),
+        local_ip,
+    ))
+}
+
+fn remote_encode_admission_bytes(request: &RemoteEncode) -> std::result::Result<u64, RemoteError> {
+    if request.blobs.len() > 2 {
+        return Err(invalid("encode request contains too many blob references"));
+    }
+    let plan = &request.plan;
+    let mut inline = 0u64;
+    for (len, element_bytes) in [
+        (plan.image_pixels.len(), 1),
+        (plan.audio_features.len(), 1),
+        (plan.embed_rows.len(), 1),
+        (plan.token_ids.len(), 4),
+        (plan.qo_indptr.len(), 4),
+        (plan.image_grids.len(), 4),
+        (plan.image_pixel_indptr.len(), 4),
+        (plan.image_patch_positions.len(), 4),
+        (plan.image_anchor_rows.len(), 4),
+        (plan.audio_feature_indptr.len(), 4),
+        (plan.audio_anchor_rows.len(), 4),
+        (plan.embed_indptr.len(), 4),
+        (plan.embed_shapes.len(), 4),
+        (plan.embed_dtypes.len(), 1),
+        (plan.embed_anchor_rows.len(), 4),
+    ] {
+        let len =
+            u64::try_from(len).map_err(|_| invalid("encode vector length does not fit u64"))?;
+        let vector_bytes = len
+            .checked_mul(element_bytes)
+            .ok_or_else(|| invalid("encode vector byte size overflow"))?;
+        inline = inline
+            .checked_add(vector_bytes)
+            .ok_or_else(|| invalid("aggregate inline encode size overflow"))?;
+    }
+    request.blobs.iter().try_fold(inline, |total, blob| {
+        if blob.size == 0 || blob.size > MAX_ENCODE_BLOB_BYTES {
+            return Err(invalid("encode blob size is outside the accepted range"));
+        }
+
+        let total = total
+            .checked_add(blob.size)
+            .ok_or_else(|| invalid("aggregate encode blob size overflow"))?;
+        if total > MAX_ENCODE_BLOB_BYTES {
+            return Err(invalid("aggregate encode blob payload is too large"));
+        }
+        Ok(total)
+    })
+}
+
+fn remote_embeddings_bytes(embeddings: &pie_driver_abi::RemoteEmbeddings) -> Option<usize> {
+    embedding_payload_bytes(
+        embeddings.rows.len(),
+        embeddings.indptr.len(),
+        embeddings.shapes.len(),
+        embeddings.dtypes.len(),
+        embeddings.anchor_rows.len(),
+    )
+}
+
+fn embedding_payload_bytes(
+    rows: usize,
+    indptr: usize,
+    shapes: usize,
+    dtypes: usize,
+    anchors: usize,
+) -> Option<usize> {
+    rows.checked_add(indptr.checked_mul(4)?)
+        .and_then(|bytes| bytes.checked_add(shapes.checked_mul(4)?))
+        .and_then(|bytes| bytes.checked_add(dtypes))
+        .and_then(|bytes| bytes.checked_add(anchors.checked_mul(4)?))
+}
+
+fn encode_output_buffer(
+    hidden: usize,
+    max_rows: usize,
+    blocks: usize,
+) -> std::result::Result<(usize, usize), RemoteError> {
+    let metadata_bytes = blocks
+        .checked_add(1)
+        .and_then(|values| values.checked_mul(4))
+        .and_then(|bytes| bytes.checked_add(blocks.checked_mul(8)?))
+        .and_then(|bytes| bytes.checked_add(blocks))
+        .and_then(|bytes| bytes.checked_add(blocks.checked_mul(4)?))
+        .ok_or_else(|| invalid("media encode response metadata overflow"))?;
+    let available = MAX_ENCODE_RESPONSE_BYTES
+        .checked_sub(metadata_bytes)
+        .ok_or_else(|| exhausted("media encode metadata exceeds the executor limit"))?;
+    let row_bytes = hidden
+        .checked_mul(2)
+        .ok_or_else(|| invalid("media encode row size overflow"))?;
+    if row_bytes == 0 {
+        return Err(invalid("media encode hidden size must be nonzero"));
+    }
+    let capacity_rows = max_rows.min(available / row_bytes);
+    if capacity_rows == 0 {
+        return Err(exhausted(
+            "media encode response has no row capacity under the executor limit",
+        ));
+    }
+    Ok((capacity_rows, capacity_rows * row_bytes))
+}
+
+async fn hydrate_remote_encode(
+    request: &mut RemoteEncode,
+    peer_ip: IpAddr,
+) -> std::result::Result<(), RemoteError> {
+    let mut image_seen = false;
+    let mut audio_seen = false;
+    let mut total = 0u64;
+    for blob in std::mem::take(&mut request.blobs) {
+        total = total
+            .checked_add(blob.size)
+            .ok_or_else(|| invalid("aggregate encode blob size overflow"))?;
+        if total > MAX_ENCODE_BLOB_BYTES {
+            return Err(invalid("aggregate encode blob payload is too large"));
+        }
+        match blob.kind {
+            RemoteMediaKind::ImagePixels => {
+                if image_seen || !request.plan.image_pixels.is_empty() {
+                    return Err(invalid("duplicate inline/blob image payload"));
+                }
+                image_seen = true;
+                request.plan.image_pixels = fetch_encode_blob(&blob, peer_ip).await?;
+            }
+            RemoteMediaKind::AudioFeatures => {
+                if audio_seen || !request.plan.audio_features.is_empty() {
+                    return Err(invalid("duplicate inline/blob audio payload"));
+                }
+                audio_seen = true;
+                request.plan.audio_features = fetch_encode_blob(&blob, peer_ip).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn fetch_encode_blob(
+    blob: &RemoteMediaBlob,
+    peer_ip: IpAddr,
+) -> std::result::Result<Vec<u8>, RemoteError> {
+    let origin = reqwest::Url::parse(&blob.origin)
+        .map_err(|error| invalid(format!("invalid encode blob origin: {error}")))?;
+    if origin.scheme() != "http"
+        || origin.username() != ""
+        || origin.password().is_some()
+        || origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+    {
+        return Err(invalid("encode blob origin must be a plain HTTP authority"));
+    }
+    let origin_ip = origin
+        .host_str()
+        .map(|host| host.trim_matches(['[', ']']))
+        .and_then(|host| host.parse::<IpAddr>().ok())
+        .map(normalize_ip)
+        .ok_or_else(|| invalid("encode blob origin must use a numeric peer IP"))?;
+    if origin_ip != normalize_ip(peer_ip) {
+        return Err(invalid(
+            "encode blob origin does not match the authenticated TCP peer",
+        ));
+    }
+    let hash = blob
+        .hash
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    let url = format!("{}/encode-blob/{hash}", blob.origin.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()
+        .map_err(driver_error)?;
+    let response = client.get(url).send().await.map_err(driver_error)?;
+    if response.status() != reqwest::StatusCode::OK {
+        return Err(driver_error(format!(
+            "encode blob origin returned HTTP {}",
+            response.status()
+        )));
+    }
+    if response.content_length() != Some(blob.size) {
+        return Err(invalid(
+            "encode blob Content-Length does not match its reference",
+        ));
+    }
+    let capacity =
+        usize::try_from(blob.size).map_err(|_| invalid("encode blob does not fit memory"))?;
+    let mut bytes = Vec::with_capacity(capacity);
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(driver_error)?;
+        if bytes
+            .len()
+            .checked_add(chunk.len())
+            .is_none_or(|size| size > capacity)
+        {
+            return Err(invalid("encode blob response exceeded its declared size"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() != capacity || blake3::hash(&bytes).as_bytes() != &blob.hash {
+        return Err(invalid(
+            "encode blob failed length or content-address validation",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(ip) => ip
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(ip)),
+        ip => ip,
+    }
 }
 
 #[derive(Default)]
@@ -264,9 +516,12 @@ impl ExecutorServer {
             !tcp_addr.starts_with("unix:"),
             "executor verb server currently requires a TCP address"
         );
-        let incoming = tcp::listen(tcp_addr, Bincode::default)
+        let mut incoming = tcp::listen(tcp_addr, Bincode::default)
             .await
             .with_context(|| format!("binding executor verb server at {addr}"))?;
+        incoming
+            .config_mut()
+            .max_frame_length(EXECUTOR_MAX_FRAME_BYTES);
         let endpoint = incoming.local_addr().to_string();
 
         let (tx, rx) = mpsc::channel(1024);
@@ -283,13 +538,21 @@ impl ExecutorServer {
         let actor_task = tokio::spawn(actor.run(rx, core.clone()));
         let next_client_id = Arc::new(AtomicU64::new(1));
         let accept_core = core.clone();
+        let connection_limit = max_clients.saturating_add(2).max(1);
         let accept_task = tokio::spawn(
             incoming
                 .filter_map(|connection| async move { connection.ok() })
-                .for_each_concurrent(None, move |transport| {
+                .for_each_concurrent(Some(connection_limit), move |transport| {
                     let core = accept_core.clone();
                     let client_id = next_client_id.fetch_add(1, Ordering::Relaxed);
                     async move {
+                        let peer_ip = match transport.peer_addr() {
+                            Ok(address) => normalize_ip(address.ip()),
+                            Err(error) => {
+                                tracing::warn!(%error, "executor connection has no peer address");
+                                return;
+                            }
+                        };
                         if core.connect(client_id).await.is_err() {
                             return;
                         }
@@ -297,13 +560,31 @@ impl ExecutorServer {
                         let server = RpcServer {
                             core: core.clone(),
                             client_id,
+                            peer_ip,
+                            hello: Arc::new(ConnectionHello::default()),
                         };
-                        BaseChannel::with_defaults(transport)
+                        let hello = Arc::clone(&server.hello);
+                        let serving = BaseChannel::with_defaults(transport)
                             .execute(server.serve())
-                            .for_each_concurrent(None, |request| async move {
-                                tokio::spawn(request);
-                            })
-                            .await;
+                            .for_each_concurrent(
+                                Some(MAX_CONCURRENT_RPCS_PER_CLIENT),
+                                |request| async move {
+                                    request.await;
+                                },
+                            );
+                        tokio::pin!(serving);
+                        let handshake = tokio::time::timeout(EXECUTOR_HELLO_TIMEOUT, hello.wait());
+                        tokio::pin!(handshake);
+                        tokio::select! {
+                            _ = &mut serving => {}
+                            result = &mut handshake => {
+                                if result.is_ok() {
+                                    serving.await;
+                                } else {
+                                    tracing::warn!(client_id, "executor Hello timed out");
+                                }
+                            }
+                        }
                         core.disconnect(client_id).await;
                     }
                 }),
@@ -384,15 +665,127 @@ fn build_executor_nixl(
 struct RpcServer {
     core: ExecutorCoreHandle,
     client_id: ClientId,
+    peer_ip: IpAddr,
+    hello: Arc<ConnectionHello>,
+}
+
+#[derive(Default)]
+struct ConnectionHello {
+    completed: std::sync::atomic::AtomicBool,
+    notify: Notify,
+}
+
+impl ConnectionHello {
+    fn complete(&self) {
+        self.completed.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.completed.load(Ordering::Acquire) {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 impl ExecutorRpc for RpcServer {
     async fn execute(
         self,
         _: tarpc::context::Context,
-        request: ExecutorRequest,
+        mut request: ExecutorRequest,
     ) -> std::result::Result<ExecutorResponse, RemoteError> {
-        self.core.execute(self.client_id, request).await
+        let is_hello = matches!(&request, ExecutorRequest::Hello(_));
+        let mut blob_permit = None;
+        let mut admission = EncodeAdmission::None;
+        if let ExecutorRequest::Encode(encode) = &mut request {
+            let inline_bytes = encode
+                .plan
+                .image_pixels
+                .len()
+                .checked_add(encode.plan.audio_features.len())
+                .ok_or_else(|| invalid("aggregate inline media size overflow"))?;
+            if inline_bytes > MAX_INLINE_ENCODE_BYTES {
+                return Err(invalid(
+                    "oversized encode media must use content-addressed blobs",
+                ));
+            }
+            let bytes = remote_encode_admission_bytes(encode)?;
+            let reservation_id = NEXT_ENCODE_RESERVATION.fetch_add(1, Ordering::Relaxed);
+            if reservation_id == 0 {
+                return Err(RemoteError::new(
+                    RemoteErrorKind::Internal,
+                    "encode reservation id space exhausted",
+                ));
+            }
+            if !encode.blobs.is_empty() {
+                let permit = BlobFetchPermit {
+                    core: self.core.clone(),
+                    client_id: self.client_id,
+                    reservation_id,
+                    active: true,
+                };
+                self.core
+                    .authorize_blob(self.client_id, reservation_id, bytes)
+                    .await?;
+                hydrate_remote_encode(encode, self.peer_ip).await?;
+                blob_permit = Some(permit);
+                admission = EncodeAdmission::Owned(reservation_id);
+            } else {
+                admission = EncodeAdmission::Acquire {
+                    reservation_id,
+                    bytes,
+                };
+            }
+        }
+        let response = self
+            .core
+            .enqueue_execute(self.client_id, request, admission)
+            .await?;
+        if let Some(permit) = blob_permit {
+            permit.transfer();
+        }
+        let result = response
+            .await
+            .map_err(|_| disconnected("executor request was cancelled"))?;
+        if is_hello && matches!(&result, Ok(ExecutorResponse::Hello(_))) {
+            self.hello.complete();
+        }
+        result
+    }
+}
+
+struct BlobFetchPermit {
+    core: ExecutorCoreHandle,
+    client_id: ClientId,
+    reservation_id: u64,
+    active: bool,
+}
+
+impl BlobFetchPermit {
+    fn transfer(mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for BlobFetchPermit {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let core = self.core.clone();
+        let client_id = self.client_id;
+        let reservation_id = self.reservation_id;
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                core.release_blob(client_id, reservation_id).await;
+            });
+        }
     }
 }
 
@@ -409,22 +802,56 @@ impl ExecutorCoreHandle {
             .context("executor actor stopped")
     }
 
-    async fn execute(
+    async fn enqueue_execute(
         &self,
         client_id: ClientId,
         request: ExecutorRequest,
-    ) -> std::result::Result<ExecutorResponse, RemoteError> {
+        admission: EncodeAdmission,
+    ) -> std::result::Result<
+        oneshot::Receiver<std::result::Result<ExecutorResponse, RemoteError>>,
+        RemoteError,
+    > {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(Command::Execute {
                 client_id,
                 request,
+                admission,
+                reply,
+            })
+            .await
+            .map_err(|_| disconnected("executor actor stopped"))?;
+        Ok(rx)
+    }
+
+    async fn authorize_blob(
+        &self,
+        client_id: ClientId,
+        reservation_id: u64,
+        bytes: u64,
+    ) -> std::result::Result<(), RemoteError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(Command::AuthorizeBlob {
+                client_id,
+                reservation_id,
+                bytes,
                 reply,
             })
             .await
             .map_err(|_| disconnected("executor actor stopped"))?;
         rx.await
             .map_err(|_| disconnected("executor request was cancelled"))?
+    }
+
+    async fn release_blob(&self, client_id: ClientId, reservation_id: u64) {
+        let _ = self
+            .tx
+            .send(Command::ReleaseBlob {
+                client_id,
+                reservation_id,
+            })
+            .await;
     }
 
     async fn disconnect(&self, client_id: ClientId) {
@@ -446,7 +873,18 @@ enum Command {
     Execute {
         client_id: ClientId,
         request: ExecutorRequest,
+        admission: EncodeAdmission,
         reply: oneshot::Sender<std::result::Result<ExecutorResponse, RemoteError>>,
+    },
+    AuthorizeBlob {
+        client_id: ClientId,
+        reservation_id: u64,
+        bytes: u64,
+        reply: oneshot::Sender<std::result::Result<(), RemoteError>>,
+    },
+    ReleaseBlob {
+        client_id: ClientId,
+        reservation_id: u64,
     },
     Retired {
         client_id: ClientId,
@@ -459,6 +897,13 @@ enum Command {
     },
 }
 
+#[derive(Clone, Copy)]
+enum EncodeAdmission {
+    None,
+    Acquire { reservation_id: u64, bytes: u64 },
+    Owned(u64),
+}
+
 struct QueuedLaunch {
     client_id: ClientId,
     request: RemoteLaunch,
@@ -468,15 +913,18 @@ struct QueuedLaunch {
 struct QueuedEncode {
     client_id: ClientId,
     request: pie_driver_abi::RemoteEncode,
+    reservation_id: u64,
     reply: oneshot::Sender<std::result::Result<ExecutorResponse, RemoteError>>,
 }
 
 struct EncodePartition {
     client_id: ClientId,
-    image_start: usize,
-    image_count: usize,
+    media_start: usize,
+    media_count: usize,
     max_rows: usize,
     anchors: Vec<u32>,
+    capacity_rows: usize,
+    reservation_id: u64,
     reply: oneshot::Sender<std::result::Result<ExecutorResponse, RemoteError>>,
 }
 
@@ -502,6 +950,8 @@ struct ClientState {
     local_channel_ids: HashSet<u64>,
     channels: HashMap<u64, LeasedChannel>,
     inflight: u32,
+    encode_reservations: HashMap<u64, u64>,
+    blob_bytes: u64,
     disconnecting: bool,
 }
 
@@ -521,6 +971,8 @@ struct ExecutorActor {
     programs: HashMap<u64, ProgramRecord>,
     next_channel_id: u64,
     stats: Arc<ExecutorStats>,
+    blob_fetches: u32,
+    blob_bytes: u64,
     #[cfg(feature = "nixl")]
     nixl: Option<ExecutorNixl>,
 }
@@ -547,6 +999,8 @@ impl ExecutorActor {
             programs: HashMap::new(),
             next_channel_id: 1,
             stats,
+            blob_fetches: 0,
+            blob_bytes: 0,
             #[cfg(feature = "nixl")]
             nixl,
         }
@@ -569,6 +1023,7 @@ impl ExecutorActor {
                 Command::Execute {
                     client_id,
                     request: ExecutorRequest::Launch(request),
+                    admission: EncodeAdmission::None,
                     reply,
                 } => {
                     if let Err(error) = self
@@ -588,6 +1043,7 @@ impl ExecutorActor {
                             Command::Execute {
                                 client_id,
                                 request: ExecutorRequest::Launch(request),
+                                admission: EncodeAdmission::None,
                                 reply,
                             } if self.validate_client_ready(client_id).is_ok()
                                 && self.validate_launch(client_id, &request).is_ok()
@@ -610,15 +1066,20 @@ impl ExecutorActor {
                 Command::Execute {
                     client_id,
                     request: ExecutorRequest::Encode(request),
+                    admission,
                     reply,
                 } => {
-                    if let Err(error) = self.validate_client_ready(client_id) {
-                        let _ = reply.send(Err(error));
-                        continue;
-                    }
+                    let reservation_id = match self.accept_encode_admission(client_id, admission) {
+                        Ok(bytes) => bytes,
+                        Err(error) => {
+                            let _ = reply.send(Err(error));
+                            continue;
+                        }
+                    };
                     let mut encodes = vec![QueuedEncode {
                         client_id,
                         request,
+                        reservation_id,
                         reply,
                     }];
                     while let Ok(next) = rx.try_recv() {
@@ -626,15 +1087,55 @@ impl ExecutorActor {
                             Command::Execute {
                                 client_id,
                                 request: ExecutorRequest::Encode(request),
+                                admission,
                                 reply,
-                            } if self.validate_client_ready(client_id).is_ok()
-                                && self.can_coalesce_encode(&encodes, &request) =>
-                            {
-                                encodes.push(QueuedEncode {
+                            } => {
+                                let reservation_id =
+                                    match self.accept_encode_admission(client_id, admission) {
+                                        Ok(bytes) => bytes,
+                                        Err(error) => {
+                                            let _ = reply.send(Err(error));
+                                            continue;
+                                        }
+                                    };
+                                if self.can_coalesce_encode(&encodes, &request) {
+                                    encodes.push(QueuedEncode {
+                                        client_id,
+                                        request,
+                                        reservation_id,
+                                        reply,
+                                    });
+                                } else {
+                                    backlog.push_back(Command::Execute {
+                                        client_id,
+                                        request: ExecutorRequest::Encode(request),
+                                        admission: EncodeAdmission::Owned(reservation_id),
+                                        reply,
+                                    });
+                                    break;
+                                }
+                            }
+                            Command::AuthorizeBlob {
+                                client_id,
+                                reservation_id,
+                                bytes,
+                                reply,
+                            } => {
+                                self.authorize_blob_command(
                                     client_id,
-                                    request,
+                                    reservation_id,
+                                    bytes,
                                     reply,
-                                });
+                                );
+                            }
+                            Command::ReleaseBlob {
+                                client_id,
+                                reservation_id,
+                            } => {
+                                self.release_blob(client_id, reservation_id);
+                            }
+                            Command::Retired { client_id } => {
+                                self.retired(client_id);
                             }
                             other => {
                                 backlog.push_back(other);
@@ -647,8 +1148,38 @@ impl ExecutorActor {
                 Command::Execute {
                     client_id,
                     request,
+                    admission,
                     reply,
-                } => self.execute(client_id, request, reply, handle.clone()),
+                } => match admission {
+                    EncodeAdmission::None => {
+                        self.execute(client_id, request, reply, handle.clone());
+                    }
+                    EncodeAdmission::Owned(reservation_id) => {
+                        self.release_blob(client_id, reservation_id);
+                        let _ = reply.send(Err(invalid(
+                            "encode admission was attached to a non-encode request",
+                        )));
+                    }
+                    EncodeAdmission::Acquire { .. } => {
+                        let _ = reply.send(Err(invalid(
+                            "encode admission was attached to a non-encode request",
+                        )));
+                    }
+                },
+                Command::AuthorizeBlob {
+                    client_id,
+                    reservation_id,
+                    bytes,
+                    reply,
+                } => {
+                    self.authorize_blob_command(client_id, reservation_id, bytes, reply);
+                }
+                Command::ReleaseBlob {
+                    client_id,
+                    reservation_id,
+                } => {
+                    self.release_blob(client_id, reservation_id);
+                }
                 Command::Retired { client_id } => self.retired(client_id),
                 Command::Disconnect { client_id } => self.disconnect(client_id),
                 Command::Shutdown { reply } => {
@@ -703,15 +1234,8 @@ impl ExecutorActor {
             ExecutorRequest::CopyKv(plan) => {
                 self.copy_kv(client_id, plan, reply, handle);
             }
-            ExecutorRequest::Encode(request) => {
-                self.encode_group(
-                    vec![QueuedEncode {
-                        client_id,
-                        request,
-                        reply,
-                    }],
-                    handle,
-                );
+            ExecutorRequest::Encode(_) => {
+                let _ = reply.send(Err(invalid("encode dispatch bypassed actor admission")));
             }
             ExecutorRequest::PushKv(request) => {
                 self.push_kv(client_id, request, reply, handle);
@@ -761,9 +1285,17 @@ impl ExecutorActor {
                     "encode executor backend does not support media encoding",
                 ));
             }
+            let Some(slot) = self.lease_slots.iter().position(|used| !used) else {
+                return Err(exhausted(format!(
+                    "executor max_clients {} reached",
+                    self.max_clients
+                )));
+            };
+            self.lease_slots[slot] = true;
             let client = self.clients.get_mut(&client_id).expect("client exists");
             client.hello = true;
             client.client_nonce = request.client_nonce;
+            client.lease_slot = Some(slot);
             client.transfer = Some(RemoteTransferKind::Inline);
             return Ok(ExecutorResponse::Hello(HelloResponse {
                 wire_version: REMOTE_WIRE_VERSION,
@@ -1097,20 +1629,27 @@ impl ExecutorActor {
         current: &[QueuedEncode],
         candidate: &pie_driver_abi::RemoteEncode,
     ) -> bool {
-        if self.backend.kind() == "dummy"
+        let candidate_modality = encode_modality(&candidate.plan);
+        if !candidate.blobs.is_empty()
             || !candidate.plan.embed_rows.is_empty()
+            || !matches!(
+                candidate_modality,
+                Some(EncodeModality::Image | EncodeModality::Audio)
+            )
             || validate_raw_encode_plan(&candidate.plan, self.capabilities.hidden_size).is_err()
-            || current
-                .iter()
-                .any(|encode| !encode.request.plan.embed_rows.is_empty())
+            || current.iter().any(|encode| {
+                !encode.request.blobs.is_empty()
+                    || !encode.request.plan.embed_rows.is_empty()
+                    || encode_modality(&encode.request.plan) != candidate_modality
+            })
         {
             return false;
         }
         let requests = current
             .iter()
-            .map(|encode| encode.request.plan.image_anchor_rows.len())
+            .map(|encode| encode_media_count(&encode.request.plan))
             .sum::<usize>()
-            + candidate.plan.image_anchor_rows.len();
+            + encode_media_count(&candidate.plan);
         let tokens = current
             .iter()
             .map(|encode| encode.request.plan.token_ids.len())
@@ -1353,6 +1892,98 @@ impl ExecutorActor {
         Ok(())
     }
 
+    fn authorize_blob(
+        &mut self,
+        client_id: ClientId,
+        reservation_id: u64,
+        bytes: u64,
+    ) -> std::result::Result<(), RemoteError> {
+        self.validate_client_ready(client_id)?;
+        let client = &self.clients[&client_id];
+        if reservation_id == 0 || client.encode_reservations.contains_key(&reservation_id) {
+            return Err(invalid("encode reservation id is invalid or duplicated"));
+        }
+        if client.encode_reservations.len() >= MAX_CLIENT_BLOB_FETCHES as usize
+            || client
+                .blob_bytes
+                .checked_add(bytes)
+                .is_none_or(|total| total > MAX_ENCODE_BLOB_BYTES)
+            || self.blob_fetches >= MAX_GLOBAL_BLOB_FETCHES
+            || self
+                .blob_bytes
+                .checked_add(bytes)
+                .is_none_or(|total| total > MAX_GLOBAL_BLOB_BYTES)
+        {
+            return Err(exhausted("encode blob fetch admission limit reached"));
+        }
+        let client = self.clients.get_mut(&client_id).expect("client exists");
+        client.encode_reservations.insert(reservation_id, bytes);
+        client.blob_bytes += bytes;
+        self.blob_fetches += 1;
+        self.blob_bytes += bytes;
+        Ok(())
+    }
+
+    fn authorize_blob_command(
+        &mut self,
+        client_id: ClientId,
+        reservation_id: u64,
+        bytes: u64,
+        reply: oneshot::Sender<std::result::Result<(), RemoteError>>,
+    ) {
+        let result = self.authorize_blob(client_id, reservation_id, bytes);
+        if reply.send(result.clone()).is_err() && result.is_ok() {
+            self.release_blob(client_id, reservation_id);
+        }
+    }
+
+    fn accept_encode_admission(
+        &mut self,
+        client_id: ClientId,
+        admission: EncodeAdmission,
+    ) -> std::result::Result<u64, RemoteError> {
+        match admission {
+            EncodeAdmission::Acquire {
+                reservation_id,
+                bytes,
+            } => {
+                self.authorize_blob(client_id, reservation_id, bytes)?;
+                Ok(reservation_id)
+            }
+            EncodeAdmission::Owned(reservation_id) => {
+                if let Err(error) = self.validate_client_ready(client_id) {
+                    self.release_blob(client_id, reservation_id);
+                    Err(error)
+                } else if !self.clients[&client_id]
+                    .encode_reservations
+                    .contains_key(&reservation_id)
+                {
+                    Err(invalid("encode reservation is no longer active"))
+                } else {
+                    Ok(reservation_id)
+                }
+            }
+            EncodeAdmission::None => Err(invalid(
+                "encode request reached the actor without admission",
+            )),
+        }
+    }
+
+    fn release_blob(&mut self, client_id: ClientId, reservation_id: u64) {
+        let Some(client) = self.clients.get_mut(&client_id) else {
+            return;
+        };
+        let Some(bytes) = client.encode_reservations.remove(&reservation_id) else {
+            return;
+        };
+        client.blob_bytes -= bytes;
+        self.blob_fetches -= 1;
+        self.blob_bytes -= bytes;
+        if client.disconnecting && client.inflight == 0 && client.encode_reservations.is_empty() {
+            self.cleanup_client(client_id);
+        }
+    }
+
     fn copy_kv(
         &mut self,
         client_id: ClientId,
@@ -1360,9 +1991,12 @@ impl ExecutorActor {
         reply: oneshot::Sender<std::result::Result<ExecutorResponse, RemoteError>>,
         handle: ExecutorCoreHandle,
     ) {
-        let grant = self.clients[&client_id]
-            .grant
-            .expect("hello established a grant");
+        let Some(grant) = self.clients[&client_id].grant else {
+            let _ = reply.send(Err(unsupported(
+                "encode-only executors do not expose KV pages",
+            )));
+            return;
+        };
         let out_of_grant = plan
             .src_page_ids
             .iter()
@@ -1409,13 +2043,16 @@ impl ExecutorActor {
     fn encode_group(&mut self, requests: Vec<QueuedEncode>, handle: ExecutorCoreHandle) {
         let mut valid = Vec::with_capacity(requests.len());
         for request in requests {
-            let validation = if request.request.plan.embed_rows.is_empty() {
+            let validation = if !request.request.blobs.is_empty() {
+                Err(invalid("encode blobs were not hydrated by the RPC edge"))
+            } else if request.request.plan.embed_rows.is_empty() {
                 validate_raw_encode_plan(&request.request.plan, self.capabilities.hidden_size)
             } else {
                 validate_embeddings(&request.request.plan)
             };
             if let Err(error) = validation {
                 let _ = request.reply.send(Err(error));
+                self.release_blob(request.client_id, request.reservation_id);
             } else {
                 valid.push(request);
             }
@@ -1424,7 +2061,6 @@ impl ExecutorActor {
             return;
         }
         if valid.len() == 1
-            || self.backend.kind() == "dummy"
             || valid
                 .iter()
                 .any(|request| !request.request.plan.embed_rows.is_empty())
@@ -1433,6 +2069,7 @@ impl ExecutorActor {
                 self.encode_one(
                     request.client_id,
                     request.request,
+                    request.reservation_id,
                     request.reply,
                     handle.clone(),
                 );
@@ -1445,19 +2082,42 @@ impl ExecutorActor {
                 let _ = request.reply.send(Err(unsupported(
                     "this backend does not expose standalone media encoding",
                 )));
+                self.release_blob(request.client_id, request.reservation_id);
             }
             return;
         }
 
         let hidden = self.capabilities.hidden_size as usize;
-        let total_pixel_bytes = valid.iter().try_fold(0usize, |total, request| {
-            total.checked_add(request.request.plan.image_pixels.len())
+        let modality = encode_modality(&valid[0].request.plan);
+        if !matches!(
+            modality,
+            Some(EncodeModality::Image | EncodeModality::Audio)
+        ) || valid
+            .iter()
+            .any(|request| encode_modality(&request.request.plan) != modality)
+        {
+            for request in valid {
+                self.encode_one(
+                    request.client_id,
+                    request.request,
+                    request.reservation_id,
+                    request.reply,
+                    handle.clone(),
+                );
+            }
+            return;
+        }
+        let total_payload_bytes = valid.iter().try_fold(0usize, |total, request| {
+            total
+                .checked_add(request.request.plan.image_pixels.len())
+                .and_then(|total| total.checked_add(request.request.plan.audio_features.len()))
         });
-        if !total_pixel_bytes.is_some_and(|bytes| u32::try_from(bytes).is_ok()) {
+        if !total_payload_bytes.is_some_and(|bytes| u32::try_from(bytes).is_ok()) {
             for request in valid {
                 let _ = request
                     .reply
                     .send(Err(invalid("coalesced media payload is too large")));
+                self.release_blob(request.client_id, request.reservation_id);
             }
             return;
         }
@@ -1465,53 +2125,107 @@ impl ExecutorActor {
             .iter()
             .map(|request| request.request.plan.token_ids.len())
             .sum::<usize>();
-        let Some(output_bytes) = total_max_rows
-            .checked_mul(hidden)
-            .and_then(|elements| elements.checked_mul(2))
-        else {
+        let mut capacities = Vec::with_capacity(valid.len());
+        let mut output_bytes = 0usize;
+        let mut capacity_error = None;
+        for request in &valid {
+            match encode_output_buffer(
+                hidden,
+                request.request.plan.token_ids.len(),
+                encode_media_count(&request.request.plan),
+            ) {
+                Ok((capacity_rows, bytes)) => {
+                    let Some(total) = output_bytes.checked_add(bytes) else {
+                        capacity_error = Some(invalid("coalesced media output size overflow"));
+                        break;
+                    };
+                    output_bytes = total;
+                    capacities.push(capacity_rows);
+                }
+                Err(error) => {
+                    capacity_error = Some(error);
+                    break;
+                }
+            }
+        }
+        if let Some(error) = capacity_error {
             for request in valid {
-                let _ = request
-                    .reply
-                    .send(Err(invalid("media encode output size overflow")));
+                let _ = request.reply.send(Err(error.clone()));
+                self.release_blob(request.client_id, request.reservation_id);
             }
             return;
-        };
+        }
+        if output_bytes > MAX_ENCODE_RESPONSE_BYTES * MAX_GLOBAL_BLOB_FETCHES as usize {
+            let error = exhausted("coalesced media output exceeds the executor limit");
+            for request in valid {
+                let _ = request.reply.send(Err(error.clone()));
+                self.release_blob(request.client_id, request.reservation_id);
+            }
+            return;
+        }
 
-        let mut encode = pie_driver_abi::MediaEncodePlan {
-            image_pixel_indptr: vec![0],
-            ..Default::default()
-        };
+        let mut encode = pie_driver_abi::MediaEncodePlan::default();
+        match modality {
+            Some(EncodeModality::Image) => encode.image_pixel_indptr.push(0),
+            Some(EncodeModality::Audio) => encode.audio_feature_indptr.push(0),
+            _ => unreachable!("single-modality coalescing was checked"),
+        }
         let mut partitions = Vec::with_capacity(valid.len());
-        for request in valid {
+        for (request, capacity_rows) in valid.into_iter().zip(capacities) {
             let plan = request.request.plan;
-            let image_start = encode.image_anchor_rows.len();
-            let image_count = plan.image_anchor_rows.len();
-            let pixel_base = encode.image_pixels.len() as u32;
-            encode.image_grids.extend(plan.image_grids);
-            encode.image_pixels.extend(plan.image_pixels);
-            encode.image_pixel_indptr.extend(
-                plan.image_pixel_indptr
-                    .into_iter()
-                    .skip(1)
-                    .map(|offset| pixel_base + offset),
-            );
-            encode
-                .image_patch_positions
-                .extend(plan.image_patch_positions);
-            encode
-                .image_anchor_rows
-                .extend(plan.image_anchor_rows.iter().copied());
+            let (media_start, media_count, anchors) = match modality {
+                Some(EncodeModality::Image) => {
+                    let start = encode.image_anchor_rows.len();
+                    let count = plan.image_anchor_rows.len();
+                    let pixel_base = encode.image_pixels.len() as u32;
+                    encode.image_grids.extend(plan.image_grids);
+                    encode.image_pixels.extend(plan.image_pixels);
+                    encode.image_pixel_indptr.extend(
+                        plan.image_pixel_indptr
+                            .into_iter()
+                            .skip(1)
+                            .map(|offset| pixel_base + offset),
+                    );
+                    encode
+                        .image_patch_positions
+                        .extend(plan.image_patch_positions);
+                    encode
+                        .image_anchor_rows
+                        .extend(plan.image_anchor_rows.iter().copied());
+                    (start, count, plan.image_anchor_rows)
+                }
+                Some(EncodeModality::Audio) => {
+                    let start = encode.audio_anchor_rows.len();
+                    let count = plan.audio_anchor_rows.len();
+                    let feature_base = encode.audio_features.len() as u32;
+                    encode.audio_features.extend(plan.audio_features);
+                    encode.audio_feature_indptr.extend(
+                        plan.audio_feature_indptr
+                            .into_iter()
+                            .skip(1)
+                            .map(|offset| feature_base + offset),
+                    );
+                    encode
+                        .audio_anchor_rows
+                        .extend(plan.audio_anchor_rows.iter().copied());
+                    (start, count, plan.audio_anchor_rows)
+                }
+                _ => unreachable!("single-modality coalescing was checked"),
+            };
             partitions.push(EncodePartition {
                 client_id: request.client_id,
-                image_start,
-                image_count,
+                media_start,
+                media_count,
                 max_rows: plan.token_ids.len(),
-                anchors: plan.image_anchor_rows,
+                anchors,
+                capacity_rows,
+                reservation_id: request.reservation_id,
                 reply: request.reply,
             });
         }
         encode.output_rows = vec![0; output_bytes];
-        encode.output_row_indptr = vec![0; encode.image_anchor_rows.len() + 1];
+        encode.output_row_indptr =
+            vec![0; encode.image_anchor_rows.len() + encode.audio_anchor_rows.len() + 1];
 
         let completion = match self.backend.encode(&mut encode) {
             Ok(completion) => completion,
@@ -1522,6 +2236,7 @@ impl ExecutorActor {
                         RemoteErrorKind::Driver,
                         error.clone(),
                     )));
+                    self.release_blob(partition.client_id, partition.reservation_id);
                 }
                 return;
             }
@@ -1531,6 +2246,7 @@ impl ExecutorActor {
         }
         tokio::spawn(async move {
             let completion_error = completion.await.err().map(|error| error.to_string());
+            let output_capacity_rows = encode.output_rows.len() / (hidden * 2);
             let boundaries_valid = completion_error.is_none()
                 && encode.output_row_indptr.first().copied() == Some(0)
                 && encode
@@ -1541,7 +2257,9 @@ impl ExecutorActor {
                     .output_row_indptr
                     .last()
                     .copied()
-                    .is_some_and(|rows| rows as usize <= total_max_rows);
+                    .is_some_and(|rows| {
+                        rows as usize <= total_max_rows && rows as usize <= output_capacity_rows
+                    });
 
             for partition in partitions {
                 let result = if let Some(error) = &completion_error {
@@ -1551,35 +2269,51 @@ impl ExecutorActor {
                         "driver returned malformed embedding row boundaries",
                     ))
                 } else {
-                    let first = partition.image_start;
-                    let last = first + partition.image_count;
+                    let first = partition.media_start;
+                    let last = first + partition.media_count;
                     let row_start = encode.output_row_indptr[first] as usize;
                     let row_end = encode.output_row_indptr[last] as usize;
-                    if row_end - row_start > partition.max_rows {
+                    if row_end - row_start > partition.max_rows
+                        || row_end - row_start > partition.capacity_rows
+                    {
                         Err(invalid(
                             "driver returned more embedding rows than request placeholders",
                         ))
                     } else {
                         let byte_start = row_start * hidden * 2;
                         let byte_end = row_end * hidden * 2;
-                        Ok(ExecutorResponse::Embeddings(
-                            pie_driver_abi::RemoteEmbeddings {
-                                rows: encode.output_rows[byte_start..byte_end].to_vec(),
-                                indptr: encode.output_row_indptr[first..=last]
-                                    .iter()
-                                    .map(|row| (row - row_start as u32) * hidden as u32 * 2)
-                                    .collect(),
-                                shapes: encode.output_row_indptr[first..=last]
-                                    .windows(2)
-                                    .flat_map(|window| [window[1] - window[0], hidden as u32])
-                                    .collect(),
-                                dtypes: vec![2; partition.image_count],
-                                anchor_rows: partition.anchors,
-                            },
-                        ))
+                        let embeddings = pie_driver_abi::RemoteEmbeddings {
+                            rows: encode.output_rows[byte_start..byte_end].to_vec(),
+                            indptr: encode.output_row_indptr[first..=last]
+                                .iter()
+                                .map(|row| (row - row_start as u32) * hidden as u32 * 2)
+                                .collect(),
+                            shapes: encode.output_row_indptr[first..=last]
+                                .windows(2)
+                                .flat_map(|window| [window[1] - window[0], hidden as u32])
+                                .collect(),
+                            dtypes: vec![2; partition.media_count],
+                            anchor_rows: partition.anchors,
+                        };
+                        if remote_embeddings_bytes(&embeddings)
+                            .is_none_or(|bytes| bytes > MAX_ENCODE_RESPONSE_BYTES)
+                        {
+                            Err(exhausted(
+                                "media encode response exceeds the executor limit",
+                            ))
+                        } else {
+                            Ok(ExecutorResponse::Embeddings(embeddings))
+                        }
                     }
                 };
                 let _ = partition.reply.send(result);
+                let _ = handle
+                    .tx
+                    .send(Command::ReleaseBlob {
+                        client_id: partition.client_id,
+                        reservation_id: partition.reservation_id,
+                    })
+                    .await;
                 let _ = handle
                     .tx
                     .send(Command::Retired {
@@ -1594,11 +2328,27 @@ impl ExecutorActor {
         &mut self,
         client_id: ClientId,
         request: pie_driver_abi::RemoteEncode,
+        reservation_id: u64,
         reply: oneshot::Sender<std::result::Result<ExecutorResponse, RemoteError>>,
         handle: ExecutorCoreHandle,
     ) {
         let plan = request.plan;
         if !plan.embed_rows.is_empty() {
+            if embedding_payload_bytes(
+                plan.embed_rows.len(),
+                plan.embed_indptr.len(),
+                plan.embed_shapes.len(),
+                plan.embed_dtypes.len(),
+                plan.embed_anchor_rows.len(),
+            )
+            .is_none_or(|bytes| bytes > MAX_ENCODE_RESPONSE_BYTES)
+            {
+                let _ = reply.send(Err(exhausted(
+                    "precomputed embedding response exceeds the executor limit",
+                )));
+                self.release_blob(client_id, reservation_id);
+                return;
+            }
             let response = validate_embeddings(&plan).map(|()| {
                 ExecutorResponse::Embeddings(pie_driver_abi::RemoteEmbeddings {
                     rows: plan.embed_rows,
@@ -1609,52 +2359,46 @@ impl ExecutorActor {
                 })
             });
             let _ = reply.send(response);
-            return;
-        }
-        if self.backend.kind() == "dummy" {
-            let rows = plan.token_ids.len().max(1);
-            let mut bytes = Vec::with_capacity(rows * std::mem::size_of::<u16>());
-            for row in 0..rows {
-                let value = plan.token_ids.get(row).copied().unwrap_or_default() as u16;
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-            let _ = reply.send(Ok(ExecutorResponse::Embeddings(
-                pie_driver_abi::RemoteEmbeddings {
-                    rows: bytes,
-                    indptr: vec![0, (rows * std::mem::size_of::<u16>()) as u32],
-                    shapes: vec![rows as u32, 1],
-                    dtypes: vec![2],
-                    anchor_rows: vec![plan.image_anchor_rows.first().copied().unwrap_or(0)],
-                },
-            )));
+            self.release_blob(client_id, reservation_id);
             return;
         }
         if !self.capabilities.supports_media_encode
             || self.capabilities.hidden_size == 0
-            || plan.image_anchor_rows.is_empty()
+            || encode_media_count(&plan) == 0
             || plan.token_ids.is_empty()
         {
             let _ = reply.send(Err(unsupported(
                 "this backend does not expose standalone media encoding",
             )));
+            self.release_blob(client_id, reservation_id);
             return;
         }
         let hidden = self.capabilities.hidden_size as usize;
         let max_rows = plan.token_ids.len();
-        let Some(output_bytes) = max_rows
-            .checked_mul(hidden)
-            .and_then(|elements| elements.checked_mul(2))
-        else {
-            let _ = reply.send(Err(invalid("media encode output size overflow")));
-            return;
-        };
-        let anchors = plan.image_anchor_rows.clone();
+        let anchors = plan
+            .image_anchor_rows
+            .iter()
+            .chain(&plan.audio_anchor_rows)
+            .copied()
+            .collect::<Vec<_>>();
+        let (capacity_rows, output_bytes) =
+            match encode_output_buffer(hidden, max_rows, anchors.len()) {
+                Ok(capacity) => capacity,
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    self.release_blob(client_id, reservation_id);
+                    return;
+                }
+            };
         let mut encode = pie_driver_abi::MediaEncodePlan {
             image_grids: plan.image_grids,
             image_pixels: plan.image_pixels,
             image_pixel_indptr: plan.image_pixel_indptr,
             image_patch_positions: plan.image_patch_positions,
-            image_anchor_rows: anchors.clone(),
+            image_anchor_rows: plan.image_anchor_rows,
+            audio_features: plan.audio_features,
+            audio_feature_indptr: plan.audio_feature_indptr,
+            audio_anchor_rows: plan.audio_anchor_rows,
             output_rows: vec![0; output_bytes],
             output_row_indptr: vec![0; anchors.len() + 1],
         };
@@ -1662,6 +2406,7 @@ impl ExecutorActor {
             Ok(completion) => completion,
             Err(error) => {
                 let _ = reply.send(Err(driver_error(error)));
+                self.release_blob(client_id, reservation_id);
                 return;
             }
         };
@@ -1678,7 +2423,9 @@ impl ExecutorActor {
                             .output_row_indptr
                             .last()
                             .copied()
-                            .is_some_and(|rows| rows as usize <= max_rows);
+                            .is_some_and(|rows| {
+                                rows as usize <= max_rows && rows as usize <= capacity_rows
+                            });
                     if !valid {
                         Err(invalid(
                             "driver returned malformed embedding row boundaries",
@@ -1686,28 +2433,42 @@ impl ExecutorActor {
                     } else {
                         let rows = *encode.output_row_indptr.last().unwrap() as usize;
                         encode.output_rows.truncate(rows * hidden * 2);
-                        Ok(ExecutorResponse::Embeddings(
-                            pie_driver_abi::RemoteEmbeddings {
-                                rows: encode.output_rows,
-                                indptr: encode
-                                    .output_row_indptr
-                                    .iter()
-                                    .map(|row| row * (hidden as u32) * 2)
-                                    .collect(),
-                                shapes: encode
-                                    .output_row_indptr
-                                    .windows(2)
-                                    .flat_map(|window| [window[1] - window[0], hidden as u32])
-                                    .collect(),
-                                dtypes: vec![2; anchors.len()],
-                                anchor_rows: anchors,
-                            },
-                        ))
+                        let embeddings = pie_driver_abi::RemoteEmbeddings {
+                            rows: encode.output_rows,
+                            indptr: encode
+                                .output_row_indptr
+                                .iter()
+                                .map(|row| row * (hidden as u32) * 2)
+                                .collect(),
+                            shapes: encode
+                                .output_row_indptr
+                                .windows(2)
+                                .flat_map(|window| [window[1] - window[0], hidden as u32])
+                                .collect(),
+                            dtypes: vec![2; anchors.len()],
+                            anchor_rows: anchors,
+                        };
+                        if remote_embeddings_bytes(&embeddings)
+                            .is_none_or(|bytes| bytes > MAX_ENCODE_RESPONSE_BYTES)
+                        {
+                            Err(exhausted(
+                                "media encode response exceeds the executor limit",
+                            ))
+                        } else {
+                            Ok(ExecutorResponse::Embeddings(embeddings))
+                        }
                     }
                 }
                 Err(error) => Err(driver_error(error)),
             };
             let _ = reply.send(result);
+            let _ = handle
+                .tx
+                .send(Command::ReleaseBlob {
+                    client_id,
+                    reservation_id,
+                })
+                .await;
             let _ = handle.tx.send(Command::Retired { client_id }).await;
         });
     }
@@ -1916,7 +2677,7 @@ impl ExecutorActor {
             return;
         };
         client.inflight = client.inflight.saturating_sub(1);
-        if client.disconnecting && client.inflight == 0 {
+        if client.disconnecting && client.inflight == 0 && client.encode_reservations.is_empty() {
             self.cleanup_client(client_id);
         }
     }
@@ -1926,7 +2687,7 @@ impl ExecutorActor {
             return;
         };
         client.disconnecting = true;
-        if client.inflight == 0 {
+        if client.inflight == 0 && client.encode_reservations.is_empty() {
             self.cleanup_client(client_id);
         }
     }
@@ -1961,6 +2722,10 @@ impl ExecutorActor {
                 .leased_pages
                 .fetch_sub(grant.num_pages, Ordering::Relaxed);
         }
+        self.blob_fetches = self
+            .blob_fetches
+            .saturating_sub(client.encode_reservations.len() as u32);
+        self.blob_bytes = self.blob_bytes.saturating_sub(client.blob_bytes);
     }
 }
 
@@ -2271,33 +3036,83 @@ fn validate_embeddings(plan: &pie_driver_abi::LaunchPlan) -> std::result::Result
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EncodeModality {
+    Image,
+    Audio,
+    Mixed,
+}
+
+fn encode_modality(plan: &pie_driver_abi::LaunchPlan) -> Option<EncodeModality> {
+    match (
+        !plan.image_anchor_rows.is_empty(),
+        !plan.audio_anchor_rows.is_empty(),
+    ) {
+        (true, false) => Some(EncodeModality::Image),
+        (false, true) => Some(EncodeModality::Audio),
+        (true, true) => Some(EncodeModality::Mixed),
+        (false, false) => None,
+    }
+}
+
+fn encode_media_count(plan: &pie_driver_abi::LaunchPlan) -> usize {
+    plan.image_anchor_rows.len() + plan.audio_anchor_rows.len()
+}
+
 fn validate_raw_encode_plan(
     plan: &pie_driver_abi::LaunchPlan,
     hidden_size: u32,
 ) -> std::result::Result<(), RemoteError> {
     let images = plan.image_anchor_rows.len();
+    let clips = plan.audio_anchor_rows.len();
     if hidden_size == 0
         || plan.token_ids.is_empty()
-        || images == 0
-        || plan.image_grids.len() != images.saturating_mul(3)
-        || plan.image_pixel_indptr.len() != images + 1
-        || plan.image_pixel_indptr.first().copied() != Some(0)
-        || plan.image_pixel_indptr.last().copied() != u32::try_from(plan.image_pixels.len()).ok()
-        || plan.image_pixels.is_empty()
-        || plan.image_pixels.len() % std::mem::size_of::<f32>() != 0
-        || plan.image_patch_positions.is_empty()
-        || plan.image_patch_positions.len() % 2 != 0
-        || !plan.image_pixel_indptr.windows(2).all(|window| {
-            window[0] <= window[1]
-                && window[0] % std::mem::size_of::<f32>() as u32 == 0
-                && window[1] % std::mem::size_of::<f32>() as u32 == 0
-        })
+        || images + clips == 0
         || plan
             .image_anchor_rows
             .iter()
+            .chain(&plan.audio_anchor_rows)
             .any(|&row| row as usize >= plan.token_ids.len())
-        || !plan.audio_features.is_empty()
     {
+        return Err(invalid("media encode plan is malformed or unsupported"));
+    }
+    let images_valid = if images == 0 {
+        plan.image_grids.is_empty()
+            && plan.image_pixels.is_empty()
+            && plan.image_pixel_indptr.is_empty()
+            && plan.image_patch_positions.is_empty()
+    } else {
+        plan.image_grids.len() == images.saturating_mul(3)
+            && plan.image_pixel_indptr.len() == images + 1
+            && plan.image_pixel_indptr.first().copied() == Some(0)
+            && plan.image_pixel_indptr.last().copied()
+                == u32::try_from(plan.image_pixels.len()).ok()
+            && !plan.image_pixels.is_empty()
+            && plan.image_pixels.len() % std::mem::size_of::<f32>() == 0
+            && !plan.image_patch_positions.is_empty()
+            && plan.image_patch_positions.len() % 2 == 0
+            && plan.image_pixel_indptr.windows(2).all(|window| {
+                window[0] <= window[1]
+                    && window[0] % std::mem::size_of::<f32>() as u32 == 0
+                    && window[1] % std::mem::size_of::<f32>() as u32 == 0
+            })
+    };
+    let audio_valid = if clips == 0 {
+        plan.audio_features.is_empty() && plan.audio_feature_indptr.is_empty()
+    } else {
+        plan.audio_feature_indptr.len() == clips + 1
+            && plan.audio_feature_indptr.first().copied() == Some(0)
+            && plan.audio_feature_indptr.last().copied()
+                == u32::try_from(plan.audio_features.len()).ok()
+            && !plan.audio_features.is_empty()
+            && plan.audio_features.len() % std::mem::size_of::<f32>() == 0
+            && plan.audio_feature_indptr.windows(2).all(|window| {
+                window[0] < window[1]
+                    && window[0] % std::mem::size_of::<f32>() as u32 == 0
+                    && window[1] % std::mem::size_of::<f32>() as u32 == 0
+            })
+    };
+    if !images_valid || !audio_valid {
         return Err(invalid("media encode plan is malformed or unsupported"));
     }
     Ok(())
@@ -2324,6 +3139,10 @@ fn incompatible(message: impl Into<String>) -> RemoteError {
 
 fn unsupported(message: impl Into<String>) -> RemoteError {
     RemoteError::new(RemoteErrorKind::Unsupported, message)
+}
+
+fn exhausted(message: impl Into<String>) -> RemoteError {
+    RemoteError::new(RemoteErrorKind::ResourceExhausted, message)
 }
 
 fn disconnected(message: impl Into<String>) -> RemoteError {
@@ -2467,6 +3286,49 @@ mod tests {
         }
     }
 
+    #[test]
+    fn blob_fetch_admission_is_bounded_per_client() {
+        let (mut drivers, model, _) = fixture(1, 0);
+        let group = drivers.groups.pop().unwrap();
+        let kv_handle = group.backend.export_kv_handle();
+        let stats = Arc::new(ExecutorStats::default());
+        let mut actor =
+            ExecutorActor::new(group.backend, group.caps, model, kv_handle, 1, stats, None);
+        actor.clients.insert(
+            1,
+            ClientState {
+                hello: true,
+                ..Default::default()
+            },
+        );
+        let (cancelled, receiver) = oneshot::channel();
+        drop(receiver);
+        actor.authorize_blob_command(1, 9, 16, cancelled);
+        assert_eq!(actor.blob_fetches, 0);
+        assert_eq!(actor.blob_bytes, 0);
+        actor.authorize_blob(1, 10, 16).unwrap();
+        actor.authorize_blob(1, 11, 16).unwrap();
+        let error = actor.authorize_blob(1, 12, 16).unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::ResourceExhausted);
+        actor.release_blob(1, 10);
+        actor.release_blob(1, 11);
+        assert_eq!(actor.blob_fetches, 0);
+        assert_eq!(actor.blob_bytes, 0);
+        let (capacity_rows, bytes) = encode_output_buffer(2560, 1_639, 1).unwrap();
+        assert!(capacity_rows > 0);
+        assert!(bytes < MAX_ENCODE_RESPONSE_BYTES);
+        let (_, near_limit) = encode_output_buffer(2560, 10_000, 1).unwrap();
+        assert!(near_limit.checked_mul(2).unwrap() > MAX_ENCODE_RESPONSE_BYTES);
+        assert!(
+            near_limit.checked_mul(2).unwrap()
+                <= MAX_ENCODE_RESPONSE_BYTES * MAX_GLOBAL_BLOB_FETCHES as usize
+        );
+        assert!(
+            embedding_payload_bytes(900_000, 450_001, 900_000, 450_000, 450_000)
+                .is_some_and(|bytes| bytes > MAX_ENCODE_RESPONSE_BYTES)
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn multi_client_rpc_mints_distinct_instances_and_executes() {
         let (drivers, model, layout) = fixture(2, 0);
@@ -2505,15 +3367,16 @@ mod tests {
                     image_anchor_rows: vec![0],
                     ..Default::default()
                 },
+                blobs: Vec::new(),
             }),
         )
         .await
         .unwrap() else {
             panic!("embedding response");
         };
-        assert_eq!(embeddings.shapes, vec![2, 1]);
+        assert_eq!(embeddings.shapes, vec![1, 1]);
         assert_eq!(embeddings.dtypes, vec![2]);
-        assert_eq!(embeddings.rows.len(), 4);
+        assert_eq!(embeddings.rows.len(), 2);
 
         let registration = empty_program();
         let ExecutorResponse::ProgramRegistered(program_a) =
@@ -2617,6 +3480,21 @@ mod tests {
         assert_eq!(error.kind, RemoteErrorKind::InvalidRequest);
         let error = rpc(
             &bad,
+            ExecutorRequest::Encode(RemoteEncode {
+                plan: LaunchPlan::default(),
+                blobs: vec![RemoteMediaBlob {
+                    kind: RemoteMediaKind::ImagePixels,
+                    hash: [1; 32],
+                    size: 4,
+                    origin: "http://127.0.0.1:1".to_string(),
+                }],
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::InvalidRequest);
+        let error = rpc(
+            &bad,
             ExecutorRequest::Hello(HelloRequest {
                 wire_version: REMOTE_WIRE_VERSION + 1,
                 client_nonce: 1,
@@ -2664,6 +3542,30 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(error.kind, RemoteErrorKind::ResourceExhausted);
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn idle_connections_release_accept_slots_after_hello_timeout() {
+        let (drivers, model, layout) = fixture(1, 0);
+        let server = ExecutorServer::bind("127.0.0.1:0", drivers, model.clone(), 1)
+            .await
+            .unwrap();
+        let address = server.endpoint().parse::<std::net::SocketAddr>().unwrap();
+        let mut idle = Vec::new();
+        for _ in 0..3 {
+            idle.push(tokio::net::TcpStream::connect(address).await.unwrap());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let (client, local_ip) = connect_with_local_ip(server.endpoint()).await.unwrap();
+        assert!(local_ip.is_loopback());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            hello(&client, &model, &layout, 99),
+        )
+        .await
+        .expect("Hello remained blocked behind idle sockets");
+        drop(idle);
         server.shutdown().await;
     }
 
@@ -2933,6 +3835,326 @@ mod tests {
             launch_calls < 8,
             "queued cross-client launches were not coalesced: {launch_calls}"
         );
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn dequeue_coalesces_encode_requests_without_kv_grants() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (drivers, mut model, layout) = fixture_with_log(4, 10, Some(Arc::clone(&log)));
+        model.component = ModelComponent::Encode;
+        let server = ExecutorServer::bind("127.0.0.1:0", drivers, model.clone(), 4)
+            .await
+            .unwrap();
+        let mut clients = Vec::new();
+        for nonce in 1..=4 {
+            let client = connect(server.endpoint()).await.unwrap();
+            let response = hello(&client, &model, &layout, nonce).await;
+            assert_eq!(response.grant.num_pages, 0);
+            assert!(response.peer_conn.handle.is_none());
+            clients.push(client);
+        }
+        log.lock().unwrap().clear();
+        let barrier = Arc::new(tokio::sync::Barrier::new(clients.len()));
+        let encodes = clients
+            .into_iter()
+            .enumerate()
+            .map(|(index, client)| {
+                let barrier = Arc::clone(&barrier);
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    rpc(
+                        &client,
+                        ExecutorRequest::Encode(pie_driver_abi::RemoteEncode {
+                            plan: LaunchPlan {
+                                token_ids: vec![index as u32],
+                                image_grids: vec![1, 1, 1],
+                                image_pixels: 1.0f32.to_le_bytes().to_vec(),
+                                image_pixel_indptr: vec![0, 4],
+                                image_patch_positions: vec![0, 0],
+                                image_anchor_rows: vec![0],
+                                ..Default::default()
+                            },
+                            blobs: Vec::new(),
+                        }),
+                    )
+                    .await
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut expected_rows = None;
+        for encode in encodes {
+            let response = encode.await.unwrap().unwrap();
+            let ExecutorResponse::Embeddings(embeddings) = response else {
+                panic!("embedding response");
+            };
+            assert_eq!(embeddings.shapes, vec![1, 1]);
+            assert_eq!(embeddings.dtypes, vec![2]);
+            assert_eq!(embeddings.rows.len(), 2);
+            if let Some(expected) = &expected_rows {
+                assert_eq!(&embeddings.rows, expected);
+            } else {
+                expected_rows = Some(embeddings.rows);
+            }
+        }
+        let encode_calls = log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|operation| operation.as_str() == "encode")
+            .count();
+        assert!(
+            encode_calls < 4,
+            "queued cross-client encodes were not coalesced: {encode_calls}"
+        );
+        server.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn oversized_encode_media_uses_content_addressed_pull() {
+        let (drivers, mut model, layout) = fixture(1, 0);
+        model.component = ModelComponent::Encode;
+        let server = ExecutorServer::bind("127.0.0.1:0", drivers, model.clone(), 1)
+            .await
+            .unwrap();
+        let (client, blob_host) = connect_with_local_ip(server.endpoint()).await.unwrap();
+        let response = hello(&client, &model, &layout, 91).await;
+        assert_eq!(response.grant.num_pages, 0);
+        let overflow = connect(server.endpoint()).await.unwrap();
+        let error = rpc(
+            &overflow,
+            ExecutorRequest::Hello(HelloRequest {
+                wire_version: REMOTE_WIRE_VERSION,
+                client_nonce: 92,
+                model: model.clone(),
+                kv_layout: layout.clone(),
+                peer_conn: None,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::ResourceExhausted);
+        drop(overflow);
+        let error = rpc(
+            &client,
+            ExecutorRequest::CopyKv(pie_driver_abi::KvCopyPlan::default()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::Unsupported);
+        assert!(matches!(
+            rpc(&client, ExecutorRequest::LoadedModel).await.unwrap(),
+            ExecutorResponse::LoadedModel(true)
+        ));
+        let oversized_embeddings = MAX_ENCODE_RESPONSE_BYTES + 2;
+        let error = rpc(
+            &client,
+            ExecutorRequest::Encode(RemoteEncode {
+                plan: LaunchPlan {
+                    embed_rows: vec![0; oversized_embeddings],
+                    embed_indptr: vec![0, oversized_embeddings as u32],
+                    embed_shapes: vec![(oversized_embeddings / 2) as u32, 1],
+                    embed_dtypes: vec![2],
+                    embed_anchor_rows: vec![0],
+                    ..Default::default()
+                },
+                blobs: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::ResourceExhausted);
+
+        let partner = pie_engine::offload::register_partner(
+            991,
+            91,
+            None::<usize>,
+            pie_engine::offload::PartnerRole::Encode,
+            1,
+            RemoteTransferKind::Inline,
+            Some(client),
+        );
+        partner.set_blob_host(blob_host);
+        let payload_bytes = 8 * 1024 * 1024;
+        let embeddings = partner
+            .encode(LaunchPlan {
+                token_ids: vec![0],
+                image_grids: vec![1, 1, 1],
+                image_pixels: vec![0x5a; payload_bytes],
+                image_pixel_indptr: vec![0, payload_bytes as u32],
+                image_patch_positions: vec![0, 0],
+                image_anchor_rows: vec![0],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(embeddings.shapes, vec![1, 1]);
+        assert_eq!(embeddings.dtypes, vec![2]);
+        assert_eq!(embeddings.rows.len(), 2);
+        let restarted = partner
+            .encode(LaunchPlan {
+                token_ids: vec![0],
+                image_grids: vec![1, 1, 1],
+                image_pixels: vec![0x5a; payload_bytes],
+                image_pixel_indptr: vec![0, payload_bytes as u32],
+                image_patch_positions: vec![0, 0],
+                image_anchor_rows: vec![0],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(restarted.rows, embeddings.rows);
+
+        pie_engine::offload::remove_partner(991, pie_engine::offload::PartnerRole::Encode);
+        server.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn encode_blob_fetch_rejects_content_address_mismatch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 3\r\nconnection: close\r\n\r\nbad")
+                .await
+                .unwrap();
+        });
+        let error = fetch_encode_blob(
+            &RemoteMediaBlob {
+                kind: RemoteMediaKind::ImagePixels,
+                hash: *blake3::hash(b"good").as_bytes(),
+                size: 3,
+                origin,
+            },
+            "127.0.0.1".parse().unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::InvalidRequest);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn encode_blob_fetch_rejects_non_peer_origin() {
+        let error = fetch_encode_blob(
+            &RemoteMediaBlob {
+                kind: RemoteMediaKind::ImagePixels,
+                hash: [0; 32],
+                size: 4,
+                origin: "http://127.0.0.1:1".to_string(),
+            },
+            "127.0.0.2".parse().unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn encode_blob_fetch_accepts_ipv6_peer_authority() {
+        let error = fetch_encode_blob(
+            &RemoteMediaBlob {
+                kind: RemoteMediaKind::ImagePixels,
+                hash: [0; 32],
+                size: 4,
+                origin: "http://[::1]:1".to_string(),
+            },
+            "::1".parse().unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::Driver);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn cancelled_encodes_hold_admission_until_actor_retirement() {
+        let (drivers, mut model, layout) = fixture(1, 200);
+        model.component = ModelComponent::Encode;
+        let server = ExecutorServer::bind("127.0.0.1:0", drivers, model.clone(), 1)
+            .await
+            .unwrap();
+        let client = connect(server.endpoint()).await.unwrap();
+        hello(&client, &model, &layout, 1).await;
+        let request = || {
+            ExecutorRequest::Encode(RemoteEncode {
+                plan: LaunchPlan {
+                    token_ids: vec![0],
+                    image_grids: vec![1, 1, 1],
+                    image_pixels: 1.0f32.to_le_bytes().to_vec(),
+                    image_pixel_indptr: vec![0, 4],
+                    image_patch_positions: vec![0, 0],
+                    image_anchor_rows: vec![0],
+                    ..Default::default()
+                },
+                blobs: Vec::new(),
+            })
+        };
+        let blob_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blob_origin = format!("http://{}", blob_listener.local_addr().unwrap());
+        let slow_blob = tokio::spawn(async move {
+            let (stream, _) = blob_listener.accept().await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            drop(stream);
+        });
+        let mut context = tarpc::context::current();
+        context.deadline = std::time::Instant::now() + std::time::Duration::from_millis(10);
+        let cancelled_blob = client
+            .execute(
+                context,
+                ExecutorRequest::Encode(RemoteEncode {
+                    plan: LaunchPlan {
+                        token_ids: vec![0],
+                        image_grids: vec![1, 1, 1],
+                        image_pixel_indptr: vec![0, 4],
+                        image_patch_positions: vec![0, 0],
+                        image_anchor_rows: vec![0],
+                        ..Default::default()
+                    },
+                    blobs: vec![RemoteMediaBlob {
+                        kind: RemoteMediaKind::ImagePixels,
+                        hash: [1; 32],
+                        size: 4,
+                        origin: blob_origin,
+                    }],
+                }),
+            )
+            .await;
+        assert!(cancelled_blob.is_err());
+        slow_blob.abort();
+        let _ = slow_blob.await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+
+        let barrier = Arc::new(tokio::sync::Barrier::new(2));
+        let cancelled = (0..2)
+            .map(|_| {
+                let client = client.clone();
+                let barrier = Arc::clone(&barrier);
+                let request = request();
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    let mut context = tarpc::context::current();
+                    context.deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(10);
+                    client.execute(context, request).await
+                })
+            })
+            .collect::<Vec<_>>();
+        for call in cancelled {
+            assert!(call.await.unwrap().is_err());
+        }
+
+        let error = rpc(&client, request()).await.unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::ResourceExhausted);
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        assert!(matches!(
+            rpc(&client, request()).await.unwrap(),
+            ExecutorResponse::Embeddings(_)
+        ));
         server.shutdown().await;
     }
 }

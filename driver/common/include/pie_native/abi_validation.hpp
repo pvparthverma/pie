@@ -652,34 +652,76 @@ inline int validate_encode_desc(const PieEncodeDesc* desc) noexcept {
     status = validate_slice(
         desc->image_anchor_rows.ptr, desc->image_anchor_rows.len);
     if (status != PIE_STATUS_OK) return status;
+    status = validate_bytes(desc->audio_features);
+    if (status != PIE_STATUS_OK) return status;
+    status = validate_slice(
+        desc->audio_feature_indptr.ptr, desc->audio_feature_indptr.len);
+    if (status != PIE_STATUS_OK) return status;
+    status = validate_slice(
+        desc->audio_anchor_rows.ptr, desc->audio_anchor_rows.len);
+    if (status != PIE_STATUS_OK) return status;
     status = validate_slice(desc->output_rows.ptr, desc->output_rows.len);
     if (status != PIE_STATUS_OK) return status;
     status = validate_slice(
         desc->output_row_indptr.ptr, desc->output_row_indptr.len);
     if (status != PIE_STATUS_OK) return status;
     const std::size_t images = desc->image_anchor_rows.len;
-    if (images == 0 ||
-        desc->image_grids.len != images * 3 ||
-        desc->image_pixel_indptr.len != images + 1 ||
-        desc->output_row_indptr.len != images + 1 ||
-        desc->image_pixels.len == 0 ||
-        desc->image_pixels.len % sizeof(float) != 0 ||
-        desc->image_patch_positions.len == 0 ||
-        desc->image_patch_positions.len % 2 != 0 ||
+    const std::size_t clips = desc->audio_anchor_rows.len;
+    if (images + clips == 0 ||
+        desc->output_row_indptr.len != images + clips + 1 ||
         desc->output_rows.len == 0 ||
         desc->output_rows.len % sizeof(std::uint16_t) != 0) {
         return PIE_STATUS_INVALID_ARGUMENT;
     }
-    if (desc->image_pixel_indptr.ptr[0] != 0 ||
-        desc->image_pixel_indptr.ptr[images] != desc->image_pixels.len) {
-        return PIE_STATUS_INVALID_ARGUMENT;
-    }
-    for (std::size_t image = 0; image < images; ++image) {
-        const std::uint32_t begin = desc->image_pixel_indptr.ptr[image];
-        const std::uint32_t end = desc->image_pixel_indptr.ptr[image + 1];
-        if (begin > end || begin % sizeof(float) != 0 ||
-            end % sizeof(float) != 0) {
+    if (images == 0) {
+        if (desc->image_grids.len != 0 || desc->image_pixels.len != 0 ||
+            desc->image_pixel_indptr.len != 0 ||
+            desc->image_patch_positions.len != 0) {
             return PIE_STATUS_INVALID_ARGUMENT;
+        }
+    } else {
+        if (desc->image_grids.len != images * 3 ||
+            desc->image_pixel_indptr.len != images + 1 ||
+            desc->image_pixels.len == 0 ||
+            desc->image_pixels.len % sizeof(float) != 0 ||
+            desc->image_patch_positions.len == 0 ||
+            desc->image_patch_positions.len % 2 != 0 ||
+            desc->image_pixel_indptr.ptr[0] != 0 ||
+            desc->image_pixel_indptr.ptr[images] != desc->image_pixels.len) {
+            return PIE_STATUS_INVALID_ARGUMENT;
+        }
+        for (std::size_t image = 0; image < images; ++image) {
+            const std::uint32_t begin = desc->image_pixel_indptr.ptr[image];
+            const std::uint32_t end = desc->image_pixel_indptr.ptr[image + 1];
+            if (begin > end || begin % sizeof(float) != 0 ||
+                end % sizeof(float) != 0) {
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
+        }
+    }
+    if (clips == 0) {
+        if (desc->audio_features.len != 0 ||
+            desc->audio_feature_indptr.len != 0) {
+            return PIE_STATUS_INVALID_ARGUMENT;
+        }
+    } else {
+        if (desc->audio_feature_indptr.len != clips + 1 ||
+            desc->audio_features.len == 0 ||
+            desc->audio_features.len % sizeof(float) != 0 ||
+            desc->audio_feature_indptr.ptr[0] != 0 ||
+            desc->audio_feature_indptr.ptr[clips] !=
+                desc->audio_features.len) {
+            return PIE_STATUS_INVALID_ARGUMENT;
+        }
+        for (std::size_t clip = 0; clip < clips; ++clip) {
+            const std::uint32_t begin =
+                desc->audio_feature_indptr.ptr[clip];
+            const std::uint32_t end =
+                desc->audio_feature_indptr.ptr[clip + 1];
+            if (begin >= end || begin % sizeof(float) != 0 ||
+                end % sizeof(float) != 0) {
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
         }
     }
     return PIE_STATUS_OK;

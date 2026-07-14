@@ -16,9 +16,9 @@
 /**
  * Current direct local ABI version.
  *
- * v5: standalone media encoding and precomputed embedding injection.
+ * v6: standalone image/audio encoding and precomputed embedding injection.
  */
-#define PIE_DRIVER_ABI_VERSION 5
+#define PIE_DRIVER_ABI_VERSION 6
 
 #define PIE_MODEL_COMPONENT_FULL 0
 
@@ -127,7 +127,7 @@
 
 #define RS_FLAG_FOLD 2
 
-#define REMOTE_WIRE_VERSION 1
+#define REMOTE_WIRE_VERSION 2
 
 /**
  * Opaque embedded-driver handle.
@@ -551,6 +551,9 @@ typedef struct PieEncodeDesc {
   struct PieU32Slice image_pixel_indptr;
   struct PieU32Slice image_patch_positions;
   struct PieU32Slice image_anchor_rows;
+  struct PieBytes audio_features;
+  struct PieU32Slice audio_feature_indptr;
+  struct PieU32Slice audio_anchor_rows;
   struct PieMutBytes output_rows;
   struct PieU32MutSlice output_row_indptr;
 } PieEncodeDesc;

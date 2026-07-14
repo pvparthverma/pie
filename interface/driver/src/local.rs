@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 
 /// Current direct local ABI version.
 ///
-/// v5: standalone media encoding and precomputed embedding injection.
-pub const PIE_DRIVER_ABI_VERSION: u32 = 5;
+/// v6: standalone image/audio encoding and precomputed embedding injection.
+pub const PIE_DRIVER_ABI_VERSION: u32 = 6;
 pub const PIE_MODEL_COMPONENT_FULL: u32 = 0;
 pub const PIE_MODEL_COMPONENT_TEXT: u32 = 1;
 pub const PIE_MODEL_COMPONENT_ENCODE: u32 = 2;
@@ -640,6 +640,9 @@ pub struct PieEncodeDesc {
     pub image_pixel_indptr: PieU32Slice,
     pub image_patch_positions: PieU32Slice,
     pub image_anchor_rows: PieU32Slice,
+    pub audio_features: PieBytes,
+    pub audio_feature_indptr: PieU32Slice,
+    pub audio_anchor_rows: PieU32Slice,
     pub output_rows: PieMutBytes,
     pub output_row_indptr: PieU32MutSlice,
 }
@@ -654,6 +657,9 @@ impl Default for PieEncodeDesc {
             image_pixel_indptr: PieU32Slice::default(),
             image_patch_positions: PieU32Slice::default(),
             image_anchor_rows: PieU32Slice::default(),
+            audio_features: PieBytes::default(),
+            audio_feature_indptr: PieU32Slice::default(),
+            audio_anchor_rows: PieU32Slice::default(),
             output_rows: PieMutBytes::default(),
             output_row_indptr: PieU32MutSlice::default(),
         }
@@ -1681,20 +1687,27 @@ pub unsafe fn validate_encode_desc(desc: &PieEncodeDesc) -> PieAbiValidationResu
         desc.image_anchor_rows,
         "encode image_anchor_rows ptr/len mismatch",
     )?;
+    validate_bytes(
+        desc.audio_features,
+        "encode audio_features ptr/len mismatch",
+    )?;
+    validate_u32_slice(
+        desc.audio_feature_indptr,
+        "encode audio_feature_indptr ptr/len mismatch",
+    )?;
+    validate_u32_slice(
+        desc.audio_anchor_rows,
+        "encode audio_anchor_rows ptr/len mismatch",
+    )?;
     validate_mut_bytes(desc.output_rows, "encode output_rows ptr/len mismatch")?;
     validate_u32_mut_slice(
         desc.output_row_indptr,
         "encode output_row_indptr ptr/len mismatch",
     )?;
     let images = desc.image_anchor_rows.len;
-    if images == 0
-        || desc.image_grids.len != images.saturating_mul(3)
-        || desc.image_pixel_indptr.len != images + 1
-        || desc.output_row_indptr.len != images + 1
-        || desc.image_pixels.len == 0
-        || desc.image_pixels.len % std::mem::size_of::<f32>() != 0
-        || desc.image_patch_positions.len == 0
-        || desc.image_patch_positions.len % 2 != 0
+    let clips = desc.audio_anchor_rows.len;
+    if images + clips == 0
+        || desc.output_row_indptr.len != images + clips + 1
         || desc.output_rows.len == 0
         || desc.output_rows.len % std::mem::size_of::<u16>() != 0
     {
@@ -1702,23 +1715,76 @@ pub unsafe fn validate_encode_desc(desc: &PieEncodeDesc) -> PieAbiValidationResu
             "encode media descriptor shapes are inconsistent",
         ));
     }
-    let pixel_indptr = unsafe {
-        as_u32_slice(
-            desc.image_pixel_indptr,
-            "encode image_pixel_indptr ptr/len mismatch",
-        )?
-    };
-    if pixel_indptr.first().copied() != Some(0)
-        || pixel_indptr.last().copied() != Some(desc.image_pixels.len as u32)
-        || !pixel_indptr.windows(2).all(|window| {
-            window[0] <= window[1]
-                && window[0] % std::mem::size_of::<f32>() as u32 == 0
-                && window[1] % std::mem::size_of::<f32>() as u32 == 0
-        })
-    {
-        return Err(invalid_argument(
-            "encode image_pixel_indptr must exactly partition aligned pixels",
-        ));
+    if images == 0 {
+        if desc.image_grids.len != 0
+            || desc.image_pixels.len != 0
+            || desc.image_pixel_indptr.len != 0
+            || desc.image_patch_positions.len != 0
+        {
+            return Err(invalid_argument(
+                "encode image payload requires image anchors",
+            ));
+        }
+    } else {
+        if desc.image_grids.len != images.saturating_mul(3)
+            || desc.image_pixel_indptr.len != images + 1
+            || desc.image_pixels.len == 0
+            || desc.image_pixels.len % std::mem::size_of::<f32>() != 0
+            || desc.image_patch_positions.len == 0
+            || desc.image_patch_positions.len % 2 != 0
+        {
+            return Err(invalid_argument("encode image metadata is inconsistent"));
+        }
+        let pixel_indptr = unsafe {
+            as_u32_slice(
+                desc.image_pixel_indptr,
+                "encode image_pixel_indptr ptr/len mismatch",
+            )?
+        };
+        if pixel_indptr.first().copied() != Some(0)
+            || pixel_indptr.last().copied() != Some(desc.image_pixels.len as u32)
+            || !pixel_indptr.windows(2).all(|window| {
+                window[0] <= window[1]
+                    && window[0] % std::mem::size_of::<f32>() as u32 == 0
+                    && window[1] % std::mem::size_of::<f32>() as u32 == 0
+            })
+        {
+            return Err(invalid_argument(
+                "encode image_pixel_indptr must exactly partition aligned pixels",
+            ));
+        }
+    }
+    if clips == 0 {
+        if desc.audio_features.len != 0 || desc.audio_feature_indptr.len != 0 {
+            return Err(invalid_argument(
+                "encode audio payload requires audio anchors",
+            ));
+        }
+    } else {
+        if desc.audio_feature_indptr.len != clips + 1
+            || desc.audio_features.len == 0
+            || desc.audio_features.len % std::mem::size_of::<f32>() != 0
+        {
+            return Err(invalid_argument("encode audio metadata is inconsistent"));
+        }
+        let audio_indptr = unsafe {
+            as_u32_slice(
+                desc.audio_feature_indptr,
+                "encode audio_feature_indptr ptr/len mismatch",
+            )?
+        };
+        if audio_indptr.first().copied() != Some(0)
+            || audio_indptr.last().copied() != Some(desc.audio_features.len as u32)
+            || !audio_indptr.windows(2).all(|window| {
+                window[0] < window[1]
+                    && window[0] % std::mem::size_of::<f32>() as u32 == 0
+                    && window[1] % std::mem::size_of::<f32>() as u32 == 0
+            })
+        {
+            return Err(invalid_argument(
+                "encode audio_feature_indptr must exactly partition aligned features",
+            ));
+        }
     }
     Ok(())
 }
@@ -2009,7 +2075,7 @@ mod tests {
 
     #[test]
     fn encode_layout_and_validation_are_stable() {
-        assert_eq!(std::mem::size_of::<PieEncodeDesc>(), 120);
+        assert_eq!(std::mem::size_of::<PieEncodeDesc>(), 168);
         assert_eq!(std::mem::align_of::<PieEncodeDesc>(), 8);
 
         let grids = [1u32, 1, 1];
@@ -2042,6 +2108,9 @@ mod tests {
                 ptr: anchors.as_ptr(),
                 len: anchors.len(),
             },
+            audio_features: PieBytes::default(),
+            audio_feature_indptr: PieU32Slice::default(),
+            audio_anchor_rows: PieU32Slice::default(),
             output_rows: PieMutBytes {
                 ptr: output.as_mut_ptr(),
                 len: output.len(),
@@ -2697,6 +2766,7 @@ mod tests {
         assert!(launch.contains("struct PieU32Slice embed_indptr;"));
         assert!(encode.contains("struct PieMutBytes output_rows;"));
         assert!(encode.contains("struct PieU32MutSlice output_row_indptr;"));
+        assert!(encode.contains("struct PieBytes audio_features;"));
         assert!(!program.contains("channel_ids"));
         assert!(binding.contains("uint64_t instance_id;"));
         assert!(!header.contains("typedef struct PieChannelBinding"));

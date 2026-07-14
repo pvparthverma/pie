@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DriverCapabilities, KvCopyPlan, KvHandle, KvLayout, LaunchPlan, ProgramRegistration};
 
-pub const REMOTE_WIRE_VERSION: u32 = 1;
+pub const REMOTE_WIRE_VERSION: u32 = 2;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -151,6 +151,21 @@ pub struct InlineKvPayload {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteEncode {
     pub plan: LaunchPlan,
+    pub blobs: Vec<RemoteMediaBlob>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteMediaKind {
+    ImagePixels,
+    AudioFeatures,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteMediaBlob {
+    pub kind: RemoteMediaKind,
+    pub hash: [u8; 32],
+    pub size: u64,
+    pub origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,6 +282,28 @@ mod tests {
             channel_expected_head: Vec::new(),
             channel_expected_tail: Vec::new(),
             channel_ticket_indptr: vec![0, 0],
+        });
+        let bytes = serde_json::to_vec(&request).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<ExecutorRequest>(&bytes).unwrap(),
+            request
+        );
+    }
+
+    #[test]
+    fn encode_blob_envelope_round_trips() {
+        let request = ExecutorRequest::Encode(RemoteEncode {
+            plan: LaunchPlan {
+                image_pixel_indptr: vec![0, 16],
+                image_anchor_rows: vec![3],
+                ..LaunchPlan::default()
+            },
+            blobs: vec![RemoteMediaBlob {
+                kind: RemoteMediaKind::ImagePixels,
+                hash: [0x5a; 32],
+                size: 16,
+                origin: "http://127.0.0.1:9000".to_string(),
+            }],
         });
         let bytes = serde_json::to_vec(&request).unwrap();
         assert_eq!(

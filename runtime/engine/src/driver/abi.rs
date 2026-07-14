@@ -294,6 +294,9 @@ impl<'a> EncodeDescBorrow<'a> {
             image_pixel_indptr: u32_slice(&plan.image_pixel_indptr),
             image_patch_positions: u32_slice(&plan.image_patch_positions),
             image_anchor_rows: u32_slice(&plan.image_anchor_rows),
+            audio_features: bytes_slice(&plan.audio_features),
+            audio_feature_indptr: u32_slice(&plan.audio_feature_indptr),
+            audio_anchor_rows: u32_slice(&plan.audio_anchor_rows),
             output_rows: mut_bytes_slice(&mut plan.output_rows),
             output_row_indptr: u32_mut_slice(&mut plan.output_row_indptr),
         };

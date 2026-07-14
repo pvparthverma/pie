@@ -827,6 +827,13 @@ pie_add_cuda_target(test_rs_descriptor_validation
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
     ${PIE_DRIVER_ABI_INCLUDE_DIR})
+pie_add_cuda_target(test_precomputed_embeddings
+  SOURCES tests/precomputed_embeddings_test.cpp
+  INCLUDE_DIRS
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
+    ${PIE_DRIVER_ABI_INCLUDE_DIR}
+  LIBS CUDA::cudart)
 # Structural proof for model/registry.{hpp,cpp}: every model_type resolves to its
 # intended family/binder; unrecognized archs are rejected. No GPU, no weights.
 pie_add_cuda_target(test_model_registry

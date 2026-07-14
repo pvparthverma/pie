@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <utility>
+#include <vector>
 
 #include "model/gemma4/gemma4_vision_adapter.hpp"  // to_vis_raw
 #include "model/gemma4/gemma4_audio_adapter.hpp"   // to_audio_raw
@@ -31,7 +32,7 @@ Gemma4Model::Gemma4Model(
         audio_raw_ = to_audio_raw(*audio);
         has_audio_ = true;
     }
-    caps_.supports_media_encode = has_vision_;
+    caps_.supports_media_encode = has_vision_ || has_audio_;
     // CUDA graphs default ON for Gemma4 unless intrusive-profile env is set.
     const char* profile_env = std::getenv("PIE_GEMMA4_FORWARD_PROFILE");
     const bool profile_enabled =
@@ -124,17 +125,52 @@ bool Gemma4Model::fused_argmax_done() {
 }
 
 bool Gemma4Model::encode_media(const MediaEncodeInputs& in, cudaStream_t stream) {
-    if (!has_vision_ || in.num_images <= 0) return false;
-    Gemma4VisionInputs vision_in;
-    vision_in.weights = &vision_raw_;
-    vision_in.pixels_h = in.image_pixels_h;
-    vision_in.pixel_byte_indptr_h = in.image_pixel_byte_indptr_h;
-    vision_in.patch_positions_h = in.image_patch_positions_h;
-    vision_in.anchor_rows_h = in.image_anchor_rows_h;
-    vision_in.num_images = in.num_images;
-    encode_gemma4_vision(
-        vision_in, in.output_rows_h, in.output_bytes,
-        in.output_row_indptr_h, stream);
+    if ((in.num_images > 0 && !has_vision_) ||
+        (in.num_clips > 0 && !has_audio_) ||
+        in.num_images + in.num_clips == 0) {
+        return false;
+    }
+    const int hidden = hf_config_.hidden_size;
+    std::size_t row_offset = 0;
+    in.output_row_indptr_h[0] = 0;
+    if (in.num_images > 0) {
+        Gemma4VisionInputs vision_in;
+        vision_in.weights = &vision_raw_;
+        vision_in.pixels_h = in.image_pixels_h;
+        vision_in.pixel_byte_indptr_h = in.image_pixel_byte_indptr_h;
+        vision_in.patch_positions_h = in.image_patch_positions_h;
+        vision_in.anchor_rows_h = in.image_anchor_rows_h;
+        vision_in.num_images = in.num_images;
+        std::vector<std::uint32_t> boundaries(in.num_images + 1);
+        encode_gemma4_vision(
+            vision_in, in.output_rows_h, in.output_bytes,
+            boundaries.data(), stream);
+        row_offset = boundaries.back();
+        for (int image = 0; image < in.num_images; ++image) {
+            in.output_row_indptr_h[image + 1] = boundaries[image + 1];
+        }
+    }
+    if (in.num_clips > 0) {
+        Gemma4AudioInputs audio_in;
+        audio_in.weights = &audio_raw_;
+        audio_in.features_h = in.audio_features_h;
+        audio_in.feature_byte_indptr_h =
+            in.audio_feature_byte_indptr_h;
+        audio_in.anchor_rows_h = in.audio_anchor_rows_h;
+        audio_in.n_mel = audio_raw_.n_mel;
+        audio_in.num_clips = in.num_clips;
+        const std::size_t consumed =
+            row_offset * hidden * sizeof(std::uint16_t);
+        std::vector<std::uint32_t> boundaries(in.num_clips + 1);
+        encode_gemma4_audio(
+            audio_in, in.output_rows_h + row_offset * hidden,
+            in.output_bytes - consumed, boundaries.data(), stream);
+        for (int clip = 0; clip < in.num_clips; ++clip) {
+            in.output_row_indptr_h[in.num_images + clip + 1] =
+                static_cast<std::uint32_t>(row_offset) +
+                boundaries[clip + 1];
+        }
+    }
     return true;
 }
 

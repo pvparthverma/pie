@@ -44,6 +44,7 @@
 #include "model/deepseek_v4/deepseek_v4_forward.hpp"
 #include "model/gemma/gemma2.hpp"
 #include "model/gemma4/gemma4.hpp"
+#include "model/gemma4/gemma4_audio_adapter.hpp"
 #include "model/gemma4/gemma4_vision_adapter.hpp"
 #include "model/glm5/glm5_forward.hpp"
 #include "model/kimi/kimi_forward.hpp"
@@ -389,6 +390,7 @@ class Context::Impl {
     pie_cuda_driver::pipeline::Registry* registry_ = nullptr;
     pie_cuda_driver::model::IModel* model_ = nullptr;
     pie_cuda_driver::model::VisRawWeights* encode_vision_ = nullptr;
+    pie_cuda_driver::model::AudioRawWeights* encode_audio_ = nullptr;
     pie_cuda_driver::KvCache* kv_cache_ = nullptr;
     pie_cuda_driver::SwapPool* swap_pool_ = nullptr;
     pie_cuda_driver::NcclComm* tp_comm_ = nullptr;
@@ -533,15 +535,24 @@ int Context::Impl::load_model(
 
     if (load.component == PIE_MODEL_COMPONENT_ENCODE) {
         if (tp_size_ > 1 || family != model::Family::Gemma4 ||
-            !engine.hf_config().gemma_vision.has_value()) {
+            (!engine.hf_config().gemma_vision.has_value() &&
+             !engine.hf_config().gemma_audio.has_value())) {
             return PIE_STATUS_UNSUPPORTED;
         }
-        auto vision = model::bind_gemma4_vision(engine);
-        encode_vision_ = own_value(model::to_vis_raw(vision));
+        if (engine.hf_config().gemma_vision.has_value()) {
+            auto vision = model::bind_gemma4_vision(engine);
+            encode_vision_ = own_value(model::to_vis_raw(vision));
+            multimodal_limits_.gemma4_pool_kernel =
+                encode_vision_->pool_kernel;
+            multimodal_limits_.gemma4_position_table =
+                encode_vision_->pos_table_size;
+        }
+        if (engine.hf_config().gemma_audio.has_value()) {
+            auto audio = model::bind_gemma4_audio(engine);
+            encode_audio_ = own_value(model::to_audio_raw(audio));
+            multimodal_limits_.audio_mel_bins = encode_audio_->n_mel;
+        }
         CUDA_CHECK(cudaStreamCreateWithFlags(&media_stream_, cudaStreamNonBlocking));
-        multimodal_limits_.gemma4_pool_kernel = encode_vision_->pool_kernel;
-        multimodal_limits_.gemma4_position_table =
-            encode_vision_->pos_table_size;
 
         const auto c = engine.capabilities();
         nlohmann::json caps = {
@@ -565,7 +576,7 @@ int Context::Impl::load_model(
             {"max_model_len", c.max_model_len},
             {"activation_dtype", c.activation_dtype},
             {"hidden_size",
-             static_cast<std::uint32_t>(encode_vision_->text_hidden)},
+             static_cast<std::uint32_t>(media_hidden_size_)},
             {"supports_media_encode", true},
             {"snapshot_dir", c.snapshot_dir},
             {"kv_handle", nullptr},
@@ -1379,9 +1390,12 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
 }
 
 int Context::Impl::encode(const PieEncodeDesc& encode, PieCompletion completion) {
-    if (model_ == nullptr && encode_vision_ == nullptr) return PIE_STATUS_CLOSED;
+    if (model_ == nullptr && encode_vision_ == nullptr &&
+        encode_audio_ == nullptr) {
+        return PIE_STATUS_CLOSED;
+    }
     if (tp_size_ > 1) return PIE_STATUS_UNSUPPORTED;
-    if (encode_vision_ == nullptr &&
+    if (encode_vision_ == nullptr && encode_audio_ == nullptr &&
         !model_->capabilities().supports_media_encode) {
         return PIE_STATUS_UNSUPPORTED;
     }
@@ -1397,6 +1411,12 @@ int Context::Impl::encode(const PieEncodeDesc& encode, PieCompletion completion)
         in.image_patch_positions_h = encode.image_patch_positions.ptr;
         in.image_anchor_rows_h = encode.image_anchor_rows.ptr;
         in.num_images = static_cast<int>(encode.image_anchor_rows.len);
+        in.audio_features_h =
+            reinterpret_cast<const float*>(encode.audio_features.ptr);
+        in.audio_feature_byte_indptr_h =
+            encode.audio_feature_indptr.ptr;
+        in.audio_anchor_rows_h = encode.audio_anchor_rows.ptr;
+        in.num_clips = static_cast<int>(encode.audio_anchor_rows.len);
         in.output_rows_h =
             reinterpret_cast<std::uint16_t*>(encode.output_rows.ptr);
         in.output_bytes = encode.output_rows.len;
@@ -1404,17 +1424,58 @@ int Context::Impl::encode(const PieEncodeDesc& encode, PieCompletion completion)
         cudaStream_t stream = media_stream_ != nullptr
             ? media_stream_
             : executor_->cublas.stream();
-        if (encode_vision_ != nullptr) {
-            pie_cuda_driver::model::Gemma4VisionInputs vision;
-            vision.weights = encode_vision_;
-            vision.pixels_h = in.image_pixels_h;
-            vision.pixel_byte_indptr_h = in.image_pixel_byte_indptr_h;
-            vision.patch_positions_h = in.image_patch_positions_h;
-            vision.anchor_rows_h = in.image_anchor_rows_h;
-            vision.num_images = in.num_images;
-            pie_cuda_driver::model::encode_gemma4_vision(
-                vision, in.output_rows_h, in.output_bytes,
-                in.output_row_indptr_h, stream);
+        if (encode_vision_ != nullptr || encode_audio_ != nullptr) {
+            std::size_t row_offset = 0;
+            in.output_row_indptr_h[0] = 0;
+            if (in.num_images > 0) {
+                if (encode_vision_ == nullptr) return PIE_STATUS_UNSUPPORTED;
+                pie_cuda_driver::model::Gemma4VisionInputs vision;
+                vision.weights = encode_vision_;
+                vision.pixels_h = in.image_pixels_h;
+                vision.pixel_byte_indptr_h =
+                    in.image_pixel_byte_indptr_h;
+                vision.patch_positions_h = in.image_patch_positions_h;
+                vision.anchor_rows_h = in.image_anchor_rows_h;
+                vision.num_images = in.num_images;
+                std::vector<std::uint32_t> boundaries(
+                    static_cast<std::size_t>(in.num_images) + 1);
+                pie_cuda_driver::model::encode_gemma4_vision(
+                    vision, in.output_rows_h, in.output_bytes,
+                    boundaries.data(), stream);
+                row_offset = boundaries.back();
+                for (int image = 0; image < in.num_images; ++image) {
+                    in.output_row_indptr_h[image + 1] =
+                        boundaries[image + 1];
+                }
+            }
+            if (in.num_clips > 0) {
+                if (encode_audio_ == nullptr) return PIE_STATUS_UNSUPPORTED;
+                pie_cuda_driver::model::Gemma4AudioInputs audio;
+                audio.weights = encode_audio_;
+                audio.features_h = in.audio_features_h;
+                audio.feature_byte_indptr_h =
+                    in.audio_feature_byte_indptr_h;
+                audio.anchor_rows_h = in.audio_anchor_rows_h;
+                audio.n_mel = encode_audio_->n_mel;
+                audio.num_clips = in.num_clips;
+                const std::size_t consumed =
+                    row_offset * media_hidden_size_ *
+                    sizeof(std::uint16_t);
+                std::vector<std::uint32_t> boundaries(
+                    static_cast<std::size_t>(in.num_clips) + 1);
+                pie_cuda_driver::model::encode_gemma4_audio(
+                    audio,
+                    in.output_rows_h +
+                        row_offset * media_hidden_size_,
+                    in.output_bytes - consumed, boundaries.data(),
+                    stream);
+                for (int clip = 0; clip < in.num_clips; ++clip) {
+                    in.output_row_indptr_h[
+                        in.num_images + clip + 1] =
+                        static_cast<std::uint32_t>(row_offset) +
+                        boundaries[clip + 1];
+                }
+            }
         } else if (!model_->encode_media(in, stream)) {
             return PIE_STATUS_UNSUPPORTED;
         }

@@ -144,6 +144,9 @@ pub struct MediaEncodePlan {
     pub image_pixel_indptr: Vec<u32>,
     pub image_patch_positions: Vec<u32>,
     pub image_anchor_rows: Vec<u32>,
+    pub audio_features: Vec<u8>,
+    pub audio_feature_indptr: Vec<u32>,
+    pub audio_anchor_rows: Vec<u32>,
     pub output_rows: Vec<u8>,
     pub output_row_indptr: Vec<u32>,
 }
