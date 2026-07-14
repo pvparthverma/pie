@@ -1,16 +1,18 @@
 #pragma once
 
-#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <type_traits>
 #include <unordered_map>
@@ -3404,8 +3406,8 @@ inline bool grouped_supported_tag(std::uint8_t tag) {
     }
 }
 
-inline bool grouped_stage_supported(
-    const std::vector<GroupedLaneBinding>& lanes,
+inline bool grouped_stage_supported_impl(
+    std::span<const GroupedLaneBinding> lanes,
     std::string* reason = nullptr) {
     auto fail = [&](const char* message) {
         if (reason != nullptr) *reason = message;
@@ -3649,6 +3651,432 @@ inline bool grouped_stage_supported(
     }
     return true;
 }
+
+inline bool grouped_stage_supported(
+    std::span<const GroupedLaneBinding> lanes,
+    std::string* reason = nullptr) {
+    return grouped_stage_supported_impl(lanes, reason);
+}
+
+inline bool grouped_stage_supported(
+    const std::vector<GroupedLaneBinding>& lanes,
+    std::string* reason = nullptr) {
+    return grouped_stage_supported_impl(lanes, reason);
+}
+
+inline bool grouped_stage_supported(
+    std::initializer_list<GroupedLaneBinding> lanes,
+    std::string* reason = nullptr) {
+    return grouped_stage_supported_impl(
+        std::span<const GroupedLaneBinding>(
+            lanes.begin(), lanes.size()),
+        reason);
+}
+
+struct GroupedStageStaticPlan {
+    struct ChannelRule {
+        std::uint32_t value = UINT32_MAX;
+        std::uint32_t local = UINT32_MAX;
+    };
+
+    explicit GroupedStageStaticPlan(const plan::StagePlan& stage)
+        : signature_hash(stage.signature_hash),
+          signature(stage.signature),
+          op_count(stage.ops.size()),
+          value_count(stage.value_types.size()),
+          channel_count(stage.channel_bindings.size()) {
+        auto fail = [&](const char* message) {
+            valid = false;
+            error = message;
+        };
+        if (stage.stage > PTIR_STAGE_EPILOGUE) {
+            fail("missing executable stage plan");
+            return;
+        }
+        value_extents.resize(stage.value_types.size());
+        std::array<bool, PTIR_EXTENT_KEY_LEN + 1> seen_extents{};
+        for (std::size_t value = 0;
+             value < stage.value_types.size();
+             ++value) {
+            for (const plan::Dimension& dimension :
+                 stage.value_types[value].dims) {
+                if (!dimension.symbolic) continue;
+                if (dimension.value > PTIR_EXTENT_KEY_LEN) {
+                    fail("stage uses unsupported runtime extents");
+                    return;
+                }
+                const auto extent =
+                    static_cast<std::uint8_t>(dimension.value);
+                value_extents[value].push_back(extent);
+                if (!seen_extents[extent]) {
+                    seen_extents[extent] = true;
+                    used_extents.push_back(extent);
+                }
+            }
+        }
+
+        std::vector<std::uint32_t> value_bases(stage.ops.size());
+        std::uint32_t next_value = 0;
+        for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+            value_bases[node] = next_value;
+            next_value += stage.ops[node].op.results;
+        }
+        for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+            const container::COp& op = stage.ops[node].op;
+            if (!grouped_supported_tag(op.tag)) {
+                fail("stage contains an unsupported grouped op");
+                return;
+            }
+            if (op.tag == PTIR_OP_INTRINSIC_VAL) {
+                if (op.intr == PTIR_INTR_QUERY) {
+                    requires_query = true;
+                } else if (op.intr == PTIR_INTR_LAYER) {
+                    requires_layer = true;
+                } else if (op.intr == PTIR_INTR_MTP_LOGITS) {
+                    const std::uint32_t value = value_bases[node];
+                    if (value >= stage.value_types.size() ||
+                        stage.value_types[value].dims.size() != 2 ||
+                        stage.value_types[value].dims[0].symbolic) {
+                        fail("MtpLogits has no static draft-row layout");
+                        return;
+                    }
+                    const std::size_t required_rows =
+                        stage.value_types[value].dims[0].value;
+                    if (requires_mtp_rows &&
+                        mtp_rows != required_rows) {
+                        fail(
+                            "MtpLogits stages declare incompatible draft-row layouts");
+                        return;
+                    }
+                    requires_mtp_rows = true;
+                    mtp_rows = required_rows;
+                } else if (op.intr != PTIR_INTR_LOGITS) {
+                    fail("stage uses an unsupported intrinsic");
+                    return;
+                }
+            }
+
+            std::uint32_t value = UINT32_MAX;
+            if (op.tag == PTIR_OP_CHAN_TAKE ||
+                op.tag == PTIR_OP_CHAN_READ) {
+                value = value_bases[node];
+            } else if (op.tag == PTIR_OP_CHAN_PUT &&
+                       !op.args.empty()) {
+                value = op.args[0];
+            } else {
+                continue;
+            }
+            if (value >= stage.value_types.size() ||
+                op.chan < 0 ||
+                static_cast<std::size_t>(op.chan) >=
+                    stage.channel_bindings.size()) {
+                fail("channel value is outside the grouped plan");
+                return;
+            }
+            channel_rules.push_back(ChannelRule{
+                .value = value,
+                .local = static_cast<std::uint32_t>(op.chan),
+            });
+        }
+    }
+
+    bool matches(const plan::StagePlan& stage) const {
+        return stage.signature_hash == signature_hash &&
+            stage.signature == signature &&
+            stage.ops.size() == op_count &&
+            stage.value_types.size() == value_count &&
+            stage.channel_bindings.size() == channel_count;
+    }
+
+    bool valid = true;
+    std::string error;
+    std::uint64_t signature_hash = 0;
+    std::vector<std::uint8_t> signature;
+    std::size_t op_count = 0;
+    std::size_t value_count = 0;
+    std::size_t channel_count = 0;
+    bool requires_query = false;
+    bool requires_layer = false;
+    bool requires_mtp_rows = false;
+    std::size_t mtp_rows = 0;
+    std::vector<std::uint8_t> used_extents;
+    std::vector<std::vector<std::uint8_t>> value_extents;
+    std::vector<ChannelRule> channel_rules;
+};
+
+class GroupedStageAccumulator {
+  public:
+    GroupedStageAccumulator() = default;
+    explicit GroupedStageAccumulator(
+        const GroupedStageStaticPlan& static_plan)
+        : static_plan_(&static_plan) {}
+
+    bool try_add(
+        const GroupedLaneBinding& lane,
+        std::string* reason = nullptr) {
+        auto fail = [&](const char* message) {
+            if (reason != nullptr) *reason = message;
+            return false;
+        };
+        bool provisional_plan = false;
+        if (static_plan_ == nullptr) {
+            if (lane.plan == nullptr) {
+                return fail("missing executable stage plan");
+            }
+            owned_plan_ =
+                std::make_unique<GroupedStageStaticPlan>(*lane.plan);
+            static_plan_ = owned_plan_.get();
+            provisional_plan = true;
+        }
+        if (!static_plan_->valid) {
+            if (reason != nullptr) *reason = static_plan_->error;
+            if (provisional_plan) reset_owned_plan();
+            return false;
+        }
+        if (!validate_lane(lane, reason)) {
+            if (provisional_plan) reset_owned_plan();
+            return false;
+        }
+        if (!prepare_candidate_slots(lane, reason)) {
+            if (provisional_plan) reset_owned_plan();
+            return false;
+        }
+        if (first_ == nullptr) {
+            initialize(lane);
+            return true;
+        }
+        if (lane.vocab != first_lane_.vocab ||
+            lane.logits_stride != first_lane_.logits_stride ||
+            lane.plan_identity != first_lane_.plan_identity ||
+            !static_plan_->matches(*lane.plan)) {
+            return fail("group plan or static shape mismatch");
+        }
+        if ((lane.logits_bf16_rows != nullptr) !=
+            (first_lane_.logits_bf16_rows != nullptr)) {
+            return fail("group mixes FP32 and direct BF16 logits");
+        }
+        if ((lane.mtp_logits_bf16_rows != nullptr) !=
+            (first_lane_.mtp_logits_bf16_rows != nullptr)) {
+            return fail("group mixes MTP draft-row layouts");
+        }
+
+        auto next_min = extent_min_;
+        auto next_max = extent_max_;
+        for (const std::uint8_t extent :
+             static_plan_->used_extents) {
+            const std::uint32_t value = grouped_extent(extent, lane);
+            next_min[extent] = std::min(next_min[extent], value);
+            next_max[extent] = std::max(next_max[extent], value);
+        }
+        for (const auto& extents :
+             static_plan_->value_extents) {
+            std::uint32_t varying = 0;
+            for (const std::uint8_t extent : extents) {
+                varying += next_min[extent] != next_max[extent] ? 1u : 0u;
+            }
+            if (varying > 1) {
+                return fail(
+                    "stage has multiple varying symbolic dimensions in one value");
+            }
+        }
+
+        for (std::size_t index = 0;
+             index < static_plan_->channel_rules.size();
+             ++index) {
+            const auto& rule =
+                static_plan_->channel_rules[index];
+            const plan::ValueType& value_type =
+                first_->value_types[rule.value];
+            const std::size_t value_bytes =
+                grouped_numel(value_type, lane) *
+                grouped_dtype_size(value_type.dtype);
+            const std::size_t channel_bytes =
+                grouped_channel_bytes(lane, rule.local);
+            if (std::max(channel_limits_[index].first, value_bytes) >
+                std::min(channel_limits_[index].second, channel_bytes)) {
+                return fail("channel value size does not match fixed cell");
+            }
+        }
+
+        extent_min_ = next_min;
+        extent_max_ = next_max;
+        for (std::size_t index = 0;
+             index < static_plan_->channel_rules.size();
+             ++index) {
+            const auto& rule =
+                static_plan_->channel_rules[index];
+            const plan::ValueType& value_type =
+                first_->value_types[rule.value];
+            channel_limits_[index].first = std::max(
+                channel_limits_[index].first,
+                grouped_numel(value_type, lane) *
+                    grouped_dtype_size(value_type.dtype));
+            channel_limits_[index].second = std::min(
+                channel_limits_[index].second,
+                grouped_channel_bytes(lane, rule.local));
+        }
+        for (const auto& [slot, mutates] : candidate_slots_) {
+            if (slot >= slot_states_.size()) {
+                slot_states_.resize(
+                    static_cast<std::size_t>(slot) + 1, -1);
+            }
+            slot_states_[slot] = mutates ? 1 : 0;
+        }
+        ++size_;
+        return true;
+    }
+
+    std::size_t size() const noexcept { return size_; }
+
+  private:
+    void reset_owned_plan() {
+        static_plan_ = nullptr;
+        owned_plan_.reset();
+    }
+
+    bool prepare_candidate_slots(
+        const GroupedLaneBinding& lane,
+        std::string* reason) {
+        auto fail = [&](const char* message) {
+            if (reason != nullptr) *reason = message;
+            return false;
+        };
+        candidate_slots_.clear();
+        candidate_slots_.reserve(lane.instance->view().slots().size());
+        for (const std::uint32_t slot :
+             lane.instance->view().slots()) {
+            const auto ticket = std::find_if(
+                lane.tickets->begin(),
+                lane.tickets->end(),
+                [slot](const DeviceHostChannelTicket& candidate) {
+                    return candidate.slot == slot;
+                });
+            const bool mutates =
+                ticket != lane.tickets->end() &&
+                (ticket->flags & (kTicketConsume | kTicketPublish)) != 0;
+            if (slot < slot_states_.size() &&
+                slot_states_[slot] >= 0 &&
+                (slot_states_[slot] != 0 || mutates)) {
+                return fail(
+                    "shared mutable device channel slot requires ordered execution");
+            }
+            const auto local = std::find_if(
+                candidate_slots_.begin(),
+                candidate_slots_.end(),
+                [slot](const auto& entry) {
+                    return entry.first == slot;
+                });
+            if (local != candidate_slots_.end() &&
+                (local->second || mutates)) {
+                return fail(
+                    "shared mutable device channel slot requires ordered execution");
+            }
+            if (local == candidate_slots_.end()) {
+                candidate_slots_.emplace_back(slot, mutates);
+            }
+        }
+        return true;
+    }
+
+    bool validate_lane(
+        const GroupedLaneBinding& lane,
+        std::string* reason) const {
+        auto fail = [&](const char* message) {
+            if (reason != nullptr) *reason = message;
+            return false;
+        };
+        if (lane.instance == nullptr ||
+            lane.plan == nullptr ||
+            lane.tickets == nullptr ||
+            !static_plan_->matches(*lane.plan)) {
+            return fail("group plan or static shape mismatch");
+        }
+        const std::uint32_t physical_logits_stride =
+            lane.logits_stride == 0 ? lane.vocab : lane.logits_stride;
+        if (physical_logits_stride < lane.vocab) {
+            return fail("physical logits stride is shorter than logical vocab");
+        }
+        if (lane.instance->trace().stages.empty()) {
+            return fail("program has no executable stages");
+        }
+        if (static_plan_->requires_query &&
+            lane.query_base == nullptr) {
+            return fail("Query intrinsic is unavailable");
+        }
+        if (static_plan_->requires_layer &&
+            lane.layer_base == nullptr) {
+            return fail("Layer intrinsic is unavailable");
+        }
+        if (static_plan_->requires_mtp_rows &&
+            (lane.mtp_logits_bf16_rows == nullptr ||
+             lane.mtp_logits_bf16_rows->size() !=
+                 static_plan_->mtp_rows)) {
+            return fail(
+                "MtpLogits dedicated row count does not match plan");
+        }
+        for (const std::uint8_t extent :
+             static_plan_->used_extents) {
+            if (grouped_extent(extent, lane) ==
+                kUnavailableGroupedExtent) {
+                return fail("stage runtime extent is unavailable");
+            }
+        }
+        for (const auto& rule : static_plan_->channel_rules) {
+            const plan::ValueType& value_type =
+                lane.plan->value_types[rule.value];
+            const std::size_t value_bytes =
+                grouped_numel(value_type, lane) *
+                grouped_dtype_size(value_type.dtype);
+            if (value_bytes >
+                grouped_channel_bytes(lane, rule.local)) {
+                return fail(
+                    "channel value size does not match fixed cell");
+            }
+        }
+        return true;
+    }
+
+    void initialize(const GroupedLaneBinding& lane) {
+        first_ = lane.plan;
+        first_lane_ = lane;
+        for (const std::uint8_t extent :
+             static_plan_->used_extents) {
+            extent_min_[extent] = grouped_extent(extent, lane);
+            extent_max_[extent] = extent_min_[extent];
+        }
+        channel_limits_.reserve(
+            static_plan_->channel_rules.size());
+        for (const auto& rule : static_plan_->channel_rules) {
+            const plan::ValueType& value_type =
+                first_->value_types[rule.value];
+            channel_limits_.emplace_back(
+                grouped_numel(value_type, lane) *
+                    grouped_dtype_size(value_type.dtype),
+                grouped_channel_bytes(lane, rule.local));
+        }
+        slot_states_.assign(
+            lane.instance->view().registry()->slot_capacity(), -1);
+        for (const auto& [slot, mutates] : candidate_slots_) {
+            if (slot >= slot_states_.size()) {
+                slot_states_.resize(
+                    static_cast<std::size_t>(slot) + 1, -1);
+            }
+            slot_states_[slot] = mutates ? 1 : 0;
+        }
+        size_ = 1;
+    }
+
+    const plan::StagePlan* first_ = nullptr;
+    GroupedLaneBinding first_lane_{};
+    const GroupedStageStaticPlan* static_plan_ = nullptr;
+    std::unique_ptr<GroupedStageStaticPlan> owned_plan_;
+    std::array<std::uint32_t, PTIR_EXTENT_KEY_LEN + 1> extent_min_{};
+    std::array<std::uint32_t, PTIR_EXTENT_KEY_LEN + 1> extent_max_{};
+    std::vector<std::pair<std::size_t, std::size_t>> channel_limits_;
+    std::vector<std::int8_t> slot_states_;
+    std::vector<std::pair<std::uint32_t, bool>> candidate_slots_;
+    std::size_t size_ = 0;
+};
 
 inline bool grouped_dispatch_supported(
     const std::vector<GroupedLaneBinding>& lanes,

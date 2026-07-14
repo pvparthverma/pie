@@ -60,6 +60,8 @@ struct BoundInstance {
     std::unique_ptr<PtirInstance> instance;
     std::shared_ptr<CallbackFence> callback_fence =
         std::make_shared<CallbackFence>();
+    std::vector<std::vector<std::uint32_t>> stage_topologies;
+    std::array<std::vector<const plan::StagePlan*>, 4> phase_plans;
     cudaEvent_t publish_done = nullptr;
     std::deque<CommitSnapshot> commit_snapshots;
 };
@@ -75,6 +77,9 @@ struct Dispatch::Impl {
     PtirProgramCache cache;
     generated::ModuleCache fused_modules;
     generated::GeneratedRuntimeContext generated_runtime;
+    std::unordered_map<
+        std::uint64_t,
+        std::shared_ptr<const GroupedStageStaticPlan>> grouped_plans;
     DeviceChannelRegistry channels;
     std::unordered_map<std::uint64_t, BoundInstance> instances;
     std::vector<cudaEvent_t> available_publish_events;
@@ -101,7 +106,8 @@ struct StagedLane {
     const std::vector<std::uint64_t>* plan_identities = nullptr;
     std::shared_ptr<const generated::FusedProgramExecutable>
         generated_program;
-    std::array<std::vector<const plan::StagePlan*>, 4> phase_plans;
+    const std::array<std::vector<const plan::StagePlan*>, 4>*
+        phase_plans = nullptr;
     std::vector<DeviceHostChannelTicket> tickets;
     DeviceHostChannelTicket* device_tickets = nullptr;
     std::uint32_t device_ticket_offset = 0;
@@ -635,13 +641,14 @@ bool stage_uses_intrinsic(
 }
 
 std::vector<std::uint32_t> channel_alias_topology(
-    const GroupedLaneBinding& lane) {
+    const plan::StagePlan& stage,
+    PtirInstance& instance) {
     std::vector<std::uint32_t> topology;
-    topology.reserve(lane.plan->channel_bindings.size());
+    topology.reserve(stage.channel_bindings.size());
     std::vector<std::uint32_t> slots;
-    slots.reserve(lane.plan->channel_bindings.size());
-    for (std::uint32_t dense : lane.plan->channel_bindings) {
-        const std::uint32_t slot = lane.instance->view().slot(dense);
+    slots.reserve(stage.channel_bindings.size());
+    for (std::uint32_t dense : stage.channel_bindings) {
+        const std::uint32_t slot = instance.view().slot(dense);
         auto found = std::find(slots.begin(), slots.end(), slot);
         if (found == slots.end()) {
             topology.push_back(static_cast<std::uint32_t>(slots.size()));
@@ -1020,6 +1027,9 @@ int Dispatch::register_program(std::uint64_t program_hash,
         if (err) *err = "CUDA fused program stage count mismatch";
         return PIE_STATUS_UNSUPPORTED;
     }
+    std::vector<std::pair<
+        std::uint64_t,
+        std::shared_ptr<const GroupedStageStaticPlan>>> staged_group_plans;
     for (std::size_t stage_index = 0;
          stage_index < plans->size();
          ++stage_index) {
@@ -1036,6 +1046,33 @@ int Dispatch::register_program(std::uint64_t program_hash,
             }
             return PIE_STATUS_UNSUPPORTED;
         }
+        const std::uint64_t runtime_id =
+            compiled_program->stages[stage_index]->runtime_id;
+        const bool already_staged = std::any_of(
+            staged_group_plans.begin(),
+            staged_group_plans.end(),
+            [runtime_id](const auto& entry) {
+                return entry.first == runtime_id;
+            });
+        if (!impl_->grouped_plans.contains(runtime_id) &&
+            !already_staged) {
+            auto group_plan = std::make_shared<GroupedStageStaticPlan>(
+                (*plans)[stage_index]);
+            if (!group_plan->valid) {
+                if (err) {
+                    *err =
+                        "CUDA grouped registration lacks complete coverage: " +
+                        group_plan->error;
+                }
+                return PIE_STATUS_UNSUPPORTED;
+            }
+            staged_group_plans.emplace_back(
+                runtime_id, std::move(group_plan));
+        }
+    }
+    for (auto& [runtime_id, group_plan] : staged_group_plans) {
+        impl_->grouped_plans.emplace(
+            runtime_id, std::move(group_plan));
     }
     return PIE_STATUS_OK;
 }
@@ -1095,6 +1132,21 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
     bound.trace = trace;
     bound.channel_ids = channel_ids;
     bound.instance = std::move(inst);
+    const auto* plans = impl_->cache.plans(program_hash);
+    if (plans == nullptr) {
+        if (err) *err = "ptir instance has no registered stage plans";
+        return PIE_STATUS_INVALID_ARGUMENT;
+    }
+    bound.stage_topologies.reserve(plans->size());
+    for (const plan::StagePlan& stage : *plans) {
+        if (stage.stage > PTIR_STAGE_EPILOGUE) {
+            if (err) *err = "ptir instance stage has an invalid phase";
+            return PIE_STATUS_INVALID_ARGUMENT;
+        }
+        bound.stage_topologies.push_back(
+            channel_alias_topology(stage, *bound.instance));
+        bound.phase_plans[stage.stage].push_back(&stage);
+    }
     if (!impl_->available_publish_events.empty()) {
         bound.publish_done = impl_->available_publish_events.back();
         impl_->available_publish_events.pop_back();
@@ -1291,7 +1343,7 @@ void execute_declared_phase(
     std::size_t max_occurrences = 0;
     for (const auto& lane : launch.lanes) {
         max_occurrences = std::max(
-            max_occurrences, lane->phase_plans[phase].size());
+            max_occurrences, (*lane->phase_plans)[phase].size());
     }
     for (std::size_t occurrence = 0;
          occurrence < max_occurrences;
@@ -1300,17 +1352,19 @@ void execute_declared_phase(
             StagedLane* lane = nullptr;
             const plan::StagePlan* plan = nullptr;
             const generated::FusedStageExecutable* executable = nullptr;
+            const GroupedStageStaticPlan* group_plan = nullptr;
             GroupedLaneBinding binding;
-            std::vector<std::uint32_t> topology;
+            const std::vector<std::uint32_t>* topology = nullptr;
             bool complete = false;
         };
         std::vector<Task> tasks;
         tasks.reserve(launch.lanes.size());
         for (auto& lane_ptr : launch.lanes) {
             StagedLane& lane = *lane_ptr;
-            if (occurrence >= lane.phase_plans[phase].size()) continue;
+            if (occurrence >=
+                (*lane.phase_plans)[phase].size()) continue;
             const plan::StagePlan& stage =
-                *lane.phase_plans[phase][occurrence];
+                *(*lane.phase_plans)[phase][occurrence];
             if (stage.ops.empty()) continue;
             const std::size_t stage_index =
                 static_cast<std::size_t>(&stage - lane.plans->data());
@@ -1352,8 +1406,12 @@ void execute_declared_phase(
                 .plan = &stage,
                 .executable =
                     lane.generated_program->stages[stage_index].get(),
+                .group_plan = launch.owner->grouped_plans.at(
+                    lane.generated_program->stages[stage_index]->runtime_id)
+                    .get(),
                 .binding = binding,
-                .topology = channel_alias_topology(binding),
+                .topology =
+                    &lane.bound->stage_topologies.at(stage_index),
             });
         }
 
@@ -1375,8 +1433,9 @@ void execute_declared_phase(
             bindings.reserve(tasks.size() - first_index);
             members.push_back(&first);
             bindings.push_back(first.binding);
+            GroupedStageAccumulator accumulator(*first.group_plan);
             std::string reason;
-            if (!grouped_stage_supported(bindings, &reason)) {
+            if (!accumulator.try_add(first.binding, &reason)) {
                 throw std::runtime_error(
                     "PTRP stage is not executable by the generic CUDA backend: " +
                     reason);
@@ -1389,13 +1448,11 @@ void execute_declared_phase(
                     next.plan->signature_hash !=
                         first.plan->signature_hash ||
                     next.plan->signature != first.plan->signature ||
-                    next.topology != first.topology) {
+                    *next.topology != *first.topology) {
                     continue;
                 }
-                bindings.push_back(next.binding);
                 reason.clear();
-                if (!grouped_stage_supported(bindings, &reason)) {
-                    bindings.pop_back();
+                if (!accumulator.try_add(next.binding, &reason)) {
                     if (reason.find("shared") != std::string::npos) {
                         std::lock_guard<std::mutex> lock(
                             launch.owner->stats_mutex);
@@ -1404,6 +1461,7 @@ void execute_declared_phase(
                     }
                     continue;
                 }
+                bindings.push_back(next.binding);
                 members.push_back(&next);
             }
             for (Task* member : members) member->complete = true;
@@ -1611,12 +1669,7 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
                 lane->plans->size()) {
             throw std::runtime_error("PTIR launch has no compiler region plans");
         }
-        for (const plan::StagePlan& stage : *lane->plans) {
-            if (stage.stage > PTIR_STAGE_EPILOGUE) {
-                throw std::runtime_error("PTIR plan has an invalid phase");
-            }
-            lane->phase_plans[stage.stage].push_back(&stage);
-        }
+        lane->phase_plans = &bound.phase_plans;
         ensure_event(&bound.publish_done);
         CUDA_CHECK(cudaStreamWaitEvent(stream, bound.publish_done, 0));
         const std::uint32_t initial_commit =
@@ -1790,7 +1843,8 @@ void Dispatch::execute_attention_phase(
     StagedLaunch::State& state = *launch.state_;
     bool needs_query = false;
     for (const auto& lane : state.lanes) {
-        for (const plan::StagePlan* stage : lane->phase_plans[phase]) {
+        for (const plan::StagePlan* stage :
+             (*lane->phase_plans)[phase]) {
             needs_query =
                 needs_query || stage_uses_intrinsic(*stage, PTIR_INTR_QUERY);
         }
@@ -1863,7 +1917,7 @@ bool Dispatch::finish(
         const bool declared = std::any_of(
             state.lanes.begin(), state.lanes.end(),
             [phase](const auto& lane) {
-                return !lane->phase_plans[phase].empty();
+                return !(*lane->phase_plans)[phase].empty();
             });
         if (declared &&
             state.phase_invocations[phase] != impl_->model_layers) {
@@ -1876,7 +1930,7 @@ bool Dispatch::finish(
         std::uint32_t logical_vocab = 0;
         std::uint32_t drafts = 0;
         for (const plan::StagePlan* stage :
-             lane.phase_plans[PTIR_STAGE_EPILOGUE]) {
+             (*lane.phase_plans)[PTIR_STAGE_EPILOGUE]) {
             const std::uint32_t stage_vocab =
                 stage_logits_vocab(stage, vocab);
             if (logical_vocab != 0 && stage_vocab != logical_vocab) {

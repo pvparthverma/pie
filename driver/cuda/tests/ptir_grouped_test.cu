@@ -3397,6 +3397,7 @@ void exclusion_cases() {
     Fixture fixture;
     const std::vector<std::uint8_t> mask(vocab, 1);
     const std::size_t instance = fixture.add_instance(vocab, 0, mask);
+    const std::size_t independent = fixture.add_instance(vocab, 1, mask);
     auto tickets = fixture.tickets(instance, 0);
     auto& view = fixture.instances[instance]->view();
     detail::PortCellCache cached_cells;
@@ -3437,6 +3438,28 @@ void exclusion_cases() {
         !grouped_stage_supported(aliased, &reason) &&
             reason.find("shared") != std::string::npos,
         "shared slot alias is excluded");
+    GroupedStageAccumulator accumulator;
+    expect(
+        accumulator.try_add(aliased.front(), &reason),
+        "incremental group accepts its first lane: " + reason);
+    expect(
+        !accumulator.try_add(aliased.back(), &reason) &&
+            reason.find("shared") != std::string::npos &&
+            accumulator.size() == 1,
+        "incremental group rejects aliases transactionally");
+    auto independent_tickets = fixture.tickets(independent, 1);
+    GroupedLaneBinding independent_lane{
+        .instance = fixture.instances[independent].get(),
+        .plan = &fixture.plans[independent],
+        .tickets = &independent_tickets,
+        .logits_row_count = 1,
+        .vocab = vocab,
+    };
+    expect(
+        accumulator.try_add(independent_lane, &reason) &&
+            accumulator.size() == 2,
+        "incremental group remains usable after a rejected candidate: " +
+            reason);
     expect(
         !grouped_dispatch_supported({aliased.front()}, true, &reason) &&
             reason.find("recurrent") != std::string::npos,
