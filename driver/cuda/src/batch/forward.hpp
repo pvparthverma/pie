@@ -25,6 +25,8 @@
 #include <memory>
 #include <pie_driver_abi.h>
 
+#include "model/precomputed_embedding_inputs.hpp"
+
 namespace pie_cuda_driver {
 
 class LoadedModel;
@@ -198,6 +200,7 @@ struct ForwardFn {
         const std::uint32_t* audio_feature_byte_indptr_h = nullptr; // n_clip+1 byte offsets
         const std::uint32_t* audio_anchor_rows_h      = nullptr;  // n_clip row offsets
         int                  num_clips                 = 0;
+        PrecomputedEmbeddingInputs precomputed_embeddings;
 
         // Launch-scoped PTIR anatomical hooks. Null for ordinary forwards and
         // TP followers; direct staged launches install this only on rank 0.
@@ -553,6 +556,7 @@ struct ForwardDispatchInputs {
     const std::uint32_t* audio_feature_byte_indptr_h = nullptr;
     const std::uint32_t* audio_anchor_rows_h = nullptr;
     int                  num_clips = 0;
+    PrecomputedEmbeddingInputs precomputed_embeddings;
     const model::StageHooks* stage_hooks = nullptr;
 };
 
