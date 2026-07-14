@@ -211,6 +211,13 @@ inline constexpr std::uint32_t kTicketRequireInput = 1u << 4;
         ref.store(value, cuda::memory_order_release);
     }
 
+    __device__ inline void store_system_release(
+        std::uint32_t* word,
+        std::uint32_t value) {
+        cuda::atomic_ref<std::uint32_t, cuda::thread_scope_system> ref(*word);
+        ref.store(value, cuda::memory_order_release);
+    }
+
     __global__ void k_pull_validate_host_channels_batch(
         const DeviceHostChannelTicket* tickets,
         const PullValidateHostChannelLane* lanes,
@@ -296,6 +303,7 @@ inline constexpr std::uint32_t kTicketRequireInput = 1u << 4;
         std::uint32_t* head = nullptr;
         const std::uint32_t* cap1 = nullptr;
         const std::uint32_t* commit = nullptr;
+        std::uint32_t* host_commit = nullptr;
         ConditionalConsumeSlots consume{};
         const DeviceHostChannelTicket* tickets = nullptr;
         std::uint32_t ticket_count = 0;
@@ -307,18 +315,24 @@ inline constexpr std::uint32_t kTicketRequireInput = 1u << 4;
         const std::uint32_t lane_index = blockIdx.x;
         if (lane_index >= count) return;
         const HostChannelSettlementLane lane = lanes[lane_index];
-        if (*lane.commit == 0) return;
+        const std::uint32_t committed = *lane.commit;
         if (threadIdx.x == 0) {
-            for (std::uint32_t i = 0; i < lane.consume.n; ++i) {
-                const std::uint32_t slot = lane.consume.slots[i];
-                lane.full[
-                    static_cast<std::size_t>(slot) * kMaxRing +
-                    lane.head[slot]] = 0;
-                lane.head[slot] =
-                    (lane.head[slot] + 1) % lane.cap1[slot];
+            if (lane.host_commit != nullptr) {
+                store_system_release(lane.host_commit, committed);
+            }
+            if (committed != 0) {
+                for (std::uint32_t i = 0; i < lane.consume.n; ++i) {
+                    const std::uint32_t slot = lane.consume.slots[i];
+                    lane.full[
+                        static_cast<std::size_t>(slot) * kMaxRing +
+                        lane.head[slot]] = 0;
+                    lane.head[slot] =
+                        (lane.head[slot] + 1) % lane.cap1[slot];
+                }
             }
         }
         __syncthreads();
+        if (committed == 0) return;
         for (std::uint32_t ticket_index = threadIdx.x;
              ticket_index < lane.ticket_count;
              ticket_index += blockDim.x) {

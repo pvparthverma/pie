@@ -51,6 +51,7 @@ struct BoundInstance {
     struct CommitSnapshot {
         std::uint32_t* device = nullptr;
         std::uint32_t* host = nullptr;
+        std::uint32_t* host_device = nullptr;
     };
 
     std::uint64_t program_hash = 0;
@@ -92,6 +93,7 @@ struct Dispatch::Impl {
     };
     DispatchStats stats;
     mutable std::mutex stats_mutex;
+    cudaStream_t output_copy_stream = nullptr;
     cudaStream_t group_streams[2] = {nullptr, nullptr};
     cudaStream_t signature_streams[kSignatureStreamCount] = {};
     bool attention_hook_coverage = false;
@@ -268,13 +270,20 @@ struct NotifyContext {
     std::size_t entry_count = 0;
     PinnedHostVector<CommitBumpLane> commit_lanes;
     PinnedHostVector<HostChannelSettlementLane> settlement_lanes;
+    std::vector<void*> copy_destinations;
+    std::vector<const void*> copy_sources;
+    std::vector<std::size_t> copy_sizes;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> notifications;
     std::vector<std::shared_ptr<CallbackFence>> callback_fences;
     std::atomic<bool> in_use{false};
+    cudaEvent_t copy_ready = nullptr;
+    cudaEvent_t copy_done = nullptr;
     cudaEvent_t callback_done = nullptr;
     bool callback_pending = false;
 
     ~NotifyContext() {
+        if (copy_ready != nullptr) cudaEventDestroy(copy_ready);
+        if (copy_done != nullptr) cudaEventDestroy(copy_done);
         if (callback_done != nullptr) cudaEventDestroy(callback_done);
     }
 
@@ -297,6 +306,9 @@ struct NotifyContext {
         entry_count = 0;
         commit_lanes.clear();
         settlement_lanes.clear();
+        copy_destinations.clear();
+        copy_sources.clear();
+        copy_sizes.clear();
         notifications.clear();
         callback_fences.clear();
         callback_pending = false;
@@ -398,6 +410,114 @@ void close_bound_instance(
     std::uint64_t instance_id,
     bool retain_resources = true);
 
+bool host_publish_destinations_overlap(
+    const NotifyContext& context) {
+    for (std::size_t left = 0;
+         left < context.copy_destinations.size();
+         ++left) {
+        const auto left_begin = reinterpret_cast<std::uintptr_t>(
+            context.copy_destinations[left]);
+        const std::size_t left_bytes = context.copy_sizes[left];
+        if (left_bytes >
+            std::numeric_limits<std::uintptr_t>::max() - left_begin) {
+            return true;
+        }
+        const auto left_end = left_begin + left_bytes;
+        for (std::size_t right = left + 1;
+             right < context.copy_destinations.size();
+             ++right) {
+            const auto right_begin = reinterpret_cast<std::uintptr_t>(
+                context.copy_destinations[right]);
+            const std::size_t right_bytes = context.copy_sizes[right];
+            if (right_bytes >
+                std::numeric_limits<std::uintptr_t>::max() - right_begin) {
+                return true;
+            }
+            const auto right_end = right_begin + right_bytes;
+            if (left_begin < right_end && right_begin < left_end) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool can_batch_host_publish_copies(
+    const NotifyContext& context,
+    cudaStream_t stream) {
+#if CUDART_VERSION >= 12080
+    return stream != nullptr &&
+        context.copy_destinations.size() > 1 &&
+        !host_publish_destinations_overlap(context);
+#else
+    static_cast<void>(context);
+    static_cast<void>(stream);
+    return false;
+#endif
+}
+
+void enqueue_host_publish_copies(
+    NotifyContext& context,
+    cudaStream_t stream,
+    bool batched) {
+    if (context.copy_destinations.empty()) return;
+#if CUDART_VERSION >= 12080
+    if (batched) {
+        cudaMemcpyAttributes attributes{};
+        attributes.srcAccessOrder =
+            cudaMemcpySrcAccessOrderStream;
+        attributes.flags = cudaMemcpyFlagDefault;
+        std::size_t attributes_index = 0;
+        constexpr std::size_t kChunk = 1024;
+        for (std::size_t offset = 0;
+             offset < context.copy_destinations.size();
+             offset += kChunk) {
+            const std::size_t count = std::min(
+                kChunk,
+                context.copy_destinations.size() - offset);
+#if CUDART_VERSION >= 13000
+            CUDA_CHECK(cudaMemcpyBatchAsync(
+                context.copy_destinations.data() + offset,
+                const_cast<const void**>(
+                    context.copy_sources.data() + offset),
+                context.copy_sizes.data() + offset,
+                count,
+                &attributes,
+                &attributes_index,
+                1,
+                stream));
+#else
+            std::size_t failed = 0;
+            CUDA_CHECK(cudaMemcpyBatchAsync(
+                context.copy_destinations.data() + offset,
+                const_cast<void**>(
+                    context.copy_sources.data() + offset),
+                context.copy_sizes.data() + offset,
+                count,
+                &attributes,
+                &attributes_index,
+                1,
+                &failed,
+                stream));
+#endif
+        }
+        return;
+    }
+#else
+    static_cast<void>(batched);
+#endif
+    for (std::size_t index = 0;
+         index < context.copy_destinations.size();
+         ++index) {
+        CUDA_CHECK(cudaMemcpyAsync(
+            context.copy_destinations[index],
+            context.copy_sources[index],
+            context.copy_sizes[index],
+            cudaMemcpyDeviceToHost,
+            stream));
+    }
+}
+
 NotifyContext* acquire_notify_context(Dispatch::Impl& owner) {
     const auto try_acquire = [](NotifyContext& context) {
         bool available = false;
@@ -413,6 +533,10 @@ NotifyContext* acquire_notify_context(Dispatch::Impl& owner) {
     if (owner.settlement_arenas.size() <
         Dispatch::Impl::kMaxSettlementArenas) {
         auto context = std::make_unique<NotifyContext>();
+        CUDA_CHECK(cudaEventCreateWithFlags(
+            &context->copy_ready, cudaEventDisableTiming));
+        CUDA_CHECK(cudaEventCreateWithFlags(
+            &context->copy_done, cudaEventDisableTiming));
         CUDA_CHECK(cudaEventCreateWithFlags(
             &context->callback_done, cudaEventDisableTiming));
         context->in_use.store(true, std::memory_order_relaxed);
@@ -439,18 +563,29 @@ class NotifyContextLease {
     NotifyContextLease(
         NotifyContext* context,
         cudaStream_t stream,
+        cudaStream_t auxiliary_stream,
         std::unique_lock<std::mutex> lock)
-        : context_(context), stream_(stream), lock_(std::move(lock)) {}
+        : context_(context),
+          stream_(stream),
+          auxiliary_stream_(auxiliary_stream),
+          lock_(std::move(lock)) {}
     ~NotifyContextLease() {
         if (context_ != nullptr) {
-            const cudaError_t status = cudaStreamSynchronize(stream_);
-            if (status == cudaSuccess) {
+            const cudaError_t auxiliary_status =
+                auxiliary_stream_ == stream_
+                ? cudaSuccess
+                : cudaStreamSynchronize(auxiliary_stream_);
+            const cudaError_t status =
+                cudaStreamSynchronize(stream_);
+            if (auxiliary_status == cudaSuccess &&
+                status == cudaSuccess) {
                 release_callback_fences(*context_);
                 context_->in_use.store(false, std::memory_order_release);
             } else {
                 std::fprintf(
                     stderr,
-                    "[pie-driver-cuda] settlement cleanup stream sync failed: %s\n",
+                    "[pie-driver-cuda] settlement cleanup stream sync failed: %s / %s\n",
+                    cudaGetErrorString(auxiliary_status),
                     cudaGetErrorString(status));
             }
         }
@@ -465,6 +600,7 @@ class NotifyContextLease {
   private:
     NotifyContext* context_;
     cudaStream_t stream_;
+    cudaStream_t auxiliary_stream_;
     std::unique_lock<std::mutex> lock_;
 };
 
@@ -698,6 +834,8 @@ __global__ void cast_query_bf16_to_f32(
 }  // namespace
 
 Dispatch::Dispatch() : impl_(std::make_unique<Impl>()) {
+    CUDA_CHECK(cudaStreamCreateWithFlags(
+        &impl_->output_copy_stream, cudaStreamNonBlocking));
     for (std::size_t index = 0; index < 2; ++index) {
         CUDA_CHECK(cudaStreamCreateWithFlags(
             &impl_->group_streams[index], cudaStreamNonBlocking));
@@ -786,6 +924,10 @@ Dispatch::~Dispatch() {
     for (cudaStream_t stream : impl_->signature_streams) {
         if (stream != nullptr) CUDA_CHECK(cudaStreamSynchronize(stream));
     }
+    if (impl_->output_copy_stream != nullptr) {
+        CUDA_CHECK(cudaStreamSynchronize(
+            impl_->output_copy_stream));
+    }
     impl_->generated_runtime.clear();
     CUDA_CHECK(cudaStreamSynchronize(
         sampling_ir::FrameCarrierEngine::instance().copy_stream()));
@@ -816,6 +958,10 @@ Dispatch::~Dispatch() {
             CUDA_CHECK(cudaStreamDestroy(stream));
             stream = nullptr;
         }
+    }
+    if (impl_->output_copy_stream != nullptr) {
+        CUDA_CHECK(cudaStreamDestroy(impl_->output_copy_stream));
+        impl_->output_copy_stream = nullptr;
     }
 }
 
@@ -859,9 +1005,51 @@ BoundInstance::CommitSnapshot& commit_snapshot(
                     sizeof(std::uint32_t)));
             }
             if (snapshot.host == nullptr) {
-                CUDA_CHECK(cudaMallocHost(
-                    reinterpret_cast<void**>(&snapshot.host),
-                    sizeof(std::uint32_t)));
+                int device = 0;
+                cudaDeviceProp properties{};
+                CUDA_CHECK(cudaGetDevice(&device));
+                CUDA_CHECK(cudaGetDeviceProperties(
+                    &properties, device));
+                const bool try_mapping =
+                    properties.canMapHostMemory != 0 &&
+                    std::getenv(
+                        "PIE_CUDA_DISABLE_MAPPED_COMMITS") == nullptr;
+                if (try_mapping) {
+                    const cudaError_t host_status = cudaHostAlloc(
+                        reinterpret_cast<void**>(&snapshot.host),
+                        sizeof(std::uint32_t),
+                        cudaHostAllocMapped | cudaHostAllocPortable);
+                    if (host_status != cudaSuccess &&
+                        host_status != cudaErrorNotSupported) {
+                        CUDA_CHECK(host_status);
+                    }
+                    if (host_status == cudaErrorNotSupported) {
+                        static_cast<void>(cudaGetLastError());
+                    }
+                }
+                if (snapshot.host != nullptr) {
+                    const cudaError_t mapping_status =
+                        cudaHostGetDevicePointer(
+                            reinterpret_cast<void**>(
+                                &snapshot.host_device),
+                            snapshot.host,
+                            0);
+                    if (mapping_status != cudaSuccess) {
+                        cudaFreeHost(snapshot.host);
+                        snapshot.host = nullptr;
+                        snapshot.host_device = nullptr;
+                        if (mapping_status != cudaErrorNotSupported &&
+                            mapping_status != cudaErrorInvalidValue) {
+                            CUDA_CHECK(mapping_status);
+                        }
+                        static_cast<void>(cudaGetLastError());
+                    }
+                }
+                if (snapshot.host == nullptr) {
+                    CUDA_CHECK(cudaMallocHost(
+                        reinterpret_cast<void**>(&snapshot.host),
+                        sizeof(std::uint32_t)));
+                }
             }
             bound.commit_snapshots.push_back(snapshot);
         } catch (...) {
@@ -2013,7 +2201,10 @@ bool Dispatch::finish(
         impl_->settlement_mutex);
     NotifyContext* notify = acquire_notify_context(*impl_);
     NotifyContextLease notify_lease(
-        notify, callback_stream, std::move(settlement_lock));
+        notify,
+        callback_stream,
+        impl_->output_copy_stream,
+        std::move(settlement_lock));
     if (runtime != nullptr) notify->runtime = *runtime;
     notify->completion = completion;
     notify->impl = impl_.get();
@@ -2053,6 +2244,7 @@ bool Dispatch::finish(
             .head = bound.instance->view().d_head(),
             .cap1 = bound.instance->view().d_cap1(),
             .commit = lane.snapshot->device,
+            .host_commit = lane.snapshot->host_device,
             .tickets = lane.device_tickets,
             .ticket_count = lane.device_ticket_count,
         };
@@ -2069,16 +2261,22 @@ bool Dispatch::finish(
                 static_cast<std::size_t>(
                     ticket->expected_tail % ticket->cap1) *
                     ticket->native_bytes;
-            entry.published.push_back({
-                .slot = output.slot,
-                .target = impl_->channels.schedule_host_publish_at(
+            const PreparedHostPublish publish =
+                impl_->channels.prepare_host_publish_at(
                     output.slot,
                     ticket->expected_tail,
                     output.device_ptr,
-                    callback_stream),
+                    callback_stream);
+            entry.published.push_back({
+                .slot = output.slot,
+                .target = publish.target_tail,
                 .wait_id = impl_->channels.reader_wait_id(output.slot),
                 .words = impl_->channels.host_words(output.slot),
             });
+            notify->copy_destinations.push_back(
+                publish.destination);
+            notify->copy_sources.push_back(publish.source);
+            notify->copy_sizes.push_back(publish.bytes);
             settlement.consume.slots[settlement.consume.n++] =
                 output.slot;
         }
@@ -2095,12 +2293,14 @@ bool Dispatch::finish(
             });
         }
         notify->settlement_lanes.push_back(settlement);
-        CUDA_CHECK(cudaMemcpyAsync(
-            lane.snapshot->host,
-            lane.snapshot->device,
-            sizeof(std::uint32_t),
-            cudaMemcpyDeviceToHost,
-            callback_stream));
+        if (lane.snapshot->host_device == nullptr) {
+            notify->copy_destinations.push_back(
+                lane.snapshot->host);
+            notify->copy_sources.push_back(
+                lane.snapshot->device);
+            notify->copy_sizes.push_back(
+                sizeof(std::uint32_t));
+        }
         for (std::size_t channel = 0;
              channel < bound.trace->channels.size();
              ++channel) {
@@ -2116,15 +2316,37 @@ bool Dispatch::finish(
             });
         }
     }
+    const bool batch_copies = can_batch_host_publish_copies(
+        *notify, impl_->output_copy_stream);
+    cudaStream_t settlement_stream = callback_stream;
+    if (batch_copies) {
+        CUDA_CHECK(cudaEventRecord(
+            notify->copy_ready, callback_stream));
+        CUDA_CHECK(cudaStreamWaitEvent(
+            impl_->output_copy_stream,
+            notify->copy_ready,
+            0));
+        settlement_stream = impl_->output_copy_stream;
+    }
+    enqueue_host_publish_copies(
+        *notify, settlement_stream, batch_copies);
     launch_settle_host_channels_batch(
-        notify->settlement_lanes.values(), callback_stream);
+        notify->settlement_lanes.values(), settlement_stream);
     if (state.device_tickets != nullptr) {
         CUDA_CHECK(cudaFreeAsync(
-            state.device_tickets, callback_stream));
+            state.device_tickets, settlement_stream));
         state.device_tickets = nullptr;
         for (auto& lane : state.lanes) {
             lane->device_tickets = nullptr;
         }
+    }
+    if (batch_copies) {
+        CUDA_CHECK(cudaEventRecord(
+            notify->copy_done, settlement_stream));
+        CUDA_CHECK(cudaStreamWaitEvent(
+            callback_stream,
+            notify->copy_done,
+            0));
     }
     std::sort(
         state.touched_instances.begin(),

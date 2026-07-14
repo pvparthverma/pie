@@ -65,6 +65,13 @@ static __global__ void pack_bool_channel_cell(
     destination[byte] = packed;
 }
 
+struct PreparedHostPublish {
+    std::uint64_t target_tail = 0;
+    void* destination = nullptr;
+    const void* source = nullptr;
+    std::size_t bytes = 0;
+};
+
 // The shared, global device channel table. One per driver (owned by
 // `Dispatch::Impl`). Slots are compact indices into the shared device
 // arrays; `slot_of_` maps a global channel id → slot. Freed slots are recycled.
@@ -320,7 +327,7 @@ class DeviceChannelRegistry {
     std::size_t wire_bytes(std::uint32_t slot) const {
         return host_mirror_bytes_[slot] / host_cap1_[slot];
     }
-    std::uint64_t schedule_host_publish_at(
+    PreparedHostPublish prepare_host_publish_at(
         std::uint32_t slot,
         std::uint64_t tail,
         const void* device_ptr,
@@ -342,9 +349,12 @@ class DeviceChannelRegistry {
             CUDA_CHECK(cudaGetLastError());
             copy_source = packed;
         }
-        CUDA_CHECK(cudaMemcpyAsync(
-            destination, copy_source, bytes, cudaMemcpyDeviceToHost, stream));
-        return tail + 1;
+        return PreparedHostPublish{
+            .target_tail = tail + 1,
+            .destination = destination,
+            .source = copy_source,
+            .bytes = bytes,
+        };
     }
 
     void finalize_host_publish(
