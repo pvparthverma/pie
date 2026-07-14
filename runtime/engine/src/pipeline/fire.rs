@@ -1237,6 +1237,14 @@ pub(crate) async fn finalize_op_detached(op: PendingOp) -> Anyhow<()> {
             let result = completion.await;
             let success = result.is_ok() && prior_failure.is_none();
             let stores = crate::store::registry::get(0, 0);
+            let rs_failure = if rstxns.is_empty() {
+                None
+            } else {
+                let mut rs_store = stores.rs.lock().unwrap();
+                rs::finalize_many(&mut rs_store, rstxns, success)
+                    .err()
+                    .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
+            };
             let kvtxn = { slot.lock().unwrap().take() };
             let kv_failure = if let Some(kvtxn) = kvtxn {
                 kv::finalize_batched(&stores.kv_executor, kvtxn, success)
@@ -1245,14 +1253,6 @@ pub(crate) async fn finalize_op_detached(op: PendingOp) -> Anyhow<()> {
                     .map(|error| format!("pipeline: KV finalize failed: {error}"))
             } else {
                 None
-            };
-            let rs_failure = if rstxns.is_empty() {
-                None
-            } else {
-                let mut rs_store = stores.rs.lock().unwrap();
-                rs::finalize_many(&mut rs_store, rstxns, success)
-                    .err()
-                    .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
             };
             if let Some(orchestrator) = crate::store::reclaim::contention() {
                 orchestrator.on_blocks_freed();
@@ -1304,6 +1304,16 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
         let _ = ws_rep;
         let _ = rs_reps;
         let stores = crate::store::registry::get(0, 0);
+        // RS transactions have no Drop rollback. Retire them before the only
+        // await below so process cancellation cannot leak their slots.
+        let rs_failure = if rstxns.is_empty() {
+            None
+        } else {
+            let mut rs_store = stores.rs.lock().unwrap();
+            rs::finalize_many(&mut rs_store, rstxns, success)
+                .err()
+                .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
+        };
         let kv_failure = match kv {
             FireKv::DeviceGeom { kvtxn } => {
                 let mut kv_store = stores.kv.lock().unwrap();
@@ -1322,14 +1332,6 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
                     None
                 }
             }
-        };
-        let rs_failure = if rstxns.is_empty() {
-            None
-        } else {
-            let mut rs_store = stores.rs.lock().unwrap();
-            rs::finalize_many(&mut rs_store, rstxns, success)
-                .err()
-                .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
         };
         (kv_failure, rs_failure)
     }; // store locks released before the contention drain re-locks pools
