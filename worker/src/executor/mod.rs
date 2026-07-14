@@ -949,6 +949,7 @@ struct ClientState {
     instances: HashMap<u64, LeasedInstance>,
     local_channel_ids: HashSet<u64>,
     channels: HashMap<u64, LeasedChannel>,
+    program_ids: HashSet<u64>,
     inflight: u32,
     encode_reservations: HashMap<u64, u64>,
     blob_bytes: u64,
@@ -1183,14 +1184,70 @@ impl ExecutorActor {
                 Command::Retired { client_id } => self.retired(client_id),
                 Command::Disconnect { client_id } => self.disconnect(client_id),
                 Command::Shutdown { reply } => {
-                    let clients = self.clients.keys().copied().collect::<Vec<_>>();
-                    for client_id in clients {
-                        self.cleanup_client(client_id);
-                    }
-                    let _ = reply.send(());
+                    self.drain_shutdown(reply, &mut rx, &mut backlog).await;
                     break;
                 }
             }
+        }
+    }
+
+    async fn drain_shutdown(
+        &mut self,
+        reply: oneshot::Sender<()>,
+        rx: &mut mpsc::Receiver<Command>,
+        backlog: &mut VecDeque<Command>,
+    ) {
+        let clients = self.clients.keys().copied().collect::<Vec<_>>();
+        for client_id in clients {
+            self.disconnect(client_id);
+        }
+        let mut replies = vec![reply];
+        while !self.clients.is_empty() {
+            let command = match backlog.pop_front() {
+                Some(command) => Some(command),
+                None => rx.recv().await,
+            };
+            let Some(command) = command else {
+                break;
+            };
+            self.handle_shutdown_command(command, &mut replies);
+        }
+        while let Some(command) = backlog.pop_front().or_else(|| rx.try_recv().ok()) {
+            self.handle_shutdown_command(command, &mut replies);
+        }
+        for reply in replies {
+            let _ = reply.send(());
+        }
+    }
+
+    fn handle_shutdown_command(
+        &mut self,
+        command: Command,
+        replies: &mut Vec<oneshot::Sender<()>>,
+    ) {
+        match command {
+            Command::Retired { client_id } => self.retired(client_id),
+            Command::ReleaseBlob {
+                client_id,
+                reservation_id,
+            } => self.release_blob(client_id, reservation_id),
+            Command::Disconnect { client_id } => self.disconnect(client_id),
+            Command::Shutdown { reply } => replies.push(reply),
+            Command::Execute {
+                client_id,
+                admission,
+                reply,
+                ..
+            } => {
+                if let EncodeAdmission::Owned(reservation_id) = admission {
+                    self.release_blob(client_id, reservation_id);
+                }
+                let _ = reply.send(Err(disconnected("executor is shutting down")));
+            }
+            Command::AuthorizeBlob { reply, .. } => {
+                let _ = reply.send(Err(disconnected("executor is shutting down")));
+            }
+            Command::Connect { .. } => {}
         }
     }
 
@@ -1217,7 +1274,7 @@ impl ExecutorActor {
                 let _ = reply.send(Err(invalid("Hello must be the first executor request")));
             }
             ExecutorRequest::RegisterProgram(registration) => {
-                let result = self.register_program(registration);
+                let result = self.register_program(client_id, registration);
                 let _ = reply.send(result);
             }
             ExecutorRequest::RegisterChannel(request) => {
@@ -1403,28 +1460,36 @@ impl ExecutorActor {
 
     fn register_program(
         &mut self,
+        client_id: ClientId,
         registration: pie_driver_abi::ProgramRegistration,
     ) -> std::result::Result<ExecutorResponse, RemoteError> {
-        if let Some(existing) = self.programs.get(&registration.program_hash) {
+        let program_id = if let Some(existing) = self.programs.get(&registration.program_hash) {
             if existing.registration != registration {
                 return Err(invalid(format!(
                     "program hash {} was reused with different bytes",
                     registration.program_hash
                 )));
             }
-            return Ok(ExecutorResponse::ProgramRegistered(existing.program_id));
-        }
-        let program_id = self
-            .backend
-            .register_program(&registration)
-            .map_err(driver_error)?;
-        self.programs.insert(
-            registration.program_hash,
-            ProgramRecord {
-                registration,
-                program_id,
-            },
-        );
+            existing.program_id
+        } else {
+            let program_id = self
+                .backend
+                .register_program(&registration)
+                .map_err(driver_error)?;
+            self.programs.insert(
+                registration.program_hash,
+                ProgramRecord {
+                    registration,
+                    program_id,
+                },
+            );
+            program_id
+        };
+        self.clients
+            .get_mut(&client_id)
+            .expect("client exists")
+            .program_ids
+            .insert(program_id);
         Ok(ExecutorResponse::ProgramRegistered(program_id))
     }
 
@@ -1446,6 +1511,11 @@ impl ExecutorActor {
             )));
         }
         let client = &self.clients[&client_id];
+        if !client.program_ids.contains(&request.program_id) {
+            return Err(invalid(
+                "instance binding references a program outside its client lease",
+            ));
+        }
         if request
             .channel_ids
             .iter()
@@ -1757,6 +1827,33 @@ impl ExecutorActor {
             )));
         }
         let rows = request.plan.qo_indptr.len().saturating_sub(1);
+        let forward_requests = rows
+            .max(request.instance_ids.len())
+            .max(request.terminal_count as usize);
+        if forward_requests > self.capabilities.max_forward_requests as usize {
+            return Err(exhausted(format!(
+                "launch has {forward_requests} forward requests, exceeding executor limit {}",
+                self.capabilities.max_forward_requests
+            )));
+        }
+        if request.plan.token_ids.len() > self.capabilities.max_forward_tokens as usize {
+            return Err(exhausted(format!(
+                "launch has {} forward tokens, exceeding executor limit {}",
+                request.plan.token_ids.len(),
+                self.capabilities.max_forward_tokens
+            )));
+        }
+        let page_refs = request
+            .plan
+            .kv_page_indices
+            .len()
+            .max(request.kv_translation.len());
+        if page_refs > self.capabilities.max_page_refs as usize {
+            return Err(exhausted(format!(
+                "launch has {page_refs} page references, exceeding executor limit {}",
+                self.capabilities.max_page_refs
+            )));
+        }
         if request.plan.qo_indptr.first().copied() != Some(0)
             || request.plan.qo_indptr.last().copied() != Some(request.plan.token_ids.len() as u32)
             || !request
@@ -2606,20 +2703,24 @@ impl ExecutorActor {
         client_id: ClientId,
         instance_id: u64,
     ) -> std::result::Result<ExecutorResponse, RemoteError> {
-        let Some(instance) = self
+        if !self.clients[&client_id]
+            .instances
+            .contains_key(&instance_id)
+        {
+            return Err(invalid(format!(
+                "instance {instance_id} is not owned by this client"
+            )));
+        }
+        self.backend
+            .close_instance(instance_id)
+            .map_err(driver_error)?;
+        let instance = self
             .clients
             .get_mut(&client_id)
             .expect("client exists")
             .instances
             .remove(&instance_id)
-        else {
-            return Err(invalid(format!(
-                "instance {instance_id} is not owned by this client"
-            )));
-        };
-        self.backend
-            .close_instance(instance_id)
-            .map_err(driver_error)?;
+            .expect("instance ownership checked");
         instance.bound.close_wait_slots();
         self.clients
             .get_mut(&client_id)
@@ -2634,20 +2735,21 @@ impl ExecutorActor {
         client_id: ClientId,
         channel_id: u64,
     ) -> std::result::Result<ExecutorResponse, RemoteError> {
-        let Some(channel) = self
+        if !self.clients[&client_id].channels.contains_key(&channel_id) {
+            return Err(invalid(format!(
+                "channel {channel_id} is not owned by this client"
+            )));
+        }
+        self.backend
+            .close_channel(channel_id)
+            .map_err(driver_error)?;
+        let channel = self
             .clients
             .get_mut(&client_id)
             .expect("client exists")
             .channels
             .remove(&channel_id)
-        else {
-            return Err(invalid(format!(
-                "channel {channel_id} is not owned by this client"
-            )));
-        };
-        self.backend
-            .close_channel(channel_id)
-            .map_err(driver_error)?;
+            .expect("channel ownership checked");
         let table = pie_engine::driver::waker::WakerTable::global();
         for wait_id in [
             channel.registered.reader_wait_id,
@@ -3240,6 +3342,27 @@ mod tests {
         response
     }
 
+    #[derive(Clone)]
+    struct HangingExecutor {
+        started: Arc<Notify>,
+    }
+
+    impl ExecutorRpc for HangingExecutor {
+        async fn execute(
+            self,
+            _: tarpc::context::Context,
+            request: ExecutorRequest,
+        ) -> std::result::Result<ExecutorResponse, RemoteError> {
+            if matches!(request, ExecutorRequest::RegisterProgram(_)) {
+                self.started.notify_waiters();
+                return std::future::pending().await;
+            }
+            Err(unsupported(
+                "hanging executor only accepts register_program",
+            ))
+        }
+    }
+
     fn empty_program() -> ProgramRegistration {
         let bytes = TraceContainer {
             names: Vec::new(),
@@ -3329,6 +3452,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn single_launch_limits_are_enforced_before_dispatch() {
+        let (mut drivers, model, _) = fixture(1, 0);
+        let group = drivers.groups.pop().unwrap();
+        let kv_handle = group.backend.export_kv_handle();
+        let actor = ExecutorActor::new(
+            group.backend,
+            group.caps,
+            model,
+            kv_handle,
+            1,
+            Arc::new(ExecutorStats::default()),
+            None,
+        );
+
+        let mut tokens = launch(1);
+        tokens.plan.token_ids = vec![1; 65];
+        tokens.plan.position_ids = (0..65).collect();
+        tokens.plan.qo_indptr = vec![0, 65];
+        tokens.plan.sampling_indices = vec![64];
+        assert_eq!(
+            actor.validate_launch(1, &tokens).unwrap_err().kind,
+            RemoteErrorKind::ResourceExhausted
+        );
+
+        let mut requests = launch(1);
+        requests.instance_ids = (1..=9).collect();
+        requests.terminal_count = 9;
+        requests.logical_fire_ids = (1..=9).collect();
+        assert_eq!(
+            actor.validate_launch(1, &requests).unwrap_err().kind,
+            RemoteErrorKind::ResourceExhausted
+        );
+
+        let mut pages = launch(1);
+        pages.plan.kv_page_indices = vec![0; 129];
+        pages.plan.kv_page_indptr = vec![0, 129];
+        assert_eq!(
+            actor.validate_launch(1, &pages).unwrap_err().kind,
+            RemoteErrorKind::ResourceExhausted
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn multi_client_rpc_mints_distinct_instances_and_executes() {
         let (drivers, model, layout) = fixture(2, 0);
@@ -3386,6 +3552,18 @@ mod tests {
         else {
             panic!("program response");
         };
+        let error = rpc(
+            &b,
+            ExecutorRequest::BindInstance(RemoteBindInstance {
+                local_instance_id: 1,
+                program_id: program_a,
+                channel_ids: Vec::new(),
+                seed_values: Vec::new(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.kind, RemoteErrorKind::InvalidRequest);
         let ExecutorResponse::ProgramRegistered(program_b) =
             rpc(&b, ExecutorRequest::RegisterProgram(registration))
                 .await
@@ -3637,11 +3815,64 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_disconnect_interrupts_blocking_control_rpc() {
+        let (client_transport, server_transport) = tarpc::transport::channel::unbounded();
+        let started = Arc::new(Notify::new());
+        let server_task = tokio::spawn(
+            BaseChannel::with_defaults(server_transport)
+                .execute(
+                    HangingExecutor {
+                        started: Arc::clone(&started),
+                    }
+                    .serve(),
+                )
+                .for_each_concurrent(None, |request| async move {
+                    tokio::spawn(request);
+                }),
+        );
+        let new_client = pie_driver_abi::ExecutorRpcClient::new(
+            tarpc::client::Config::default(),
+            client_transport,
+        );
+        let client = new_client.client;
+        tokio::spawn(new_client.dispatch);
+        let (mut drivers, _, _) = fixture(1, 0);
+        let caps = drivers.groups.remove(0).caps;
+        let mut remote = pie_engine::driver::RemoteDriver::new(
+            client,
+            tokio::runtime::Handle::current(),
+            caps,
+            ScratchGrant {
+                base_page: 0,
+                num_pages: 1,
+            },
+        );
+        let disconnect = remote.disconnect_handle();
+        let notification = started.notified();
+        tokio::pin!(notification);
+        notification.as_mut().enable();
+        let (done, result) = oneshot::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(remote.register_program(&empty_program()));
+        });
+        notification.await;
+        disconnect.disconnect("injected disconnect");
+        let error = tokio::time::timeout(std::time::Duration::from_secs(1), result)
+            .await
+            .expect("blocking remote RPC ignored disconnect")
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("disconnected"));
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn executor_loss_poisoned_remote_completion_without_hang() {
         let (drivers, model, layout) = fixture(1, 500);
         let server = ExecutorServer::bind("127.0.0.1:0", drivers, model.clone(), 1)
             .await
             .unwrap();
+        let stats = server.stats();
         let client = connect(server.endpoint()).await.unwrap();
         let hello = hello(&client, &model, &layout, 1).await;
         let runtime = tokio::runtime::Handle::current();
@@ -3696,8 +3927,19 @@ mod tests {
         });
 
         accepted_rx.await.unwrap();
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while stats.inflight() == 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("launch never became in-flight");
+        let shutdown_started = std::time::Instant::now();
         server.shutdown().await;
+        assert!(
+            shutdown_started.elapsed() >= std::time::Duration::from_millis(300),
+            "graceful shutdown dropped the backend before the delayed launch retired"
+        );
         let result = tokio::time::timeout(std::time::Duration::from_secs(2), done_rx)
             .await
             .expect("remote completion must not hang")
@@ -3778,15 +4020,27 @@ mod tests {
             clients.push(client);
         }
         let registration = empty_program();
-        let ExecutorResponse::ProgramRegistered(program_id) =
-            rpc(&clients[0], ExecutorRequest::RegisterProgram(registration))
-                .await
-                .unwrap()
-        else {
+        let ExecutorResponse::ProgramRegistered(program_id) = rpc(
+            &clients[0],
+            ExecutorRequest::RegisterProgram(registration.clone()),
+        )
+        .await
+        .unwrap() else {
             panic!("program response");
         };
         let mut instances = Vec::new();
         for (index, client) in clients.iter().enumerate() {
+            if index != 0 {
+                let ExecutorResponse::ProgramRegistered(client_program_id) = rpc(
+                    client,
+                    ExecutorRequest::RegisterProgram(registration.clone()),
+                )
+                .await
+                .unwrap() else {
+                    panic!("program response");
+                };
+                assert_eq!(client_program_id, program_id);
+            }
             let ExecutorResponse::InstanceBound(binding) = rpc(
                 client,
                 ExecutorRequest::BindInstance(RemoteBindInstance {

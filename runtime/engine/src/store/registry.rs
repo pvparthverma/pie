@@ -230,10 +230,12 @@ pub fn register_driver_with_swap(
         .get(model_idx)
         .ok_or_else(|| anyhow::anyhow!("store registry: unknown model {model_idx}"))?;
     let mut stores = model.write().unwrap();
+    if stores.len() <= driver_idx {
+        stores.resize_with(driver_idx + 1, || None);
+    }
     anyhow::ensure!(
-        stores.len() == driver_idx,
-        "store registry: dynamic driver id {driver_idx} is not the next slot {} for model {model_idx}",
-        stores.len()
+        stores[driver_idx].is_none(),
+        "store registry: driver {driver_idx} is already registered for model {model_idx}"
     );
     if let Some(existing) = stores.iter().flatten().next() {
         anyhow::ensure!(
@@ -248,12 +250,12 @@ pub fn register_driver_with_swap(
         num_host_pages as u32,
         rand::random::<[u8; 32]>(),
     )));
-    stores.push(Some(Stores {
+    stores[driver_idx] = Some(Stores {
         kv_executor: KvStoreExecutor::new(Arc::clone(&kv)),
         kv,
         rs: Arc::new(Mutex::new(RsStore::new(num_rs_slots as u32))),
         kv_page_size,
-    }));
+    });
     Ok(())
 }
 
@@ -290,6 +292,13 @@ pub fn try_get(model_idx: usize, driver_idx: usize) -> Option<Stores> {
         .flatten()
 }
 
+pub fn all_for_model(model_idx: usize) -> Vec<Stores> {
+    REGISTRY
+        .get(model_idx)
+        .map(|stores| stores.read().unwrap().iter().flatten().cloned().collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +312,15 @@ mod tests {
         assert!(try_get(model, 1).is_none());
         register_driver_with_swap(model, 2, 16, 20, 4, 0, 0).unwrap();
         assert!(try_get(model, 2).is_some());
+    }
+
+    #[test]
+    fn dynamic_store_slots_allow_global_driver_id_gaps() {
+        let model = register_model(16, &[8], &[0]);
+        register_driver_with_swap(model, 4, 16, 40, 4, 0, 0).unwrap();
+        assert!(try_get(model, 1).is_none());
+        assert!(try_get(model, 3).is_none());
+        assert!(try_get(model, 4).is_some());
+        assert_eq!(all_for_model(model).len(), 2);
     }
 }

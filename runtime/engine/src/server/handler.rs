@@ -44,14 +44,12 @@ impl Session {
                     // drivers' typed stores.
                     let (used, total) = {
                         let (mut u, mut t) = (0u64, 0u64);
-                        let mut d = 0;
-                        while let Some(stores) = crate::store::registry::try_get(0, d) {
+                        for stores in crate::store::registry::all_for_model(0) {
                             let kv = stores.kv.lock().unwrap();
                             let capacity = kv.capacity_pages() as u64;
                             let available = kv.available_pages() as u64;
                             u += capacity - available;
                             t += capacity;
-                            d += 1;
                         }
                         (u, t)
                     };

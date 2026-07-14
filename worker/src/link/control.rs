@@ -47,6 +47,16 @@ const WATCH_DEADLINE: Duration = Duration::from_secs(300);
 /// or restarting controller doesn't spin the loop.
 const WATCH_RETRY_BACKOFF: Duration = Duration::from_secs(1);
 
+fn restart_after_lost_registration(kind: &str) -> ! {
+    #[cfg(test)]
+    panic!("controller requested {kind} re-registration");
+    #[cfg(not(test))]
+    {
+        let _ = kind;
+        std::process::abort();
+    }
+}
+
 /// The control-plane operations the worker's loops need, abstracted over the
 /// transport (distributed tarpc client vs in-proc controller handle).
 ///
@@ -166,8 +176,9 @@ pub async fn dial_controller(addr: &str) -> Result<ControlClient> {
 /// client or the in-proc adapter) and return their join handles, aborted on
 /// engine shutdown.
 ///
-/// - **heartbeat** every [`HEARTBEAT_INTERVAL`]; logs (but does not yet act on)
-///   an [`Ack::ReRegister`].
+/// - **heartbeat** every [`HEARTBEAT_INTERVAL`]; an [`Ack::ReRegister`] is fatal
+///   because the controller may mint a new worker id and all gateway/partner
+///   state is keyed by the old one. The process supervisor restarts cleanly.
 /// - **report** coarse load every [`REPORT_INTERVAL`].
 /// - **watch** the neighbor view: read-before-wait over the
 ///   [`ControlLink::neighbors_watch`] receiver (full snapshots, coalesced). Each
@@ -189,10 +200,11 @@ pub fn spawn_control_tasks<C: ControlLink>(
             match heartbeat_ctrl.heartbeat(NodeId::Worker(worker_id)).await {
                 Ok(Ack::Ok) => {}
                 Ok(Ack::ReRegister) => {
-                    tracing::warn!(
+                    tracing::error!(
                         worker = %worker_id,
-                        "controller lost our registration; re-register needed"
+                        "controller lost our registration; restarting worker"
                     );
+                    restart_after_lost_registration("worker");
                 }
                 Err(e) => {
                     tracing::warn!(
@@ -270,10 +282,11 @@ pub fn spawn_executor_control_tasks<C: ControlLink>(
             match heartbeat_ctrl.heartbeat(NodeId::Worker(worker_id)).await {
                 Ok(Ack::Ok) => {}
                 Ok(Ack::ReRegister) => {
-                    tracing::warn!(
+                    tracing::error!(
                         worker = %worker_id,
-                        "controller lost executor registration; re-register needed"
+                        "controller lost executor registration; restarting executor"
                     );
+                    restart_after_lost_registration("executor");
                 }
                 Err(error) => {
                     tracing::warn!(

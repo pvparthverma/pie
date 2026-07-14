@@ -1,6 +1,6 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -26,24 +26,27 @@ pub struct RemoteDriver {
     runtime: tokio::runtime::Handle,
     broker: CompletionBroker,
     connected: Arc<AtomicBool>,
+    disconnected: Arc<tokio::sync::Notify>,
     capabilities: pie_driver_abi::DriverCapabilities,
     grant: ScratchGrant,
-    programs: Mutex<HashMap<u64, u64>>,
-    channels: Mutex<HashMap<u64, u64>>,
-    instances: Mutex<HashMap<u64, u64>>,
-    next_local_instance: AtomicU64,
+    programs: HashMap<u64, u64>,
+    channels: HashMap<u64, u64>,
+    instances: HashMap<u64, u64>,
+    next_local_instance: u64,
 }
 
 #[derive(Clone)]
 pub struct RemoteDisconnectHandle {
     broker: CompletionBroker,
     connected: Arc<AtomicBool>,
+    disconnected: Arc<tokio::sync::Notify>,
 }
 
 impl RemoteDisconnectHandle {
     pub fn disconnect(&self, message: impl Into<String>) {
         if self.connected.swap(false, Ordering::AcqRel) {
             self.broker.close_all(message);
+            self.disconnected.notify_waiters();
         }
     }
 
@@ -64,12 +67,13 @@ impl RemoteDriver {
             runtime,
             broker: CompletionBroker::new(),
             connected: Arc::new(AtomicBool::new(true)),
+            disconnected: Arc::new(tokio::sync::Notify::new()),
             capabilities,
             grant,
-            programs: Mutex::new(HashMap::new()),
-            channels: Mutex::new(HashMap::new()),
-            instances: Mutex::new(HashMap::new()),
-            next_local_instance: AtomicU64::new(1),
+            programs: HashMap::new(),
+            channels: HashMap::new(),
+            instances: HashMap::new(),
+            next_local_instance: 1,
         }
     }
 
@@ -85,6 +89,7 @@ impl RemoteDriver {
         RemoteDisconnectHandle {
             broker: self.broker.clone(),
             connected: Arc::clone(&self.connected),
+            disconnected: Arc::clone(&self.disconnected),
         }
     }
 
@@ -112,14 +117,27 @@ impl RemoteDriver {
     ) -> Result<Result<ExecutorResponse, RemoteError>> {
         self.ensure_connected()?;
         let client = self.client.clone();
-        let result = self
-            .runtime
-            .block_on(async move { client.execute(Self::context(), request).await });
+        let connected = Arc::clone(&self.connected);
+        let disconnected = Arc::clone(&self.disconnected);
+        let result = self.runtime.block_on(async move {
+            let notification = disconnected.notified();
+            tokio::pin!(notification);
+            notification.as_mut().enable();
+            if !connected.load(Ordering::Acquire) {
+                return Err(anyhow!("remote driver disconnected"));
+            }
+            tokio::select! {
+                response = client.execute(Self::context(), request) => {
+                    response.map_err(|error| anyhow!("executor transport failed: {error}"))
+                }
+                _ = &mut notification => Err(anyhow!("remote driver disconnected")),
+            }
+        });
         match result {
             Ok(response) => Ok(response),
             Err(error) => {
                 self.disconnect(format!("executor transport lost: {error}"));
-                Err(anyhow!("executor transport failed: {error}"))
+                Err(error)
             }
         }
     }
@@ -140,28 +158,31 @@ impl RemoteDriver {
         }
     }
 
-    fn next_local_instance_id(&self, requested: u64) -> Result<u64> {
+    fn next_local_instance_id(&mut self, requested: u64) -> Result<u64> {
         if requested != 0 {
             ensure!(
-                !self.instances.lock().unwrap().contains_key(&requested),
+                !self.instances.contains_key(&requested),
                 "remote local instance {requested} is already bound"
             );
             return Ok(requested);
         }
         loop {
-            let candidate = self.next_local_instance.fetch_add(1, Ordering::Relaxed);
-            if candidate != 0 && !self.instances.lock().unwrap().contains_key(&candidate) {
+            let candidate = self.next_local_instance;
+            self.next_local_instance = self
+                .next_local_instance
+                .checked_add(1)
+                .ok_or_else(|| anyhow!("remote local instance id space exhausted"))?;
+            if !self.instances.contains_key(&candidate) {
                 return Ok(candidate);
             }
         }
     }
 
     fn translate_instances(&self, local: &[u64]) -> Result<Vec<u64>> {
-        let instances = self.instances.lock().unwrap();
         local
             .iter()
             .map(|id| {
-                instances
+                self.instances
                     .get(id)
                     .copied()
                     .ok_or_else(|| anyhow!("remote local instance {id} is not bound"))
@@ -197,27 +218,42 @@ impl RemoteDriver {
         let client = self.client.clone();
         let broker = self.broker.clone();
         let connected = Arc::clone(&self.connected);
+        let disconnected = Arc::clone(&self.disconnected);
         let wait_id = completion.wait_id();
         let target_epoch = completion.target_epoch();
         let task_completion = completion.clone();
         self.runtime.spawn(async move {
-            let settled = match client.execute(Self::context(), request).await {
-                Ok(Ok(ExecutorResponse::Terminal(remote))) => {
+            let notification = disconnected.notified();
+            tokio::pin!(notification);
+            notification.as_mut().enable();
+            if !connected.load(Ordering::Acquire) {
+                task_completion.close("remote driver disconnected");
+                return;
+            }
+            let response = tokio::select! {
+                response = client.execute(Self::context(), request) => Some(response),
+                _ = &mut notification => None,
+            };
+            let settled = match response {
+                None => Err(anyhow!("remote driver disconnected")),
+                Some(Ok(Ok(ExecutorResponse::Terminal(remote)))) => {
                     Self::publish_terminal(&terminal_pointers, &remote.per_request)
                 }
-                Ok(Ok(other)) => Err(anyhow!(
+                Some(Ok(Ok(other))) => Err(anyhow!(
                     "executor returned unexpected launch response {other:?}"
                 )),
-                Ok(Err(error)) => {
+                Some(Ok(Err(error))) => {
                     if error.kind == RemoteErrorKind::Disconnected {
                         connected.store(false, Ordering::Release);
                         broker.close_all(error.to_string());
+                        disconnected.notify_waiters();
                     }
                     Err(anyhow!("executor rejected launch: {error}"))
                 }
-                Err(error) => {
+                Some(Err(error)) => {
                     connected.store(false, Ordering::Release);
                     broker.close_all(format!("executor transport lost: {error}"));
+                    disconnected.notify_waiters();
                     Err(anyhow!("executor launch transport failed: {error}"))
                 }
             };
@@ -237,7 +273,7 @@ impl RemoteDriver {
     }
 
     pub fn register_program(&mut self, desc: &ProgramRegistration) -> Result<u64> {
-        if let Some(&program_id) = self.programs.lock().unwrap().get(&desc.program_hash) {
+        if let Some(&program_id) = self.programs.get(&desc.program_hash) {
             return Ok(program_id);
         }
         let response = self.response(
@@ -249,10 +285,7 @@ impl RemoteDriver {
                 "executor returned unexpected register_program response {response:?}"
             ));
         };
-        self.programs
-            .lock()
-            .unwrap()
-            .insert(desc.program_hash, program_id);
+        self.programs.insert(desc.program_hash, program_id);
         Ok(program_id)
     }
 
@@ -260,7 +293,7 @@ impl RemoteDriver {
         &mut self,
         desc: &ChannelRegistrationPlan,
     ) -> Result<RegisteredChannel> {
-        if self.channels.lock().unwrap().contains_key(&desc.channel_id) {
+        if self.channels.contains_key(&desc.channel_id) {
             return Err(anyhow!(
                 "remote local channel {} is already registered",
                 desc.channel_id
@@ -289,8 +322,6 @@ impl RemoteDriver {
             "executor channel correlation mismatch"
         );
         self.channels
-            .lock()
-            .unwrap()
             .insert(desc.channel_id, binding.executor_channel_id);
         let mut native = pie_driver_abi::PieChannelEndpointBinding::default();
         native.channel_id = desc.channel_id;
@@ -305,12 +336,11 @@ impl RemoteDriver {
     pub fn bind_instance(&mut self, desc: &InstanceBindingPlan) -> Result<BoundInstance> {
         self.ensure_connected()?;
         let local_instance_id = self.next_local_instance_id(desc.requested_instance_id)?;
-        let channels = self.channels.lock().unwrap();
         let remote_channel_ids = desc
             .channel_ids
             .iter()
             .map(|channel| {
-                channels
+                self.channels
                     .get(channel)
                     .copied()
                     .ok_or_else(|| anyhow!("remote local channel {channel} is not registered"))
@@ -321,14 +351,13 @@ impl RemoteDriver {
             .iter()
             .map(|value| {
                 Ok(RemoteChannelValue {
-                    channel_id: channels.get(&value.channel).copied().ok_or_else(|| {
+                    channel_id: self.channels.get(&value.channel).copied().ok_or_else(|| {
                         anyhow!("remote seed channel {} is not registered", value.channel)
                     })?,
                     bytes: value.bytes.clone(),
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        drop(channels);
         let response = self.response(
             ExecutorRequest::BindInstance(RemoteBindInstance {
                 local_instance_id,
@@ -354,8 +383,6 @@ impl RemoteDriver {
             "executor returned zero instance id"
         );
         self.instances
-            .lock()
-            .unwrap()
             .insert(local_instance_id, binding.executor_instance_id);
         Ok(BoundInstance::new(
             desc.driver_id,
@@ -430,11 +457,9 @@ impl RemoteDriver {
     }
 
     pub fn close_instance(&mut self, local_id: u64) -> Result<()> {
-        let remote_id = self
+        let remote_id = *self
             .instances
-            .lock()
-            .unwrap()
-            .remove(&local_id)
+            .get(&local_id)
             .ok_or_else(|| anyhow!("remote local instance {local_id} is not bound"))?;
         let response =
             self.response(ExecutorRequest::CloseInstance(remote_id), "close_instance")?;
@@ -442,21 +467,21 @@ impl RemoteDriver {
             matches!(response, ExecutorResponse::Closed),
             "executor returned unexpected close_instance response {response:?}"
         );
+        self.instances.remove(&local_id);
         Ok(())
     }
 
     pub fn close_channel(&mut self, local_id: u64) -> Result<()> {
-        let remote_id = self
+        let remote_id = *self
             .channels
-            .lock()
-            .unwrap()
-            .remove(&local_id)
+            .get(&local_id)
             .ok_or_else(|| anyhow!("remote local channel {local_id} is not registered"))?;
         let response = self.response(ExecutorRequest::CloseChannel(remote_id), "close_channel")?;
         ensure!(
             matches!(response, ExecutorResponse::Closed),
             "executor returned unexpected close_channel response {response:?}"
         );
+        self.channels.remove(&local_id);
         Ok(())
     }
 }

@@ -192,6 +192,9 @@ impl Partner {
     }
 
     fn try_claim(self: &Arc<Self>) -> Option<PartnerGuard> {
+        if self.transfer == RemoteTransferKind::Nixl && NIXL_QUARANTINED.load(Ordering::Acquire) {
+            return None;
+        }
         if !self.available.load(Ordering::Acquire) {
             return None;
         }
@@ -204,7 +207,10 @@ impl Partner {
         if !claimed {
             return None;
         }
-        if !self.available.load(Ordering::Acquire) {
+        if !self.available.load(Ordering::Acquire)
+            || (self.transfer == RemoteTransferKind::Nixl
+                && NIXL_QUARANTINED.load(Ordering::Acquire))
+        {
             let previous = self.outstanding.fetch_sub(1, Ordering::AcqRel);
             if previous == 1 {
                 self.drained.notify_waiters();
@@ -811,6 +817,7 @@ pub struct OffloadCounterSnapshot {
     pub remote_failure: u64,
     pub transfer_failure: u64,
     pub adopted: u64,
+    pub nixl_quarantined: bool,
 }
 
 #[derive(Default)]
@@ -829,6 +836,7 @@ struct OffloadCounters {
 }
 
 static COUNTERS: LazyLock<OffloadCounters> = LazyLock::new(OffloadCounters::default);
+static NIXL_QUARANTINED: AtomicBool = AtomicBool::new(false);
 
 pub fn counters() -> OffloadCounterSnapshot {
     let load = |value: &AtomicU64| value.load(Ordering::Relaxed);
@@ -844,6 +852,7 @@ pub fn counters() -> OffloadCounterSnapshot {
         remote_failure: load(&COUNTERS.remote_failure),
         transfer_failure: load(&COUNTERS.transfer_failure),
         adopted: load(&COUNTERS.adopted),
+        nixl_quarantined: NIXL_QUARANTINED.load(Ordering::Acquire),
     }
 }
 
@@ -860,10 +869,26 @@ pub(crate) async fn try_encode(request: &mut pie_driver_abi::LaunchPlan) -> bool
         return false;
     };
     let partner = Arc::clone(partner_guard.partner());
-    let embeddings = match partner.encode(request.clone()).await {
-        Ok(embeddings) => embeddings,
-        Err(error) => {
+    let encode_request = request.clone();
+    let encode = tokio::spawn({
+        let partner = Arc::clone(&partner);
+        async move {
+            let _guard = partner_guard;
+            partner.encode(encode_request).await
+        }
+    });
+    let embeddings = match encode.await {
+        Ok(Ok(embeddings)) => embeddings,
+        Ok(Err(error)) => {
+            partner.mark_suspect();
+            COUNTERS.remote_failure.fetch_add(1, Ordering::Relaxed);
             tracing::debug!(%error, "encode offload failed; using local media path");
+            return false;
+        }
+        Err(error) => {
+            partner.mark_suspect();
+            COUNTERS.remote_failure.fetch_add(1, Ordering::Relaxed);
+            tracing::debug!(%error, "encode offload task failed; using local media path");
             return false;
         }
     };
@@ -1431,9 +1456,10 @@ async fn try_prefill_owned(
                 .release_device_reservation(destination_pages);
             release_scratch(model_idx, partner.driver_id(), scratch_ws);
         } else {
+            NIXL_QUARANTINED.store(true, Ordering::Release);
             tracing::warn!(
                 partner = partner.worker_id(),
-                "quarantining source and destination KV pages after uncertain NIXL failure"
+                "quarantining source and destination KV pages and disabling NIXL offload until restart"
             );
         }
         partner.mark_suspect();
@@ -1477,6 +1503,7 @@ pub(crate) fn clear_partners() {
     }
     SURROGATES.lock().unwrap().clear();
     HOME_STATES.lock().unwrap().clear();
+    NIXL_QUARANTINED.store(false, Ordering::Release);
 }
 
 #[cfg(test)]
@@ -1536,6 +1563,24 @@ mod tests {
         clear_partners();
     }
 
+    #[test]
+    fn uncertain_nixl_failure_disables_further_nixl_offload() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        clear_partners();
+        register_partner(
+            2,
+            3,
+            5,
+            PartnerRole::Prefill,
+            2,
+            RemoteTransferKind::Nixl,
+            None,
+        );
+        NIXL_QUARANTINED.store(true, Ordering::Release);
+        assert!(select_partner(PartnerRole::Prefill).is_none());
+        clear_partners();
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn partner_drain_waits_for_active_guard() {
         let _lock = TEST_LOCK.lock().unwrap();
@@ -1581,6 +1626,7 @@ mod tests {
         page_bytes: u64,
         fail_launch: bool,
         fail_push: bool,
+        encode_delay_ms: u64,
     }
 
     impl ExecutorRpc for StubExecutor {
@@ -1627,6 +1673,9 @@ mod tests {
                     }],
                 }),
                 ExecutorRequest::Encode(encode) => {
+                    if self.encode_delay_ms > 0 {
+                        tokio::time::sleep(Duration::from_millis(self.encode_delay_ms)).await;
+                    }
                     if encode.plan.embed_rows.is_empty() {
                         let rows = encode.plan.token_ids.len().max(1);
                         let mut bytes = Vec::with_capacity(rows * 2);
@@ -1746,6 +1795,7 @@ mod tests {
                         page_bytes,
                         fail_launch: false,
                         fail_push: false,
+                        encode_delay_ms: 0,
                     }
                     .serve(),
                 )
@@ -1878,6 +1928,7 @@ mod tests {
                         page_bytes,
                         fail_launch,
                         fail_push,
+                        encode_delay_ms: 0,
                     }
                     .serve(),
                 )
@@ -1999,6 +2050,7 @@ mod tests {
                         page_bytes: 16,
                         fail_launch: false,
                         fail_push: false,
+                        encode_delay_ms: 0,
                     }
                     .serve(),
                 )
@@ -2036,6 +2088,79 @@ mod tests {
         assert_eq!(plan.embed_rows.len(), 4);
 
         remove_partner(200, PartnerRole::Encode);
+        configure_encode_injection(false, 0);
+        configure(false, 0);
+        clear_partners();
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_encode_keeps_partner_admission_until_rpc_retires() {
+        let _lock = TEST_LOCK.lock().unwrap();
+        clear_partners();
+        configure(true, 1);
+        configure_encode_injection(true, 1);
+        let (client_transport, server_transport) = tarpc::transport::channel::unbounded();
+        let server_task = tokio::spawn(
+            BaseChannel::with_defaults(server_transport)
+                .execute(
+                    StubExecutor {
+                        next_instance: Arc::new(AtomicU64::new(1)),
+                        page_bytes: 16,
+                        fail_launch: false,
+                        fail_push: false,
+                        encode_delay_ms: 200,
+                    }
+                    .serve(),
+                )
+                .for_each_concurrent(None, |request| async move {
+                    tokio::spawn(request);
+                }),
+        );
+        let new_client = pie_driver_abi::ExecutorRpcClient::new(
+            tarpc::client::Config::default(),
+            client_transport,
+        );
+        let client = new_client.client;
+        tokio::spawn(new_client.dispatch);
+        let partner = register_partner(
+            201,
+            42,
+            99,
+            PartnerRole::Encode,
+            1,
+            RemoteTransferKind::Inline,
+            Some(client),
+        );
+        let encode = tokio::spawn(async move {
+            let mut plan = pie_driver_abi::LaunchPlan {
+                token_ids: vec![7, 8],
+                qo_indptr: vec![0, 2],
+                image_pixels: vec![1, 2, 3, 4],
+                image_anchor_rows: vec![0],
+                ..Default::default()
+            };
+            try_encode(&mut plan).await
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while partner.outstanding() == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("encode never acquired partner admission");
+        encode.abort();
+        let _ = encode.await;
+        assert_eq!(
+            partner.outstanding(),
+            1,
+            "caller cancellation released admission before the RPC retired"
+        );
+        tokio::time::timeout(Duration::from_secs(1), partner.wait_drained())
+            .await
+            .expect("owned encode task did not release admission");
+
+        remove_partner(201, PartnerRole::Encode);
         configure_encode_injection(false, 0);
         configure(false, 0);
         clear_partners();

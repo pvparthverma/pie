@@ -125,6 +125,13 @@ impl PartnerLinkManager {
     }
 
     async fn probe(&self, link: &PartnerLink) -> bool {
+        if link
+            .disconnect
+            .as_ref()
+            .is_some_and(|disconnect| !disconnect.is_connected())
+        {
+            return false;
+        }
         let mut context = tarpc::context::current();
         context.deadline = Instant::now() + PARTNER_RPC_DEADLINE;
         let healthy = matches!(
@@ -133,10 +140,16 @@ impl PartnerLinkManager {
                 .await,
             Ok(Ok(ExecutorResponse::LoadedModel(true)))
         );
-        if healthy {
+        if healthy
+            && link
+                .disconnect
+                .as_ref()
+                .is_none_or(|disconnect| disconnect.is_connected())
+        {
             link.partner.mark_available();
+            return true;
         }
-        healthy
+        false
     }
 
     async fn dial(&self, peer: NeighborPeer) -> Result<PartnerLink> {
@@ -279,6 +292,7 @@ impl PartnerLinkManager {
             self.config.request_timeout_secs,
         ) {
             disconnect.disconnect("remote scheduler registration failed");
+            let _ = pie_engine::offload::unregister_remote_store(self.config.model_idx, driver_id);
             let _ = pie_engine::driver::unregister_driver(driver_id);
             return Err(error).context("spawning remote scheduler");
         }
@@ -309,8 +323,19 @@ impl PartnerLinkManager {
             disconnect.disconnect(reason.to_string());
         }
         pie_engine::offload::remove_partner(worker_id.0, link.role);
-        link.partner.wait_drained().await;
-        finish_cleanup(worker_id, link, self.config.model_idx);
+        let model_idx = self.config.model_idx;
+        let cleanup = tokio::spawn(async move {
+            link.partner.wait_drained().await;
+            if let Err(error) =
+                tokio::task::spawn_blocking(move || finish_cleanup(worker_id, link, model_idx))
+                    .await
+            {
+                tracing::warn!(partner = %worker_id, %error, "remote partner cleanup task failed");
+            }
+        });
+        if let Err(error) = cleanup.await {
+            tracing::warn!(partner = %worker_id, %error, "remote partner cleanup join failed");
+        }
     }
 }
 
@@ -327,20 +352,20 @@ fn finish_cleanup(worker_id: WorkerId, link: PartnerLink, model_idx: usize) {
             "stopping remote scheduler"
         );
     }
-    if let Err(error) = pie_engine::driver::unregister_driver(driver_id) {
-        tracing::warn!(
-            partner = %worker_id,
-            driver_id,
-            %error,
-            "unregistering remote driver"
-        );
-    }
     if let Err(error) = pie_engine::offload::unregister_remote_store(model_idx, driver_id) {
         tracing::warn!(
             partner = %worker_id,
             driver_id,
             %error,
             "unregistering remote store"
+        );
+    }
+    if let Err(error) = pie_engine::driver::unregister_driver(driver_id) {
+        tracing::warn!(
+            partner = %worker_id,
+            driver_id,
+            %error,
+            "unregistering remote driver"
         );
     }
 }
