@@ -158,6 +158,27 @@ fn sliding_window_attention_masked_decode_runs() {
     );
 }
 
+/// Benchmark-inferlet canary — text-completion-bench (the V5 reference
+/// workload): chat-templated prefill, in-graph greedy sampling, device
+/// loop-carried decode submitted `DEFAULT_RUNAHEAD_DEPTH` ahead, exact token
+/// accounting in the Return envelope. `ignore_eos` keeps the run at exactly
+/// `max_tokens` (the mock echoes a constant token, which would otherwise
+/// depend on the chat template's stop set).
+#[test]
+fn text_completion_bench_runs() {
+    let result = run_curated_inferlet(
+        "text-completion-bench",
+        r#"{"prompt":"hi","max_tokens":6,"temperature":0.0,"ignore_eos":true}"#,
+        Duration::from_secs(60),
+    );
+    assert_ok("text-completion-bench", result.clone());
+    let out = result.unwrap();
+    assert!(
+        out.contains("\"num_output_tokens\":6"),
+        "expected exactly max_tokens emissions, got: {out}"
+    );
+}
+
 /// In-band `-1` validity canary — MTP speculative decoding: a fixed `k+1`
 /// verify-and-extend window rides a loop-carried envelope where shape decides
 /// slots and `-1` decides existence (RV-12). The committed-token output is

@@ -14,6 +14,7 @@ members = [
     "prefix-tree-kv-cache",
     "sampling-primitives",
     "sliding-window-attention",
+    "text-completion-bench",
 ]
 
 [profile.release]
