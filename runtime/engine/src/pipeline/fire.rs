@@ -33,6 +33,7 @@ pub mod geometry;
 pub mod kv;
 pub mod lease;
 pub mod rs;
+pub mod shadow;
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -535,30 +536,45 @@ pub async fn submit_pass<C: FireContext>(
                     "pipeline: forward-pass failed by an earlier fire: {e}"
                 )));
             }
-            let geometry_result = if let Some(envelope) = &p.decode_envelope {
-                envelope.template(&p.instance.program.bound.container)
-            } else {
-                p.instance
-                    .fire_geometry(crate::pipeline::program::model_profile().page_size)
+            // Evaluate every descriptor port by folding the geometry
+            // prologue over the host shadow: the submission geometry for
+            // Host-class fires, and the canonical evidence for all of them.
+            let evaluated = {
+                let bound = &p.instance.program.bound;
+                let (shadow, shadow_cells) = (&p.host_shadow, &p.cells);
+                let mut known = |chan: u32| shadow.fire_value(bound, shadow_cells, chan);
+                geometry::map_geometry_evaluated(
+                    bound,
+                    &mut known,
+                    crate::pipeline::program::model_profile().page_size,
+                )
             };
-            let geometry = match geometry_result {
-                Ok(geometry) => geometry,
-                Err(error) => {
-                    return Ok(Err(format!("pipeline: fire geometry: {error:?}")));
+            let (geometry, evaluated_ports) = if let Some(envelope) = &p.decode_envelope {
+                // Device-resolved fires launch on the shape template; the
+                // evaluated ports still feed the canonical gate when the
+                // values happen to be host-known (the seed fire).
+                let template = match envelope.template(&p.instance.program.bound.container) {
+                    Ok(template) => template,
+                    Err(error) => {
+                        return Ok(Err(format!("pipeline: fire geometry: {error:?}")));
+                    }
+                };
+                (template, evaluated.ok().map(|(_, ports)| ports))
+            } else {
+                match evaluated {
+                    Ok((geometry, ports)) => (geometry, Some(ports)),
+                    Err(error) => {
+                        return Ok(Err(format!("pipeline: fire geometry: {error}")));
+                    }
                 }
             };
-            let is_decode_envelope = p.decode_envelope.is_some();
-            let canonical_evidence = (!is_decode_envelope)
-                .then(|| {
-                    kv::canonical_fire_evidence(
-                        p.canonical_kv,
-                        &p.instance.program.bound.container,
-                        &p.cells,
-                        &p.instance.seeds,
-                        p.fired_once,
-                    )
-                })
-                .flatten();
+            let canonical_evidence = evaluated_ports.as_ref().and_then(|ports| {
+                kv::canonical_fire_evidence(
+                    p.canonical_kv,
+                    ports,
+                    &p.instance.program.bound.container,
+                )
+            });
             let accesses = p.instance.program.channel_accesses.clone();
             (
                 geometry,
@@ -681,8 +697,16 @@ pub async fn submit_pass<C: FireContext>(
         }
         // Canonical gate, fire-time half: hash under the host-verified token
         // values only when they cover this fire's full-context append.
+        // Continuation fires (`committed_tokens > 0`) hash like any other.
         let hash_tokens: Option<Vec<u32>> = canonical_evidence.and_then(|evidence| {
-            kv::canonical_hash_tokens(evidence, &req, committed_tokens, reserved_end, ws.page_size)
+            kv::canonical_hash_tokens(
+                evidence,
+                &req,
+                decode_envelope.is_some(),
+                committed_tokens,
+                reserved_end,
+                ws.page_size,
+            )
         });
 
         // ── Prefix-cache graft (kv_refact.md, the matching consumer) ──
@@ -703,23 +727,38 @@ pub async fn submit_pass<C: FireContext>(
             let mut toks_new = new_tokens;
             let mut toks_hash = hash_tokens;
             let n = toks_new.len();
-            // Eligible: nothing committed yet, host-verified tokens for
-            // the whole embed, and the exact single-lane canonical shape.
+            // Eligible: nothing committed yet, host-verified tokens for the
+            // whole embed, and a canonical lane shape — one lane over all
+            // tokens, or the SDK lowering's one-token-per-lane CSR (its
+            // union is the same contiguous [0, n)).
+            let per_token_csr = req.qo_indptr.len() == n + 1
+                && req
+                    .qo_indptr
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &x)| x == i as u32);
             let eligible = committed == 0
                 && n > 1
-                && req.qo_indptr == [0, n as u32]
+                && (req.qo_indptr == [0, n as u32] || per_token_csr)
                 && req.position_ids.len() == n
-                && req.sampling_indices.iter().all(|&s| (s as usize) < n);
+                && req.sampling_indptr.len() == req.qo_indptr.len();
             if eligible {
                 if let Some(toks) = toks_hash.as_deref() {
                     // A sampled row must stay in the computed suffix: cap
-                    // the probe so no adopted page covers one.
-                    let min_sample = req
-                        .sampling_indices
-                        .iter()
-                        .copied()
+                    // the probe so no adopted page covers one. Sampling
+                    // indices are lane-relative — recover absolute rows
+                    // through the lane CSR.
+                    let lanes = req.qo_indptr.len() - 1;
+                    let min_sample = (0..lanes)
+                        .flat_map(|lane| {
+                            let begin = req.sampling_indptr[lane] as usize;
+                            let end = req.sampling_indptr[lane + 1] as usize;
+                            let lane_base = req.qo_indptr[lane];
+                            req.sampling_indices[begin..end]
+                                .iter()
+                                .map(move |&index| (lane_base + index) as usize)
+                        })
                         .min()
-                        .map(|s| s as usize)
                         .unwrap_or(usize::MAX);
                     let cap = n.min(min_sample.saturating_add(1));
                     let adopted = {
@@ -732,9 +771,35 @@ pub async fn submit_pass<C: FireContext>(
                             debug_assert!(kts < n && kts <= min_sample);
                             req.token_ids.drain(..kts);
                             req.position_ids.drain(..kts);
-                            req.qo_indptr = vec![0, (n - kts) as u32];
-                            for s in &mut req.sampling_indices {
-                                *s -= kts as u32;
+                            if per_token_csr {
+                                // Drop the adopted lanes; survivors keep
+                                // their own causal KV prefixes, rebased to
+                                // the trimmed flat page list. Lane-relative
+                                // sampling indices are untouched — only
+                                // their lanes shift.
+                                req.qo_indptr = (0..=(n - kts) as u32).collect();
+                                if req.kv_page_indptr.len() == n + 1 {
+                                    let base = req.kv_page_indptr[kts] as usize;
+                                    req.kv_page_indices.drain(..base);
+                                    req.kv_page_indptr.drain(..kts);
+                                    for entry in &mut req.kv_page_indptr {
+                                        *entry -= base as u32;
+                                    }
+                                }
+                                if req.kv_last_page_lens.len() == n {
+                                    req.kv_last_page_lens.drain(..kts);
+                                }
+                                let dropped = req.sampling_indptr[kts];
+                                req.sampling_indices.drain(..dropped as usize);
+                                req.sampling_indptr.drain(..kts);
+                                for entry in &mut req.sampling_indptr {
+                                    *entry -= dropped;
+                                }
+                            } else {
+                                req.qo_indptr = vec![0, (n - kts) as u32];
+                                for s in &mut req.sampling_indices {
+                                    *s -= kts as u32;
+                                }
                             }
                             toks_new.drain(..kts);
                             toks_hash = toks_hash.map(|t| t[kts..].to_vec());
@@ -1011,11 +1076,19 @@ pub async fn submit_pass<C: FireContext>(
 
         // Optimistic cursor advance: the NEXT submit prepares against this
         // fire's post-state (the run-ahead overlap). A failed fire fails
-        // the pass instead of rewinding.
+        // the pass instead of rewinding. The host shadow advances the same
+        // way: fold the committed pass's stage effects so the next fire's
+        // geometry evaluates against this fire's post-state.
         {
             let p = ctx.resources().get_mut(&fwd)?;
             p.committed_tokens = next_committed;
             p.fired_once = true; // seeds are consumed; the seed rule is off
+            let (shadow, bound, shadow_cells) = (
+                &mut p.host_shadow,
+                &p.instance.program.bound,
+                &p.cells,
+            );
+            shadow.advance(bound, shadow_cells);
         }
 
         pipe_fires

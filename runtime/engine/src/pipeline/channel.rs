@@ -89,6 +89,11 @@ pub struct ChannelCell {
     /// Host-staged cells (seeds pre-first-fire; Writer stage cells otherwise),
     /// FIFO, dtype-native.
     staged: VecDeque<Vec<u8>>,
+    /// Host copies of Writer ring entries not yet claimed by a submitted
+    /// fire, FIFO, dtype-native. The host shadow reads the front as the next
+    /// fire's value and pops it when that fire submits — the engine's only
+    /// record of post-bind Writer puts (the ring itself is driver-shared).
+    ring_host_copies: VecDeque<Vec<u8>>,
     writer_tail: u64,
     /// Device-produced cells awaiting host `take`/`read`, FIFO, dtype-native.
     produced: VecDeque<Vec<u8>>,
@@ -188,6 +193,7 @@ impl ChannelCell {
             extern_name: None,
             attachments: Vec::new(),
             staged: VecDeque::new(),
+            ring_host_copies: VecDeque::new(),
             writer_tail: 0,
             produced: VecDeque::new(),
             device_reserved_head: 0,
@@ -546,6 +552,7 @@ impl ChannelCell {
             binding.tail_word_index as usize,
             self.writer_tail,
         );
+        self.ring_host_copies.push_back(native.to_vec());
         Ok(())
     }
 
@@ -785,15 +792,29 @@ pub struct Channel {
 }
 
 /// The next host-known Writer value on `cell` — the native value the driver
-/// will pull for the next fire (`None`: not a Writer channel, nothing
-/// staged, or the value is no longer host-known). The canonical-KV fire
-/// gate reads the embed/kv-len values through this.
+/// will pull for the next submitted fire (`None`: not a Writer channel, or
+/// nothing pending). Pre-endpoint values sit in `staged`; post-bind puts go
+/// straight to the driver-shared ring with a host copy retained in
+/// `ring_host_copies` until a consuming fire submits. The host shadow (and
+/// through it the canonical-KV fire gate) reads Writer values through this.
 pub fn staged_put_bytes(cell: &Arc<Mutex<ChannelCell>>) -> Option<Vec<u8>> {
     let c = cell.lock().unwrap();
     if c.role != Some(HostRole::Writer) {
         return None;
     }
-    c.staged.front().cloned()
+    c.staged.front().cloned().or_else(|| c.ring_host_copies.front().cloned())
+}
+
+/// A submitted fire consumed one Writer entry: drop the ring host copy
+/// backing [`staged_put_bytes`]'s front so the next fire sees the next
+/// value. (`staged` is never popped here — pre-flush entries are pending
+/// ring writes, not yet consumable by any fire.)
+pub fn consume_writer_host_copy(cell: &Arc<Mutex<ChannelCell>>) {
+    let mut c = cell.lock().unwrap();
+    if c.role != Some(HostRole::Writer) {
+        return;
+    }
+    c.ring_host_copies.pop_front();
 }
 
 fn load_word(word_base: u64, index: usize) -> u64 {

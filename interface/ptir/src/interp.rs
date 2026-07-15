@@ -70,6 +70,44 @@ impl Value {
             Value::Bool(_) => DType::Bool,
         }
     }
+
+    /// Decode from dtype-native little-endian bytes (bool = 1 byte per lane,
+    /// matching host channel cells; only the wire packs bool to bits).
+    /// `None` if the byte length is not a whole number of elements.
+    pub fn from_le_bytes(dtype: DType, bytes: &[u8]) -> Option<Value> {
+        match dtype {
+            DType::Bool => Some(Value::Bool(bytes.iter().map(|&b| b != 0).collect())),
+            DType::F32 | DType::I32 | DType::U32 if bytes.len() % 4 != 0 => None,
+            DType::F32 => Some(Value::F32(
+                bytes
+                    .chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect(),
+            )),
+            DType::I32 => Some(Value::I32(
+                bytes
+                    .chunks_exact(4)
+                    .map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect(),
+            )),
+            DType::U32 => Some(Value::U32(
+                bytes
+                    .chunks_exact(4)
+                    .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+                    .collect(),
+            )),
+        }
+    }
+
+    /// Encode to dtype-native little-endian bytes (bool = 1 byte per lane).
+    pub fn to_le_bytes(&self) -> Vec<u8> {
+        match self {
+            Value::F32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+            Value::I32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+            Value::U32(v) => v.iter().flat_map(|x| x.to_le_bytes()).collect(),
+            Value::Bool(v) => v.iter().map(|&b| b as u8).collect(),
+        }
+    }
 }
 
 // ===========================================================================

@@ -308,15 +308,47 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let ws_rep = kv_working_sets[0].rep();
             let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
             let bound_ws = self.ctx().table.get(&ws_res)?.clone();
+            // Classify once: DERIVABILITY decides the geometry class, not
+            // op-pattern arity. Host-derivable submission geometry (the taint
+            // fixpoint finds no device-decided port) is Host class on every
+            // driver — the engine folds the geometry prologue per fire. Only
+            // a device-dependent envelope on a driver with the device
+            // geometry ports classifies DecodeEnvelope (run-ahead without
+            // host round-trips); the same shape on a capability-less driver
+            // falls back to Host and executes serialized, blocking loudly on
+            // the first value the host truly cannot know.
             let device_port_mask =
                 crate::driver::get_spec(bound_ws.driver as usize)?.device_geometry_port_mask;
-            let decode_envelope = match crate::pipeline::fire::geometry::classify_decode_envelope(
-                &prog.bound.container,
-                device_port_mask,
-            ) {
-                Ok(envelope) => envelope,
-                Err(error) => {
-                    return Ok(Err(format!("pipeline: decode envelope bind: {error}")));
+            let taint = pie_ptir::pareval::geometry_taint(&prog.bound);
+            let decode_envelope = if taint.host_derivable() {
+                None
+            } else {
+                match crate::pipeline::fire::geometry::classify_decode_envelope(
+                    &prog.bound.container,
+                ) {
+                    Ok(Some(envelope)) => {
+                        let required =
+                            crate::pipeline::fire::geometry::envelope_required_ports(&envelope);
+                        if device_port_mask & required == required {
+                            Some(envelope)
+                        } else {
+                            tracing::info!(
+                                "decode envelope on a driver without device geometry ports \
+                                 (mask {device_port_mask:#x}, needs {required:#x}): falling \
+                                 back to host-evaluated serialized execution"
+                            );
+                            None
+                        }
+                    }
+                    Ok(None) => None,
+                    Err(reason) => {
+                        tracing::warn!(
+                            "device-dependent geometry is not a decode envelope ({reason}); \
+                             falling back to host-evaluated execution — fires block loudly \
+                             on values the host cannot derive"
+                        );
+                        None
+                    }
                 }
             };
             let geometry_class = if decode_envelope.is_some() {
@@ -519,6 +551,10 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 matches!(p.port, pie_ptir::registry::Port::AttnMask)
                     && matches!(p.source, pie_ptir::container::PortSource::Channel(_))
             });
+            let host_shadow = crate::pipeline::fire::shadow::HostShadow::new(
+                &instance.program.bound,
+                &instance.seeds,
+            );
             let res = self.ctx().table.push(ForwardPass {
                 instance,
                 bound_instance,
@@ -536,6 +572,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 decode_envelope,
                 dense_mask,
                 fired_once: false,
+                host_shadow,
                 closed: false,
             })?;
             if let Some((process_id, started_us)) = bind_timing {

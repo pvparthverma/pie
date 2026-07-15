@@ -34,6 +34,9 @@ pub struct DecodeEnvelope {
     pub lane_count: u32,
     pub token_indptr: Vec<u32>,
     pub loop_carried: bool,
+    /// `Positions` binds a channel (device-carried) rather than a const —
+    /// executing the class demands the positions device port.
+    pub device_positions: bool,
 }
 
 impl DecodeEnvelope {
@@ -81,9 +84,13 @@ impl DecodeEnvelope {
     }
 }
 
+/// Pure shape classification of the decode-envelope family. Capability is
+/// the CALLER's decision: a shape match on a driver without the device
+/// geometry ports falls back to host-evaluated (serialized) execution
+/// rather than erroring — derivability decides class, the driver's port
+/// mask only decides where the class executes.
 pub fn classify_decode_envelope(
     container: &TraceContainer,
-    device_port_mask: u32,
 ) -> Result<Option<DecodeEnvelope>, String> {
     if !container.externs.is_empty() {
         return Ok(None);
@@ -184,11 +191,7 @@ pub fn classify_decode_envelope(
         ));
     }
 
-    let required = pie_driver_abi::PIE_DEVICE_PORT_EMBED_TOKENS | pie_driver_abi::PIE_DEVICE_PORT_KV_LEN;
-    if device_port_mask & required != required {
-        return Err("bound driver cannot resolve loop-carried token/KV length".to_string());
-    }
-
+    let mut device_positions = false;
     for binding in &container.ports {
         match (&binding.port, &binding.source) {
             (Port::EmbedTokens | Port::KvLen, PortSource::Channel(_)) => {}
@@ -205,10 +208,12 @@ pub fn classify_decode_envelope(
                     && data.chunks_exact(4).all(|bytes| {
                         u32::from_le_bytes(bytes.try_into().unwrap()) < token_count
                     }) => {}
+            (Port::PageIndptr, PortSource::Const { dtype, shape, data })
+                if *dtype == DType::U32
+                    && shape.dims() == [lane_count + 1]
+                    && data.len() == (lane_count as usize + 1) * 4 => {}
             (Port::Positions, PortSource::Channel(channel)) => {
-                if device_port_mask & pie_driver_abi::PIE_DEVICE_PORT_POSITIONS == 0 {
-                    return Err("bound driver cannot resolve device-carried positions".to_string());
-                }
+                device_positions = true;
                 let declaration = container.channels.get(*channel as usize).ok_or_else(|| {
                     "decode envelope position channel is out of range".to_string()
                 })?;
@@ -284,7 +289,19 @@ pub fn classify_decode_envelope(
         lane_count,
         token_indptr: qo_indptr,
         loop_carried,
+        device_positions,
     }))
+}
+
+/// The device geometry ports executing `envelope` as the DecodeEnvelope
+/// class demands of a driver.
+pub fn envelope_required_ports(envelope: &DecodeEnvelope) -> u32 {
+    let mut required =
+        pie_driver_abi::PIE_DEVICE_PORT_EMBED_TOKENS | pie_driver_abi::PIE_DEVICE_PORT_KV_LEN;
+    if envelope.device_positions {
+        required |= pie_driver_abi::PIE_DEVICE_PORT_POSITIONS;
+    }
+    required
 }
 
 fn const_port(container: &TraceContainer, port: Port) -> Option<&[u8]> {
@@ -353,6 +370,214 @@ impl ReqGeometry {
 /// Per-channel values at fire time: `values[i]` is channel `i`'s current cell
 /// bytes (little-endian, per its dtype), or `None` if unfilled.
 pub type ChannelValues<'a> = &'a [Option<Vec<u8>>];
+
+/// An evaluated-geometry failure.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvaluatedGeometryError {
+    /// A required port's value chain passes through device-only state.
+    NotDerivable { port: Port, blocker: String },
+    /// A derived value violates the wire contract (a real bug, loud).
+    BadValue { port: Port, reason: String },
+}
+
+impl std::fmt::Display for EvaluatedGeometryError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EvaluatedGeometryError::NotDerivable { port, blocker } => {
+                write!(f, "{port:?} is not host-derivable: {blocker}")
+            }
+            EvaluatedGeometryError::BadValue { port, reason } => {
+                write!(f, "{port:?} evaluated to an invalid value: {reason}")
+            }
+        }
+    }
+}
+
+/// The declared dims of the channel or const a port binds.
+fn port_dims(container: &TraceContainer, port: Port) -> Option<Vec<u32>> {
+    let binding = container.ports.iter().find(|b| b.port == port)?;
+    match &binding.source {
+        PortSource::Const { shape, .. } => Some(shape.dims().to_vec()),
+        PortSource::Channel(chan) => Some(
+            container
+                .channels
+                .get(*chan as usize)?
+                .shape
+                .dims()
+                .to_vec(),
+        ),
+    }
+}
+
+/// Map a pass's descriptor ports to forward geometry by **evaluating** the
+/// geometry prologue over host-known channel values (`pie_ptir::pareval`) —
+/// the general form of [`map_geometry`], which reads only directly-present
+/// values and is its degenerate case. Returns the geometry plus every port's
+/// evaluated value (the canonical-KV gate verifies evidence against these).
+///
+/// A rank-2 `Pages` envelope (`[lanes, P]`, the SDK lowering) is compacted to
+/// the wire CSR by each lane's live page count from `PageIndptr`, mirroring
+/// the driver's descriptor resolution; rank-1 pages pass through flat.
+pub fn map_geometry_evaluated(
+    bound: &pie_ptir::validate::BoundTrace,
+    known: &mut dyn FnMut(u32) -> Option<pie_ptir::interp::Value>,
+    page_size: u32,
+) -> Result<
+    (
+        ReqGeometry,
+        Vec<(Port, Result<pie_ptir::interp::Value, String>)>,
+    ),
+    EvaluatedGeometryError,
+> {
+    use pie_ptir::interp::Value;
+
+    let container = &bound.container;
+    let ports = pie_ptir::pareval::eval_descriptor_ports(bound, known).map_err(|blocker| {
+        EvaluatedGeometryError::BadValue {
+            port: Port::EmbedTokens,
+            reason: blocker.to_string(),
+        }
+    })?;
+    let port_value = |port: Port| -> Option<Result<Value, String>> {
+        ports.iter().find_map(|(p, slot)| {
+            (*p == port).then(|| slot.clone().map_err(|blocker| blocker.to_string()))
+        })
+    };
+    let required_u32 = |port: Port| -> Result<Vec<u32>, EvaluatedGeometryError> {
+        match port_value(port) {
+            Some(Ok(value)) => Ok(value_as_u32(&value)),
+            Some(Err(blocker)) => Err(EvaluatedGeometryError::NotDerivable { port, blocker }),
+            None => Err(EvaluatedGeometryError::BadValue {
+                port,
+                reason: "port is not bound".to_string(),
+            }),
+        }
+    };
+    let optional_u32 = |port: Port| -> Result<Option<Vec<u32>>, EvaluatedGeometryError> {
+        match port_value(port) {
+            Some(Ok(value)) => Ok(Some(value_as_u32(&value))),
+            Some(Err(blocker)) => Err(EvaluatedGeometryError::NotDerivable { port, blocker }),
+            None => Ok(None),
+        }
+    };
+
+    let mut g = ReqGeometry::default();
+    g.token_ids = required_u32(Port::EmbedTokens)?;
+    let nnz = g.token_ids.len() as u32;
+
+    g.qo_indptr = optional_u32(Port::EmbedIndptr)?.unwrap_or_else(|| vec![0, nnz]);
+    let lanes = g.qo_indptr.len().saturating_sub(1);
+
+    g.position_ids = optional_u32(Port::Positions)?.unwrap_or_else(|| (0..nnz).collect());
+
+    // Read-out rows distribute over lanes as LANE-RELATIVE indices (the
+    // multi-row wire contract; identical to the envelope template). Absent
+    // readout samples each lane's last row.
+    let readout = match optional_u32(Port::Readout)? {
+        Some(readout) => readout,
+        None => g
+            .qo_indptr
+            .windows(2)
+            .map(|lane| lane[1].saturating_sub(1))
+            .collect(),
+    };
+    let mut sampling_indices = Vec::with_capacity(readout.len());
+    let mut sampling_indptr = Vec::with_capacity(g.qo_indptr.len());
+    sampling_indptr.push(0);
+    for lane in g.qo_indptr.windows(2) {
+        for &index in &readout {
+            if index >= lane[0] && index < lane[1] {
+                sampling_indices.push(index - lane[0]);
+            }
+        }
+        sampling_indptr.push(sampling_indices.len() as u32);
+    }
+    if sampling_indices.len() != readout.len() {
+        return Err(EvaluatedGeometryError::BadValue {
+            port: Port::Readout,
+            reason: "read-out rows do not partition into the lane CSR".to_string(),
+        });
+    }
+    g.sampling_indices = sampling_indices;
+    g.sampling_indptr = sampling_indptr;
+
+    let pages = optional_u32(Port::Pages)?;
+    let page_indptr = optional_u32(Port::PageIndptr)?;
+    match (pages, page_indptr) {
+        (Some(pages), Some(indptr)) => {
+            g.kv_page_indices = compact_page_envelope(container, pages, &indptr).map_err(
+                |reason| EvaluatedGeometryError::BadValue {
+                    port: Port::Pages,
+                    reason,
+                },
+            )?;
+            g.kv_page_indptr = indptr;
+        }
+        (Some(pages), None) => {
+            g.kv_page_indices = pages;
+        }
+        (None, Some(indptr)) => {
+            g.kv_page_indptr = indptr;
+        }
+        (None, None) => {}
+    }
+    if let Some(kv_len) = optional_u32(Port::KvLen)? {
+        g.kv_last_page_lens = kv_len
+            .iter()
+            .map(|&len| last_page_len(len, page_size))
+            .collect();
+    }
+
+    let evaluated = ports
+        .into_iter()
+        .map(|(port, slot)| (port, slot.map_err(|blocker| blocker.to_string())))
+        .collect();
+    Ok((g, evaluated))
+}
+
+/// Reinterpret an evaluated value's lanes as `u32` (i32 tokens bit-cast, the
+/// driver's `token_ids` convention; bool as 0/1).
+pub(crate) fn value_as_u32(value: &pie_ptir::interp::Value) -> Vec<u32> {
+    use pie_ptir::interp::Value;
+    match value {
+        Value::U32(v) => v.clone(),
+        Value::I32(v) => v.iter().map(|&x| x as u32).collect(),
+        Value::F32(v) => v.iter().map(|&x| x as u32).collect(),
+        Value::Bool(v) => v.iter().map(|&b| b as u32).collect(),
+    }
+}
+
+/// Compact a `Pages` port value to the wire lane-page CSR: a rank-2
+/// `[lanes, P]` envelope (the SDK lowering) keeps each lane's live prefix per
+/// `page_indptr`'s counts, mirroring the driver's descriptor resolution;
+/// rank-1 pages are already flat and pass through.
+pub(crate) fn compact_page_envelope(
+    container: &TraceContainer,
+    pages: Vec<u32>,
+    page_indptr: &[u32],
+) -> Result<Vec<u32>, String> {
+    let dims = port_dims(container, Port::Pages).unwrap_or_default();
+    if dims.len() != 2 {
+        return Ok(pages);
+    }
+    let stride = dims[1] as usize;
+    let mut compact = Vec::new();
+    for (lane, window) in page_indptr.windows(2).enumerate() {
+        let count = window[1].saturating_sub(window[0]) as usize;
+        if count > stride {
+            return Err(format!(
+                "lane {lane} claims {count} live pages over a [{},{}] envelope",
+                dims[0], dims[1]
+            ));
+        }
+        let row = lane * stride;
+        if row + count > pages.len() {
+            return Err("page envelope is shorter than its lane CSR".to_string());
+        }
+        compact.extend_from_slice(&pages[row..row + count]);
+    }
+    Ok(compact)
+}
 
 /// Map a container's ports to the forward geometry (P2c-fire, pure).
 pub fn map_geometry(
@@ -633,16 +858,16 @@ mod tests {
             Op::ChanPut { chan: 1, value: 1 },
         ];
         add_explicit_geometry(&mut container, 1, 1);
-        let capabilities = pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS;
-        let envelope = classify_decode_envelope(&container, capabilities)
+        let envelope = classify_decode_envelope(&container)
             .unwrap()
             .expect("plain loop-carried decode");
         assert_eq!(envelope.token_count, 1);
         assert!(envelope.loop_carried);
+        assert!(envelope.device_positions, "channel-fed positions");
 
         let mut readout = container;
         readout.ports.push(const_port(Port::Readout, &[0]));
-        let envelope = classify_decode_envelope(&readout, capabilities)
+        let envelope = classify_decode_envelope(&readout)
             .unwrap()
             .expect("const readout decode");
         assert_eq!(
@@ -662,26 +887,14 @@ mod tests {
         ];
         add_explicit_geometry(&mut container, 1, 1);
 
-        let envelope =
-            classify_decode_envelope(&container, pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS)
-                .unwrap()
-                .expect("seeded prefill envelope");
+        let envelope = classify_decode_envelope(&container)
+            .unwrap()
+            .expect("seeded prefill envelope");
         assert!(!envelope.loop_carried);
     }
 
     #[test]
-    fn decode_envelope_rejects_missing_device_capability_at_bind() {
-        let mut container = section3_container();
-        container.stages[0].ops = vec![
-            Op::ChanPut { chan: 0, value: 0 },
-            Op::ChanPut { chan: 1, value: 1 },
-        ];
-        assert!(classify_decode_envelope(&container, 0).is_err());
-    }
-
-    #[test]
     fn decode_envelope_derives_multitoken_and_multilane_shapes() {
-        let capabilities = pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS;
         let mut multi_token = section3_container();
         multi_token.channels[0].shape = Shape::vector(4);
         multi_token.ports[1] = const_port(Port::EmbedIndptr, &[0, 4]);
@@ -690,7 +903,7 @@ mod tests {
             Op::ChanPut { chan: 1, value: 1 },
         ];
         add_explicit_geometry(&mut multi_token, 4, 1);
-        assert!(classify_decode_envelope(&multi_token, capabilities).is_err());
+        assert!(classify_decode_envelope(&multi_token).is_err());
 
         let mut multi_lane = section3_container();
         multi_lane.channels[0].shape = Shape::vector(4);
@@ -701,9 +914,7 @@ mod tests {
             Op::ChanPut { chan: 1, value: 1 },
         ];
         add_explicit_geometry(&mut multi_lane, 4, 4);
-        let envelope = classify_decode_envelope(&multi_lane, capabilities)
-            .unwrap()
-            .unwrap();
+        let envelope = classify_decode_envelope(&multi_lane).unwrap().unwrap();
         assert_eq!((envelope.token_count, envelope.lane_count), (4, 4));
         assert_eq!(
             envelope.template(&multi_lane).unwrap().qo_indptr,

@@ -576,13 +576,18 @@ pub fn check_generation(captured: u32, current: u32) -> Result<(), PrepareError>
 /// the vanilla model produces for one appended token run under full causal
 /// self-attention over the working set — so its KV rows may carry chained
 /// semantic hashes. Rejected by anything that can perturb K/V production:
-/// an attention mask or explicit positions (they change hidden states, hence
-/// KV at layers > 0), per-layer stage programs (they can rewrite projections),
-/// extern channels, or
-/// multi-lane batching. Prologue/epilogue programs only shape sampling —
-/// grammar, watermarking, and sampler passes all stay canonical. A `KvLen`
-/// port must exist so the fire-time gate can verify the pass attends the
-/// FULL context (a shorter span changes upper-layer KV).
+/// an attention mask (it changes hidden states, hence KV at layers > 0),
+/// per-layer stage programs (they can rewrite projections), or extern
+/// channels. Prologue/epilogue programs only shape sampling — grammar,
+/// watermarking, and sampler passes all stay canonical. A `KvLen` port must
+/// exist so the fire-time gate can verify the pass attends the FULL context
+/// (a shorter span changes upper-layer KV).
+///
+/// Explicit `Positions`/`Pages`/`WSlot`/`WOff` geometry does NOT reject:
+/// every SDK-lowered pass carries it, and the fire-time gate
+/// ([`canonical_hash_tokens`]) verifies the *evaluated values* form the
+/// canonical contiguous append. A channel-fed `EmbedIndptr` (dynamic lane
+/// structure) still rejects; const CSRs are value-checked at fire time.
 pub fn canonical_kv_shape(container: &pie_ptir::container::TraceContainer) -> bool {
     use pie_ptir::container::PortSource;
     use pie_ptir::registry::{Port, Stage};
@@ -593,17 +598,11 @@ pub fn canonical_kv_shape(container: &pie_ptir::container::TraceContainer) -> bo
     let mut has_kv_len = false;
     for binding in &container.ports {
         match binding.port {
-            Port::AttnMask | Port::Positions => return false,
+            Port::AttnMask => return false,
             Port::KvLen => has_kv_len = true,
             Port::EmbedIndptr => {
-                // Single lane only: a trace-const two-entry CSR from 0.
-                match &binding.source {
-                    PortSource::Const { data, .. } => {
-                        if data.len() != 8 || data[0..4] != [0u8; 4] {
-                            return false;
-                        }
-                    }
-                    PortSource::Channel(_) => return false,
+                if matches!(binding.source, PortSource::Channel(_)) {
+                    return false;
                 }
             }
             _ => {}
@@ -616,153 +615,203 @@ pub fn canonical_kv_shape(container: &pie_ptir::container::TraceContainer) -> bo
             .any(|s| matches!(s.stage, Stage::OnAttnProj | Stage::OnAttn))
 }
 
-/// Reinterpret a little-endian byte payload as `u32`s.
-fn decode_le_u32s(bytes: &[u8]) -> Option<Vec<u32>> {
-    if bytes.len() % 4 != 0 {
-        return None;
-    }
-    Some(
-        bytes
-            .chunks_exact(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
-    )
-}
-
-/// The host-known u32 payload the channel bound at `port` consumes on THIS
-/// fire: a trace constant, the staged Writer put shipping with this fire, or
-/// (first fire only) the channel's seed. `None` = device-carried — the host
-/// cannot see the value, so the fire cannot hash canonically. Takes the
-/// pass's plain pipeline-owned state (`container`/`cells`/`seeds`/
-/// `fired_once`) rather than the WIT-resource `ForwardPass` itself, so this
-/// stays a `pipeline::fire` function (no upward `inferlet::host` import).
-pub fn host_known_port_u32s(
-    container: &pie_ptir::container::TraceContainer,
-    cells: &BoundCells,
-    seeds: &[ChannelSeed],
-    fired_once: bool,
-    port: pie_ptir::registry::Port,
-) -> Option<Vec<u32>> {
-    use pie_ptir::container::PortSource;
-
-    let binding = container.ports.iter().find(|b| b.port == port)?;
-    match &binding.source {
-        PortSource::Const { data, .. } => decode_le_u32s(data),
-        PortSource::Channel(c) => {
-            let dense = *c as usize;
-            if let Some(bytes) = crate::pipeline::channel::staged_put_bytes(cells.get(dense)?) {
-                return decode_le_u32s(&bytes);
-            }
-            if !fired_once && container.channels.get(dense).is_some_and(|d| d.seeded) {
-                let seed = seeds.iter().find(|s| s.channel as usize == dense)?;
-                return decode_le_u32s(&seed.data);
-            }
-            None
-        }
-    }
-}
-
 pub struct CanonicalFireEvidence {
     tokens: Vec<u32>,
-    kv_len: u32,
+    /// Per-lane attended context (one entry for a single-lane fire, one per
+    /// token for the per-token CSR form).
+    kv_len: Vec<u32>,
+    embed_indptr: Option<Vec<u32>>,
+    positions: Option<Vec<u32>>,
+    /// Wire-form lane page CSR (a rank-2 `[lanes, P]` envelope arrives
+    /// already compacted by the evaluated-geometry mapper).
     pages: Option<Vec<u32>>,
     page_indptr: Option<Vec<u32>>,
     w_slot: Option<Vec<u32>>,
     w_off: Option<Vec<u32>>,
 }
 
-/// Fire-time half of the canonical-KV gate: the host-verified token values
-/// this fire embeds, the kv-len it attends, and any explicit append geometry
-/// the host can verify. `None` unless
-/// the bind-time shape passed ([`canonical_kv_shape`], captured as
-/// `canonical_kv` at bind) and the embed value is host-known. The caller
-/// still verifies the token count against the fire geometry and
-/// `kv_len == committed + new` (full-context attention) before hashing.
+/// Fire-time half of the canonical-KV gate, over the fire's **evaluated
+/// descriptor ports** (`pie_ptir::pareval` folded through the host shadow):
+/// the host-verified token values this fire embeds, the kv-len it attends,
+/// and the append geometry the host derived. `None` unless the bind-time
+/// shape passed ([`canonical_kv_shape`], captured as `canonical_kv` at bind)
+/// and the embed/kv-len values are host-known — a device-decided value
+/// (loop-carried sampler output past the seed fire) yields no evidence, it
+/// never guesses. [`canonical_hash_tokens`] then verifies the values form
+/// this fire's contiguous full-context append.
 pub fn canonical_fire_evidence(
     canonical_kv: bool,
+    ports: &[(
+        pie_ptir::registry::Port,
+        Result<pie_ptir::interp::Value, String>,
+    )],
     container: &pie_ptir::container::TraceContainer,
-    cells: &BoundCells,
-    seeds: &[ChannelSeed],
-    fired_once: bool,
 ) -> Option<CanonicalFireEvidence> {
     use pie_ptir::registry::Port;
 
     if !canonical_kv {
         return None;
     }
-    let tokens = host_known_port_u32s(container, cells, seeds, fired_once, Port::EmbedTokens)?;
-    let kv_len = host_known_port_u32s(container, cells, seeds, fired_once, Port::KvLen)
-        .and_then(|v| v.first().copied())?;
-    let optional_port = |port| {
-        if container.ports.iter().any(|binding| binding.port == port) {
-            host_known_port_u32s(container, cells, seeds, fired_once, port).map(Some)
-        } else {
-            Some(None)
+    let get = |port: Port| ports.iter().find(|(p, _)| *p == port);
+    let known = |port: Port| -> Option<Vec<u32>> {
+        match get(port) {
+            Some((_, Ok(value))) => Some(super::geometry::value_as_u32(value)),
+            _ => None,
         }
     };
+    // Unbound is fine (`Some(None)`); bound-but-unknown kills the evidence.
+    let optional = |port: Port| -> Option<Option<Vec<u32>>> {
+        match get(port) {
+            None => Some(None),
+            Some((_, Ok(value))) => Some(Some(super::geometry::value_as_u32(value))),
+            Some((_, Err(_))) => None,
+        }
+    };
+    let page_indptr = optional(pie_ptir::registry::Port::PageIndptr)?;
+    let pages = match optional(Port::Pages)? {
+        Some(raw) => Some(
+            super::geometry::compact_page_envelope(
+                container,
+                raw,
+                page_indptr.as_deref().unwrap_or(&[]),
+            )
+            .ok()?,
+        ),
+        None => None,
+    };
     Some(CanonicalFireEvidence {
-        tokens,
-        kv_len,
-        pages: optional_port(Port::Pages)?,
-        page_indptr: optional_port(Port::PageIndptr)?,
-        w_slot: optional_port(Port::WSlot)?,
-        w_off: optional_port(Port::WOff)?,
+        tokens: known(Port::EmbedTokens)?,
+        kv_len: known(Port::KvLen)?,
+        embed_indptr: optional(Port::EmbedIndptr)?,
+        positions: optional(Port::Positions)?,
+        pages,
+        page_indptr,
+        w_slot: optional(Port::WSlot)?,
+        w_off: optional(Port::WOff)?,
     })
 }
 
+/// Verify the evidence forms THIS fire's canonical contiguous append —
+/// positions `[committed, committed+n)`, full-context attention, write
+/// slots walking the lane pages in order — and return the token values to
+/// hash. Accepts both canonical lane forms: one lane over all tokens, and
+/// the SDK lowering's one-token-per-lane CSR (each lane attending its own
+/// causal prefix). Continuation fires (`committed > 0`) hash like any other;
+/// an in-band `-1` skip anywhere means this is not a plain append — no hash.
 pub fn canonical_hash_tokens(
     evidence: CanonicalFireEvidence,
     request: &crate::driver::LaunchPlan,
+    device_resolved: bool,
     committed_tokens: u32,
     reserved_end: u32,
     page_size: u32,
 ) -> Option<Vec<u32>> {
-    let token_count = evidence.tokens.len();
-    if evidence.tokens != request.token_ids
-        || evidence.kv_len != reserved_end
-        || request.qo_indptr != [0, token_count as u32]
+    let n = evidence.tokens.len();
+    if n == 0
+        || page_size == 0
+        || committed_tokens.checked_add(n as u32)? != reserved_end
+        || evidence.tokens.iter().any(|&t| t == u32::MAX)
     {
         return None;
     }
-    let explicit = match (
-        evidence.pages,
-        evidence.page_indptr,
-        evidence.w_slot,
-        evidence.w_off,
+
+    // Lane structure: one lane over all tokens, or one token per lane.
+    let per_token = match &evidence.embed_indptr {
+        None => false,
+        Some(v) if v.as_slice() == [0, n as u32] => false,
+        Some(v) if v.len() == n + 1 && v.iter().enumerate().all(|(i, &x)| x == i as u32) => true,
+        Some(_) => return None,
+    };
+    let lanes = if per_token { n } else { 1 };
+
+    // Positions: the contiguous append span (absent = driver append order).
+    if let Some(positions) = &evidence.positions
+        && (positions.len() != n
+            || positions
+                .iter()
+                .enumerate()
+                .any(|(i, &p)| p != committed_tokens + i as u32))
+    {
+        return None;
+    }
+
+    // Full-context attention per lane.
+    if evidence.kv_len.len() != lanes {
+        return None;
+    }
+    for lane in 0..lanes {
+        let expected = if per_token {
+            committed_tokens + lane as u32 + 1
+        } else {
+            reserved_end
+        };
+        if evidence.kv_len[lane] != expected {
+            return None;
+        }
+    }
+
+    // Explicit write geometry: the contiguous append mapping.
+    match (
+        &evidence.pages,
+        &evidence.page_indptr,
+        &evidence.w_slot,
+        &evidence.w_off,
     ) {
-        (None, None, None, None) => return Some(evidence.tokens),
+        (None, None, None, None) => {}
         (Some(pages), Some(page_indptr), Some(w_slot), Some(w_off)) => {
-            (pages, page_indptr, w_slot, w_off)
+            if w_slot.len() != n
+                || w_off.len() != n
+                || page_indptr.len() != lanes + 1
+                || page_indptr[0] != 0
+            {
+                return None;
+            }
+            for lane in 0..lanes {
+                let (start, end) = (page_indptr[lane] as usize, page_indptr[lane + 1] as usize);
+                if end < start || end > pages.len() {
+                    return None;
+                }
+                let lane_pages = &pages[start..end];
+                let required = evidence.kv_len[lane].div_ceil(page_size) as usize;
+                if required == 0
+                    || required > lane_pages.len()
+                    || lane_pages[..required]
+                        .iter()
+                        .collect::<std::collections::HashSet<_>>()
+                        .len()
+                        != required
+                {
+                    return None;
+                }
+            }
+            for index in 0..n {
+                let lane = if per_token { index } else { 0 };
+                let (start, end) = (page_indptr[lane] as usize, page_indptr[lane + 1] as usize);
+                let lane_pages = &pages[start..end];
+                let position = committed_tokens + index as u32;
+                let page = (position / page_size) as usize;
+                if page >= lane_pages.len()
+                    || w_slot[index] != lane_pages[page]
+                    || w_off[index] != position % page_size
+                {
+                    return None;
+                }
+            }
         }
         _ => return None,
-    };
-    let (pages, page_indptr, w_slot, w_off) = explicit;
-    if committed_tokens != 0
-        || page_size == 0
-        || request.position_ids != (0..token_count as u32).collect::<Vec<_>>()
-        || w_slot.len() != token_count
-        || w_off.len() != token_count
-        || page_indptr.len() != 2
-        || page_indptr[0] != 0
-        || page_indptr[1] as usize > pages.len()
-    {
-        return None;
     }
-    let required_pages = reserved_end.div_ceil(page_size) as usize;
-    if required_pages == 0
-        || required_pages > page_indptr[1] as usize
-        || pages[..required_pages]
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-            != required_pages
-    {
-        return None;
-    }
-    for index in 0..token_count {
-        let position = index as u32;
-        let page = position / page_size;
-        if w_slot[index] != pages[page as usize] || w_off[index] != position % page_size {
+
+    // Wire agreement — the driver must execute exactly what we hash. A
+    // device-resolved fire executes from the channel state the evaluator
+    // mirrored instead of the wire (the classifier parity corpus pins the
+    // two resolutions together).
+    if !device_resolved {
+        if evidence.tokens != request.token_ids {
+            return None;
+        }
+        if let Some(positions) = &evidence.positions
+            && *positions != request.position_ids
+        {
             return None;
         }
     }
@@ -903,6 +952,24 @@ mod tests {
         assert!(!canonical_kv_shape(&c));
     }
 
+    fn explicit_single_lane_evidence(tokens: &[u32], committed: u32) -> CanonicalFireEvidence {
+        let n = tokens.len() as u32;
+        CanonicalFireEvidence {
+            tokens: tokens.to_vec(),
+            kv_len: vec![committed + n],
+            embed_indptr: Some(vec![0, n]),
+            positions: Some((committed..committed + n).collect()),
+            pages: Some(vec![4, 9, 12]),
+            page_indptr: Some(vec![0, 3]),
+            w_slot: Some(
+                (committed..committed + n)
+                    .map(|position| [4, 9, 12][(position / 16) as usize])
+                    .collect(),
+            ),
+            w_off: Some((committed..committed + n).map(|position| position % 16).collect()),
+        }
+    }
+
     #[test]
     fn canonical_explicit_prefill_requires_contiguous_resolved_writes() {
         let tokens = (1..=17).collect::<Vec<_>>();
@@ -912,37 +979,105 @@ mod tests {
             qo_indptr: vec![0, 17],
             ..crate::driver::LaunchPlan::default()
         };
-        let evidence = CanonicalFireEvidence {
-            tokens: tokens.clone(),
-            kv_len: 17,
-            pages: Some(vec![4, 9, 12]),
-            page_indptr: Some(vec![0, 3]),
-            w_slot: Some(
-                (0..17)
-                    .map(|position| if position < 16 { 4 } else { 9 })
-                    .collect(),
-            ),
-            w_off: Some((0..17).map(|position| position % 16).collect()),
-        };
+        let evidence = explicit_single_lane_evidence(&tokens, 0);
         assert_eq!(
-            canonical_hash_tokens(evidence, &request, 0, 17, 16),
+            canonical_hash_tokens(evidence, &request, false, 0, 17, 16),
             Some(tokens.clone())
         );
 
+        // Wire disagreement (host geometry differs from evidence): no hash.
         request.position_ids[16] = 0;
-        let invalid = CanonicalFireEvidence {
-            tokens,
-            kv_len: 17,
-            pages: Some(vec![4, 9, 12]),
-            page_indptr: Some(vec![0, 3]),
-            w_slot: Some(
-                (0..17)
-                    .map(|position| if position < 16 { 4 } else { 9 })
-                    .collect(),
-            ),
-            w_off: Some((0..17).map(|position| position % 16).collect()),
+        let invalid = explicit_single_lane_evidence(&tokens, 0);
+        assert!(canonical_hash_tokens(invalid, &request, false, 0, 17, 16).is_none());
+    }
+
+    #[test]
+    fn canonical_continuation_prefill_hashes_against_committed_span() {
+        // 8 appended tokens over 16 already committed: evidence must check
+        // against [16, 24), not [0, 8) — the old gate's committed==0 bail is
+        // exactly the prefix-cache regression (RV-1).
+        let tokens = (100..108).collect::<Vec<_>>();
+        let request = crate::driver::LaunchPlan {
+            token_ids: tokens.clone(),
+            position_ids: (16..24).collect(),
+            qo_indptr: vec![0, 8],
+            ..crate::driver::LaunchPlan::default()
         };
-        assert!(canonical_hash_tokens(invalid, &request, 0, 17, 16).is_none());
+        let evidence = explicit_single_lane_evidence(&tokens, 16);
+        assert_eq!(
+            canonical_hash_tokens(evidence, &request, false, 16, 24, 16),
+            Some(tokens.clone())
+        );
+
+        // A stale evidence span (positions from 0) must not hash.
+        let stale = explicit_single_lane_evidence(&tokens, 0);
+        assert!(canonical_hash_tokens(stale, &request, false, 16, 24, 16).is_none());
+    }
+
+    #[test]
+    fn canonical_per_token_csr_hashes_like_single_lane() {
+        // The SDK lowering's one-token-per-lane CSR: lane i attends its own
+        // causal prefix [0, i+1). Union is the contiguous [0, n) append.
+        let n = 5u32;
+        let tokens: Vec<u32> = (1..=n).collect();
+        let pages: Vec<u32> = (0..n).flat_map(|_| [7u32]).collect(); // lane i -> page 7
+        let request = crate::driver::LaunchPlan {
+            token_ids: tokens.clone(),
+            position_ids: (0..n).collect(),
+            qo_indptr: (0..=n).collect(),
+            ..crate::driver::LaunchPlan::default()
+        };
+        let evidence = CanonicalFireEvidence {
+            tokens: tokens.clone(),
+            kv_len: (1..=n).collect(),
+            embed_indptr: Some((0..=n).collect()),
+            positions: Some((0..n).collect()),
+            pages: Some(pages),
+            page_indptr: Some((0..=n).collect()),
+            w_slot: Some(vec![7; n as usize]),
+            w_off: Some((0..n).collect()),
+        };
+        assert_eq!(
+            canonical_hash_tokens(evidence, &request, false, 0, n, 16),
+            Some(tokens.clone())
+        );
+
+        // A lane that under-attends its causal prefix must not hash.
+        let mut short = CanonicalFireEvidence {
+            tokens: tokens.clone(),
+            kv_len: (1..=n).collect(),
+            embed_indptr: Some((0..=n).collect()),
+            positions: Some((0..n).collect()),
+            pages: Some(vec![7; n as usize]),
+            page_indptr: Some((0..=n).collect()),
+            w_slot: Some(vec![7; n as usize]),
+            w_off: Some((0..n).collect()),
+        };
+        short.kv_len[3] = 3; // lane 3 attends 3 < 4
+        assert!(canonical_hash_tokens(short, &request, false, 0, n, 16).is_none());
+    }
+
+    #[test]
+    fn in_band_skip_tokens_never_hash() {
+        // -1 (0xFFFFFFFF) anywhere means this is not a plain append.
+        let tokens = vec![1, u32::MAX, 3];
+        let request = crate::driver::LaunchPlan {
+            token_ids: tokens.clone(),
+            position_ids: (0..3).collect(),
+            qo_indptr: vec![0, 3],
+            ..crate::driver::LaunchPlan::default()
+        };
+        let evidence = CanonicalFireEvidence {
+            tokens,
+            kv_len: vec![3],
+            embed_indptr: Some(vec![0, 3]),
+            positions: Some((0..3).collect()),
+            pages: None,
+            page_indptr: None,
+            w_slot: None,
+            w_off: None,
+        };
+        assert!(canonical_hash_tokens(evidence, &request, false, 0, 3, 16).is_none());
     }
 
     #[test]

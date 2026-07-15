@@ -203,6 +203,11 @@ pub struct ForwardPass {
     /// consumes channel seeds, so the fire-time gate's seed rule only
     /// applies while this is false.
     pub fired_once: bool,
+    /// Host mirror of the instance's committed channel state (seeds, then
+    /// per-fire stage folds): the value oracle for evaluated fire geometry
+    /// and canonical-KV evidence. Advances at submit, alongside
+    /// [`fired_once`](Self::fired_once).
+    pub host_shadow: crate::pipeline::fire::shadow::HostShadow,
     /// Idempotency guard for [`ForwardPass::close_native`]. Set the first
     /// time native cleanup runs — either the explicit WIT `drop` (after it
     /// drains the pass's pending FIFO) or, when a `ResourceTable`/
@@ -896,12 +901,16 @@ mod tests {
             bound_instance: BoundInstance,
             cells: Vec<Arc<Mutex<ChannelCell>>>,
         ) -> ForwardPass {
+            let program = registered();
+            let host_shadow =
+                crate::pipeline::fire::shadow::HostShadow::new(&program.bound, &[]);
             ForwardPass {
                 instance: Instance {
-                    program: registered(),
+                    program,
                     instance_id: bound_instance.instance_id,
                     seeds: Vec::new(),
                 },
+                host_shadow,
                 bound_instance,
                 cells,
                 channel_ids: Vec::new(),
