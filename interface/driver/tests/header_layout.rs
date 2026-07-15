@@ -150,17 +150,26 @@ fn rust_layout_matches_committed_header_contract() {
     );
     assert_layout!(
         PieInstanceDesc,
-        64,
+        72,
         8,
         abi_version => 0,
         reserved0 => 4,
-        program_id => 8,
-        requested_instance_id => 16,
-        pacing_wait_id => 24,
-        channel_ids => 32,
-        seed_values => 48
+        geometry_class => 8,
+        reserved1 => 12,
+        program_id => 16,
+        requested_instance_id => 24,
+        pacing_wait_id => 32,
+        channel_ids => 40,
+        seed_values => 56
     );
-    assert_layout!(PieInstanceBinding, 8, 8, instance_id => 0);
+    assert_layout!(
+        PieInstanceBinding,
+        16,
+        8,
+        instance_id => 0,
+        geometry_class => 8,
+        reserved0 => 12
+    );
     assert_layout!(
         PieLaunchDesc,
         768,

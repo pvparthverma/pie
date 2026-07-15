@@ -5,8 +5,6 @@
 //! substantive operation delegates to the per-(model, driver) [`RsStore`]
 //! resolved through `store::registry`.
 
-use std::sync::Arc;
-
 use anyhow::Result;
 use wasmtime::component::Resource;
 use wasmtime_wasi::WasiView;
@@ -121,16 +119,20 @@ impl pie::inferlet::working_set::HostRsWorkingSet for ProcessCtx {
         // earlier operation on `on` before snapshotting the parent's committed
         // folded mapping; this is the ordering guarantee carried by the
         // pipeline argument.
-        let (fires, failure) = {
+        let (fires, failure, scope) = {
             let pipeline = self.ctx().table.get(&on)?;
-            (pipeline.fires.clone(), pipeline.failure.clone())
+            (
+                pipeline.fires.clone(),
+                pipeline.failure.clone(),
+                pipeline.scope.clone(),
+            )
         };
         let ws = self.ctx().table.get(&this)?.clone();
-        let scope = Arc::as_ptr(&fires) as usize;
-        if let Err(owner) = ws.claim_pipeline_scope(scope) {
+        if let Err(owner) = ws.claim_pipeline_scope(&scope) {
             return Ok(Err(format!(
                 "rs working set fork: parent is scoped to pipeline {owner:#x}, \
-                 not supplied pipeline {scope:#x}"
+                 not supplied pipeline {:#x}",
+                scope.id()
             )));
         }
         crate::pipeline::fire::drain_rs_predecessors(self, &fires).await?;

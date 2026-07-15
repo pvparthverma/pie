@@ -59,14 +59,22 @@ use fire::{PendingFires, PipelineFailure};
 pub struct Pipeline {
     pub fires: PendingFires,
     pub(crate) failure: PipelineFailure,
+    pub(crate) scope: crate::store::PipelineScope,
 }
 
 impl Pipeline {
     /// A fresh pipeline: an empty FIFO, no failure recorded yet.
     pub fn new() -> Self {
+        let fires = Arc::new(Mutex::new(VecDeque::new()));
+        let weak_fires = Arc::downgrade(&fires);
         Self {
-            fires: Arc::new(Mutex::new(VecDeque::new())),
+            fires,
             failure: Arc::new(Mutex::new(None)),
+            scope: crate::store::PipelineScope::new(move || {
+                weak_fires
+                    .upgrade()
+                    .is_none_or(|fires| fires.lock().unwrap().is_empty())
+            }),
         }
     }
 }
@@ -74,5 +82,11 @@ impl Pipeline {
 impl Default for Pipeline {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        self.scope.close();
     }
 }

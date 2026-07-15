@@ -3821,7 +3821,9 @@ void dispatch_grouping(
         instances[lane] = 500 + lane;
         expect(
             dispatch.bind_instance(
-                instances[lane], hash, 900 + lane, channel_ids[lane],
+                instances[lane], hash,
+                PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN,
+                900 + lane, channel_ids[lane],
                 std::vector<PieChannelValueDesc>(
                     std::begin(seeds), std::end(seeds)),
                 &binding, &error) == PIE_STATUS_OK,

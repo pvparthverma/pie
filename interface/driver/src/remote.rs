@@ -2,9 +2,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{DriverCapabilities, KvCopyPlan, KvHandle, KvLayout, LaunchPlan, ProgramRegistration};
+use crate::{
+    DriverCapabilities, GeometryClass, KvCopyPlan, KvHandle, KvLayout, LaunchPlan,
+    ProgramRegistration,
+};
 
-pub const REMOTE_WIRE_VERSION: u32 = 2;
+pub const REMOTE_WIRE_VERSION: u32 = 3;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,12 +103,14 @@ pub struct RemoteBindInstance {
     pub program_id: u64,
     pub channel_ids: Vec<u64>,
     pub seed_values: Vec<RemoteChannelValue>,
+    pub geometry_class: GeometryClass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteBindResponse {
     pub local_instance_id: u64,
     pub executor_instance_id: u64,
+    pub geometry_class: GeometryClass,
 }
 
 /// Process-independent portion of a local `LaunchSubmission`.

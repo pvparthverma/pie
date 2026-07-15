@@ -131,6 +131,7 @@ class Dispatch {
 
     int bind_instance(std::uint64_t instance_id,
                       std::uint64_t program_hash,
+                      std::uint32_t geometry_class,
                       std::uint64_t pacing_wait_id,
                       const std::vector<std::uint64_t>& channel_ids,
                       const std::vector<PieChannelValueDesc>& seed_values,

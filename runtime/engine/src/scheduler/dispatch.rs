@@ -78,6 +78,24 @@ pub(crate) fn bind_instance(
     channel_ids: Vec<u64>,
     seed_values: Vec<ChannelValue>,
 ) -> Result<BoundInstance> {
+    bind_instance_classified(
+        driver_idx,
+        program_id,
+        requested_instance_id,
+        channel_ids,
+        seed_values,
+        pie_driver_abi::GeometryClass::Host,
+    )
+}
+
+pub(crate) fn bind_instance_classified(
+    driver_idx: DriverId,
+    program_id: ProgramId,
+    requested_instance_id: InstanceId,
+    channel_ids: Vec<u64>,
+    seed_values: Vec<ChannelValue>,
+    geometry_class: pie_driver_abi::GeometryClass,
+) -> Result<BoundInstance> {
     let table = pie_waker::WakerTable::global();
     let pacing_wait_id = table.alloc();
     let bind = scheduler_handle(driver_idx)?.bind_instance(InstanceBindingPlan {
@@ -87,6 +105,7 @@ pub(crate) fn bind_instance(
         pacing_wait_id,
         channel_ids,
         seed_values,
+        geometry_class,
     });
     if bind.is_err() {
         table.free(pacing_wait_id);

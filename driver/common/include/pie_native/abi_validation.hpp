@@ -250,7 +250,11 @@ inline int validate_instance_desc(const PieInstanceDesc* desc,
     if (desc == nullptr) return PIE_STATUS_INVALID_ARGUMENT;
     int status = validate_version(desc->abi_version);
     if (status != PIE_STATUS_OK) return status;
-    if (desc->reserved0 != 0 || binding == nullptr) {
+    if (desc->reserved0 != 0 ||
+        desc->reserved1 != 0 ||
+        desc->geometry_class >
+            PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN ||
+        binding == nullptr) {
         return PIE_STATUS_INVALID_ARGUMENT;
     }
     status = validate_slice(desc->channel_ids.ptr, desc->channel_ids.len);

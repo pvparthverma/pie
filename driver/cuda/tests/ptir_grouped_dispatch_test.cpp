@@ -242,6 +242,7 @@ std::uint64_t run_case(
             dispatch.bind_instance(
                 instances[lane],
                 hash,
+                PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN,
                 900 + lane,
                 channel_ids[lane],
                 std::vector<PieChannelValueDesc>(
@@ -563,6 +564,7 @@ std::vector<std::int32_t> run_nucleus_case(
             dispatch.bind_instance(
                 instances[lane],
                 hash,
+                PIE_GEOMETRY_CLASS_HOST,
                 5000 + lane,
                 ids,
                 std::vector<PieChannelValueDesc>(
@@ -799,6 +801,7 @@ void run_structured_mask_golden(const std::string& golden_directory) {
             dispatch.bind_instance(
                 instances[lane],
                 hash,
+                PIE_GEOMETRY_CLASS_HOST,
                 7000 + lane,
                 ids,
                 std::vector<PieChannelValueDesc>(
@@ -985,7 +988,8 @@ void run_declared_phase_case(
     PieInstanceBinding binding{};
     expect(
         dispatch.bind_instance(
-            instance_id, hash, instance_id + 1, channel_ids,
+            instance_id, hash, PIE_GEOMETRY_CLASS_HOST,
+            instance_id + 1, channel_ids,
             std::vector<PieChannelValueDesc>(
                 std::begin(seed_values), std::end(seed_values)),
             &binding, &error) == PIE_STATUS_OK,
@@ -1400,6 +1404,7 @@ std::vector<std::uint8_t> run_beam_case(
             dispatch.bind_instance(
                 instances[lane],
                 hash,
+                PIE_GEOMETRY_CLASS_HOST,
                 6000 + lane,
                 ids,
                 seeds,
@@ -1629,7 +1634,8 @@ void run_mtp_direct_case(const std::string& golden_directory) {
         PieInstanceBinding binding{};
         expect(
             dispatch.bind_instance(
-                instances[lane], hash, 8000 + lane, ids, {seed},
+                instances[lane], hash, PIE_GEOMETRY_CLASS_HOST,
+                8000 + lane, ids, {seed},
                 &binding, &error) == PIE_STATUS_OK,
             "bind MtpLogits instance: " + error);
         publish_bytes(endpoints[lane][1], mask, sizeof(mask));
@@ -1766,6 +1772,7 @@ void run_parallel_signature_case(const std::string& golden_directory) {
     auto prepare = [&](const std::string& name,
                        std::uint64_t channel_base,
                        std::uint64_t instance,
+                       std::uint32_t geometry_class,
                        const std::vector<PieChannelValueDesc>& seeds) {
         Program result;
         const std::string path =
@@ -1830,6 +1837,7 @@ void run_parallel_signature_case(const std::string& golden_directory) {
             dispatch.bind_instance(
                 instance,
                 result.hash,
+                geometry_class,
                 instance + 100,
                 result.channel_ids,
                 bound_seeds,
@@ -1851,6 +1859,7 @@ void run_parallel_signature_case(const std::string& golden_directory) {
         "greedy_argmax",
         120000,
         9100,
+        PIE_GEOMETRY_CLASS_HOST,
         {std::begin(greedy_seeds), std::end(greedy_seeds)});
     const std::int32_t section_token = 1;
     const std::uint32_t section_length = 1;
@@ -1882,6 +1891,7 @@ void run_parallel_signature_case(const std::string& golden_directory) {
         "section3_masked_gumbel",
         121000,
         9200,
+        PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN,
         {std::begin(section_seeds), std::end(section_seeds)});
     publish_mask(section.endpoints[2]);
 

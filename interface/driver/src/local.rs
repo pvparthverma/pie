@@ -14,10 +14,12 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::geometry::GeometryClass;
+
 /// Current direct local ABI version.
 ///
-/// v6: standalone image/audio encoding and precomputed embedding injection.
-pub const PIE_DRIVER_ABI_VERSION: u32 = 6;
+/// v7: bind-time geometry classification with an echoed driver ACK.
+pub const PIE_DRIVER_ABI_VERSION: u32 = 7;
 pub const PIE_MODEL_COMPONENT_FULL: u32 = 0;
 pub const PIE_MODEL_COMPONENT_TEXT: u32 = 1;
 pub const PIE_MODEL_COMPONENT_ENCODE: u32 = 2;
@@ -34,6 +36,10 @@ pub const PIE_STATUS_UNSUPPORTED: i32 = -3;
 pub const PIE_STATUS_CLOSED: i32 = -4;
 /// The driver encountered an internal failure after accepting the call.
 pub const PIE_STATUS_DRIVER_ERROR: i32 = -5;
+
+pub const PIE_GEOMETRY_CLASS_HOST: u32 = GeometryClass::Host as u32;
+pub const PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN: u32 =
+    GeometryClass::SubmissionFixedToken as u32;
 
 /// Reset the recurrent-state slot before executing the request.
 pub const PIE_RS_FLAG_RESET: u8 = 1;
@@ -457,8 +463,11 @@ impl Default for PieProgramDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieInstanceDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Must be zero in ABI v7.
     pub reserved0: u32,
+    pub geometry_class: u32,
+    /// Must be zero in ABI v7.
+    pub reserved1: u32,
     pub program_id: u64,
     pub requested_instance_id: u64,
     pub pacing_wait_id: u64,
@@ -471,6 +480,8 @@ impl Default for PieInstanceDesc {
         Self {
             abi_version: PIE_DRIVER_ABI_VERSION,
             reserved0: 0,
+            geometry_class: PIE_GEOMETRY_CLASS_HOST,
+            reserved1: 0,
             program_id: 0,
             requested_instance_id: 0,
             pacing_wait_id: 0,
@@ -485,6 +496,9 @@ impl Default for PieInstanceDesc {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PieInstanceBinding {
     pub instance_id: u64,
+    pub geometry_class: u32,
+    /// Must be zero in ABI v7.
+    pub reserved0: u32,
 }
 
 /// One batched launch descriptor.
@@ -1117,6 +1131,10 @@ pub fn validate_program_desc(desc: &PieProgramDesc) -> PieAbiValidationResult {
 pub unsafe fn validate_instance_desc(desc: &PieInstanceDesc) -> PieAbiValidationResult {
     validate_pie_abi_version(desc.abi_version)?;
     validate_reserved_zero("instance reserved0 must be zero", desc.reserved0)?;
+    if GeometryClass::try_from(desc.geometry_class).is_err() {
+        return Err(invalid_argument("instance geometry_class is invalid"));
+    }
+    validate_reserved_zero("instance reserved1 must be zero", desc.reserved1)?;
     validate_u64_slice(desc.channel_ids, "instance channel_ids ptr/len mismatch")?;
     unsafe {
         validate_nested_channel_values(
@@ -1232,6 +1250,12 @@ pub fn validate_instance_binding(binding: &PieInstanceBinding) -> PieAbiValidati
     if binding.instance_id == 0 {
         return Err(invalid_argument("instance binding id must be nonzero"));
     }
+    if GeometryClass::try_from(binding.geometry_class).is_err() {
+        return Err(invalid_argument(
+            "instance binding geometry_class is invalid",
+        ));
+    }
+    validate_reserved_zero("instance binding reserved0 must be zero", binding.reserved0)?;
     Ok(())
 }
 
@@ -2037,6 +2061,11 @@ mod tests {
         );
         assert_eq!(PieProgramDesc::default().reserved0, 0);
         assert_eq!(PieInstanceDesc::default().reserved0, 0);
+        assert_eq!(
+            PieInstanceDesc::default().geometry_class,
+            PIE_GEOMETRY_CLASS_HOST
+        );
+        assert_eq!(PieInstanceDesc::default().reserved1, 0);
         assert_eq!(PieLaunchDesc::default().reserved0, 0);
         assert_eq!(PieEncodeDesc::default().reserved0, 0);
         assert_eq!(PieLaunchDesc::default().reserved_flags, [0; 6]);
@@ -2057,7 +2086,7 @@ mod tests {
     }
 
     #[test]
-    fn instance_binding_is_identity_only() {
+    fn instance_binding_defaults_to_host_geometry() {
         let instance = PieInstanceDesc::default();
         assert!(instance.channel_ids.ptr.is_null());
         assert_eq!(instance.channel_ids.len, 0);
@@ -2065,6 +2094,25 @@ mod tests {
         assert_eq!(instance.seed_values.len, 0);
 
         assert_eq!(PieInstanceBinding::default().instance_id, 0);
+        assert_eq!(
+            PieInstanceBinding::default().geometry_class,
+            PIE_GEOMETRY_CLASS_HOST
+        );
+        assert_eq!(PieInstanceBinding::default().reserved0, 0);
+    }
+
+    #[test]
+    fn instance_geometry_class_is_validated() {
+        let mut instance = PieInstanceDesc::default();
+        instance.geometry_class = u32::MAX;
+        assert!(unsafe { validate_instance_desc(&instance) }.is_err());
+
+        let binding = PieInstanceBinding {
+            instance_id: 1,
+            geometry_class: u32::MAX,
+            reserved0: 0,
+        };
+        assert!(validate_instance_binding(&binding).is_err());
     }
 
     #[test]

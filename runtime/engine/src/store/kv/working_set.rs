@@ -58,7 +58,7 @@ struct KvLifecycle {
     driver: DriverId,
     id: WorkingSetId,
     cache_roots_max: usize,
-    pipeline_scope: Mutex<Option<u128>>,
+    pipeline_scope: Mutex<Option<crate::store::PipelineScope>>,
     submitted_cursor: Mutex<SubmittedCursor>,
 }
 
@@ -218,13 +218,21 @@ impl KvWorkingSet {
         }
     }
 
-    pub fn claim_pipeline_scope(&self, scope: u128) -> Result<(), u128> {
+    pub fn claim_pipeline_scope(
+        &self,
+        scope: &crate::store::PipelineScope,
+    ) -> Result<(), crate::store::PipelineScopeId> {
         let mut owner = self.lifecycle.pipeline_scope.lock().unwrap();
-        match *owner {
-            Some(existing) if existing != scope => Err(existing),
-            Some(_) => Ok(()),
+        match owner.as_ref() {
+            Some(existing) if existing.id() == scope.id() => Ok(()),
+            Some(existing) if !scope.is_closed() && existing.is_releasable() => {
+                *owner = Some(scope.clone());
+                Ok(())
+            }
+            Some(existing) => Err(existing.id()),
+            None if scope.is_closed() => Err(scope.id()),
             None => {
-                *owner = Some(scope);
+                *owner = Some(scope.clone());
                 Ok(())
             }
         }

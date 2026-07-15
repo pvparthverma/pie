@@ -1648,6 +1648,7 @@ mod tests {
                     ExecutorResponse::InstanceBound(RemoteBindResponse {
                         local_instance_id: binding.local_instance_id,
                         executor_instance_id: self.next_instance.fetch_add(1, Ordering::Relaxed),
+                        geometry_class: binding.geometry_class,
                     })
                 }
                 ExecutorRequest::Launch(launch) => {

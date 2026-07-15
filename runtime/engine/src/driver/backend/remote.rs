@@ -364,6 +364,7 @@ impl RemoteDriver {
                 program_id: desc.program_id,
                 channel_ids: remote_channel_ids,
                 seed_values: remote_seed_values,
+                geometry_class: desc.geometry_class,
             }),
             "bind_instance",
         )?;
@@ -382,6 +383,12 @@ impl RemoteDriver {
             binding.executor_instance_id != 0,
             "executor returned zero instance id"
         );
+        ensure!(
+            binding.geometry_class == desc.geometry_class,
+            "executor acknowledged geometry class {:?}, expected {:?}",
+            binding.geometry_class,
+            desc.geometry_class
+        );
         self.instances
             .insert(local_instance_id, binding.executor_instance_id);
         Ok(BoundInstance::new(
@@ -389,6 +396,8 @@ impl RemoteDriver {
             desc.program_id,
             pie_driver_abi::PieInstanceBinding {
                 instance_id: local_instance_id,
+                geometry_class: binding.geometry_class as u32,
+                reserved0: 0,
             },
             desc.pacing_wait_id,
         ))

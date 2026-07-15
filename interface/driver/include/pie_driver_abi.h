@@ -18,7 +18,7 @@
  *
  * v6: standalone image/audio encoding and precomputed embedding injection.
  */
-#define PIE_DRIVER_ABI_VERSION 6
+#define PIE_DRIVER_ABI_VERSION 7
 
 #define PIE_MODEL_COMPONENT_FULL 0
 
@@ -55,6 +55,9 @@
  * The driver encountered an internal failure after accepting the call.
  */
 #define PIE_STATUS_DRIVER_ERROR -5
+
+#define PIE_GEOMETRY_CLASS_HOST 0
+#define PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN 1
 
 /**
  * Reset the recurrent-state slot before executing the request.
@@ -334,9 +337,18 @@ typedef struct PieChannelValueDescSlice {
 typedef struct PieInstanceDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Must be zero in ABI v7.
    */
   uint32_t reserved0;
+  /**
+   * Runtime-derived geometry class; the driver verifies this against the
+   * registered trace and echoes it in `PieInstanceBinding`.
+   */
+  uint32_t geometry_class;
+  /**
+   * Must be zero in ABI v7.
+   */
+  uint32_t reserved1;
   uint64_t program_id;
   uint64_t requested_instance_id;
   uint64_t pacing_wait_id;
@@ -349,6 +361,11 @@ typedef struct PieInstanceDesc {
  */
 typedef struct PieInstanceBinding {
   uint64_t instance_id;
+  uint32_t geometry_class;
+  /**
+   * Must be zero in ABI v7.
+   */
+  uint32_t reserved0;
 } PieInstanceBinding;
 
 /**

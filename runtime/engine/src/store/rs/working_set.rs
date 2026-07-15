@@ -32,7 +32,7 @@ struct RsLifecycle {
     model: usize,
     driver: DriverId,
     id: RsWorkingSetId,
-    pipeline_scope: Mutex<Option<usize>>,
+    pipeline_scope: Mutex<Option<crate::store::PipelineScope>>,
 }
 
 impl RsLifecycle {
@@ -100,13 +100,21 @@ impl RsWorkingSet {
         self.lifecycle.release();
     }
 
-    pub fn claim_pipeline_scope(&self, scope: usize) -> Result<(), usize> {
+    pub fn claim_pipeline_scope(
+        &self,
+        scope: &crate::store::PipelineScope,
+    ) -> Result<(), crate::store::PipelineScopeId> {
         let mut owner = self.lifecycle.pipeline_scope.lock().unwrap();
-        match *owner {
-            Some(existing) if existing != scope => Err(existing),
-            Some(_) => Ok(()),
+        match owner.as_ref() {
+            Some(existing) if existing.id() == scope.id() => Ok(()),
+            Some(existing) if !scope.is_closed() && existing.is_releasable() => {
+                *owner = Some(scope.clone());
+                Ok(())
+            }
+            Some(existing) => Err(existing.id()),
+            None if scope.is_closed() => Err(scope.id()),
             None => {
-                *owner = Some(scope);
+                *owner = Some(scope.clone());
                 Ok(())
             }
         }
@@ -264,8 +272,16 @@ mod tests {
         let id = stores.rs.lock().unwrap().create_working_set(geom());
         let ws = RsWorkingSet::new(model, 0, id, geom());
 
-        assert_eq!(ws.claim_pipeline_scope(0x11), Ok(()));
-        assert_eq!(ws.claim_pipeline_scope(0x11), Ok(()));
-        assert_eq!(ws.claim_pipeline_scope(0x22), Err(0x11));
+        let drained = Arc::new(AtomicBool::new(false));
+        let drained_probe = Arc::clone(&drained);
+        let first = crate::store::PipelineScope::new(move || drained_probe.load(Ordering::Acquire));
+        let other = crate::store::PipelineScope::new(|| true);
+        assert_eq!(ws.claim_pipeline_scope(&first), Ok(()));
+        assert_eq!(ws.claim_pipeline_scope(&first), Ok(()));
+        assert_eq!(ws.claim_pipeline_scope(&other), Err(first.id()));
+        first.close();
+        assert_eq!(ws.claim_pipeline_scope(&other), Err(first.id()));
+        drained.store(true, Ordering::Release);
+        assert_eq!(ws.claim_pipeline_scope(&other), Ok(()));
     }
 }

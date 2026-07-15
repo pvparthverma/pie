@@ -1541,6 +1541,7 @@ impl ExecutorActor {
                     bytes: value.bytes,
                 })
                 .collect(),
+            geometry_class: request.geometry_class,
         };
         let bound = match self.backend.bind_instance(&plan) {
             Ok(bound) => bound,
@@ -1550,6 +1551,7 @@ impl ExecutorActor {
             }
         };
         let executor_instance_id = bound.instance_id;
+        let geometry_class = bound.geometry_class;
         let client = self.clients.get_mut(&client_id).expect("client exists");
         if client.instances.contains_key(&executor_instance_id) {
             let _ = self.backend.close_instance(executor_instance_id);
@@ -1570,6 +1572,7 @@ impl ExecutorActor {
         Ok(ExecutorResponse::InstanceBound(RemoteBindResponse {
             local_instance_id: request.local_instance_id,
             executor_instance_id,
+            geometry_class,
         }))
     }
 
@@ -3559,6 +3562,7 @@ mod tests {
                 program_id: program_a,
                 channel_ids: Vec::new(),
                 seed_values: Vec::new(),
+                geometry_class: pie_driver_abi::GeometryClass::Host,
             }),
         )
         .await
@@ -3596,6 +3600,7 @@ mod tests {
                 program_id: program_b,
                 channel_ids: vec![channel.executor_channel_id],
                 seed_values: Vec::new(),
+                geometry_class: pie_driver_abi::GeometryClass::Host,
             }),
         )
         .await
@@ -3608,6 +3613,7 @@ mod tests {
                 program_id,
                 channel_ids: Vec::new(),
                 seed_values: Vec::new(),
+                geometry_class: pie_driver_abi::GeometryClass::Host,
             })
         };
         let ExecutorResponse::InstanceBound(bound_a) = rpc(&a, bind(1, program_a)).await.unwrap()
@@ -3776,6 +3782,7 @@ mod tests {
                     pacing_wait_id,
                     channel_ids: Vec::new(),
                     seed_values: Vec::new(),
+                    geometry_class: pie_driver_abi::GeometryClass::Host,
                 })
                 .unwrap();
             let mut terminal = Box::new(PieTerminalCell {
@@ -3897,6 +3904,7 @@ mod tests {
                     pacing_wait_id,
                     channel_ids: Vec::new(),
                     seed_values: Vec::new(),
+                    geometry_class: pie_driver_abi::GeometryClass::Host,
                 })
                 .unwrap();
             let mut terminal = Box::new(PieTerminalCell {
@@ -4048,6 +4056,7 @@ mod tests {
                     program_id,
                     channel_ids: Vec::new(),
                     seed_values: Vec::new(),
+                    geometry_class: pie_driver_abi::GeometryClass::Host,
                 }),
             )
             .await

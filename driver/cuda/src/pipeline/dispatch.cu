@@ -57,6 +57,7 @@ struct BoundInstance {
     };
 
     std::uint64_t program_hash = 0;
+    std::uint32_t geometry_class = PIE_GEOMETRY_CLASS_HOST;
     std::uint64_t pacing_wait_id = 0;
     const Trace* trace = nullptr;
     std::vector<std::uint64_t> channel_ids;
@@ -2042,6 +2043,7 @@ int Dispatch::register_channel(
 
 int Dispatch::bind_instance(std::uint64_t instance_id,
                                 std::uint64_t program_hash,
+                                std::uint32_t geometry_class,
                                 std::uint64_t pacing_wait_id,
                                 const std::vector<std::uint64_t>& channel_ids,
                                 const std::vector<PieChannelValueDesc>& seed_values,
@@ -2053,6 +2055,19 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
         program_hash, nullptr, 0, nullptr, 0, &derr);
     if (trace == nullptr) {
         if (err) *err = derr;
+        return PIE_STATUS_INVALID_ARGUMENT;
+    }
+    const std::uint32_t expected_geometry_class =
+        is_submission_fixed_token_trace(*trace)
+            ? PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN
+            : PIE_GEOMETRY_CLASS_HOST;
+    if (geometry_class != expected_geometry_class) {
+        if (err) {
+            *err = "ptir geometry classification mismatch: runtime claimed " +
+                std::to_string(geometry_class) +
+                ", trace requires " +
+                std::to_string(expected_geometry_class);
+        }
         return PIE_STATUS_INVALID_ARGUMENT;
     }
     if (channel_ids.size() != trace->channels.size()) {
@@ -2081,6 +2096,7 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
 
     BoundInstance bound;
     bound.program_hash = program_hash;
+    bound.geometry_class = geometry_class;
     bound.pacing_wait_id = pacing_wait_id;
     bound.trace = trace;
     bound.channel_ids = channel_ids;
@@ -2112,6 +2128,7 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
     if (binding != nullptr) {
         std::memset(binding, 0, sizeof(*binding));
         binding->instance_id = instance_id;
+        binding->geometry_class = geometry_class;
     }
     impl_->instances.emplace(instance_id, std::move(bound));
     return PIE_STATUS_OK;
@@ -2200,9 +2217,8 @@ bool Dispatch::supports_precomputed_argmax(
             view.ptir_program_instances.data()[program];
         const auto instance = impl_->instances.find(instance_id);
         if (instance == impl_->instances.end() ||
-            instance->second.trace == nullptr ||
-            !is_submission_fixed_token_trace(
-                *instance->second.trace)) {
+            instance->second.geometry_class !=
+                PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN) {
             return false;
         }
         const auto* plans =
@@ -2239,8 +2255,8 @@ bool Dispatch::has_submission_fixed_tokens(
             instance->second.trace != nullptr &&
             instance->second.program_hash ==
                 view.ptir_program_hashes.data()[program] &&
-            is_submission_fixed_token_trace(
-                *instance->second.trace)) {
+            instance->second.geometry_class ==
+                PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN) {
             return true;
         }
     }
@@ -3432,12 +3448,14 @@ bool Dispatch::enqueue_fixed_tokens(
         const std::uint64_t instance_id =
             view.ptir_program_instances.data()[program];
         auto found = state.instances.find(instance_id);
-        if (found == state.instances.end() ||
-            found->second.trace == nullptr ||
-            !is_submission_fixed_token_trace(
-                *found->second.trace)) {
+        if (found == state.instances.end()) {
+            return false;
+        }
+        if (found->second.geometry_class !=
+            PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN) {
             continue;
         }
+        if (found->second.trace == nullptr) return false;
         const PortBinding* token = nullptr;
         for (const PortBinding& binding :
              found->second.trace->ports) {
@@ -3447,7 +3465,7 @@ bool Dispatch::enqueue_fixed_tokens(
                 break;
             }
         }
-        if (token == nullptr) continue;
+        if (token == nullptr) return false;
         ChannelView& channel_view =
             found->second.instance->view();
         const std::uint32_t slot =

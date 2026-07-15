@@ -133,6 +133,9 @@ int Registry::register_channel(
 int Registry::bind_instance(
     const PieInstanceDesc& instance,
     PieInstanceBinding* binding) {
+    if (instance.geometry_class != PIE_GEOMETRY_CLASS_HOST) {
+        return PIE_STATUS_UNSUPPORTED;
+    }
     const ProgramRecord* program_ptr = find_program(instance.program_id);
     if (program_ptr == nullptr) return PIE_STATUS_INVALID_ARGUMENT;
     const std::uint64_t instance_id =
@@ -239,6 +242,7 @@ int Registry::bind_instance(
     if (binding != nullptr) {
         std::memset(binding, 0, sizeof(*binding));
         binding->instance_id = instance_id;
+        binding->geometry_class = instance.geometry_class;
     }
     instances_[instance_id] = std::move(record);
     return PIE_STATUS_OK;

@@ -184,6 +184,8 @@ impl<'a> InstanceDescBorrow<'a> {
         let raw = PieInstanceDesc {
             abi_version: PIE_DRIVER_ABI_VERSION,
             reserved0: 0,
+            geometry_class: plan.geometry_class as u32,
+            reserved1: 0,
             program_id: plan.program_id,
             requested_instance_id: plan.requested_instance_id,
             pacing_wait_id: plan.pacing_wait_id,

@@ -177,7 +177,8 @@ int main() {
     g_stage = "bind_instance";
     PieInstanceBinding binding{};
     if (!expect(dispatch.bind_instance(
-                    /*instance_id=*/77, hash, /*pacing_wait_id=*/1234,
+                    /*instance_id=*/77, hash, PIE_GEOMETRY_CLASS_HOST,
+                    /*pacing_wait_id=*/1234,
                     channel_ids, {seed}, &binding, &err) == PIE_STATUS_OK,
                 err.c_str())) return 1;
 
@@ -354,7 +355,8 @@ int main() {
             .bytes = {.ptr = seed_bytes, .len = sizeof(seed_bytes)},
         };
         if (!expect(dispatch.bind_instance(
-                        churn_instance_id++, hash, /*pacing_wait_id=*/4321,
+                        churn_instance_id++, hash, PIE_GEOMETRY_CLASS_HOST,
+                        /*pacing_wait_id=*/4321,
                         churn_ids, {churn_seed}, &churn_binding,
                         &err) == PIE_STATUS_OK,
                     err.c_str())) return 1;

@@ -10,6 +10,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use pie_driver_abi::{
     DeviceFacts, DriverCapabilities, ModelLoadDesc, PIE_CHANNEL_DTYPE_ACT, PIE_CHANNEL_DTYPE_BOOL,
     PIE_CHANNEL_DTYPE_F32, PIE_CHANNEL_DTYPE_I32, PIE_CHANNEL_DTYPE_U32, PIE_CHANNEL_EXTERN_NONE,
+    PIE_GEOMETRY_CLASS_HOST,
     PIE_TERMINAL_OUTCOME_FAILED, PIE_TERMINAL_OUTCOME_RETRY, PIE_TERMINAL_OUTCOME_SUCCESS,
     PieBytes, PieChannelDesc, PieChannelEndpointBinding, PieChannelValueDescSlice, PieCompletion,
     PieEncodeDesc, PieInstanceBinding, PieInstanceDesc, PieKvCopyDesc, PieLaunchDesc,
@@ -520,6 +521,11 @@ impl DummyDriver {
             desc.pacing_wait_id != 0,
             "bind requires a nonzero pacing wait id"
         );
+        ensure!(
+            desc.geometry_class == PIE_GEOMETRY_CLASS_HOST,
+            "dummy driver does not support geometry class {}",
+            desc.geometry_class
+        );
         let channel_ids = copy_u64_slice(desc.channel_ids, "instance.channel_ids")?;
         ensure!(
             channel_ids.iter().copied().collect::<HashSet<_>>().len() == channel_ids.len(),
@@ -669,6 +675,7 @@ impl DummyDriver {
         }
         let binding = PieInstanceBinding {
             instance_id,
+            geometry_class: desc.geometry_class,
             ..PieInstanceBinding::default()
         };
         state.instances.insert(instance_id, instance);

@@ -312,6 +312,20 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let supports_fixed_device_tokens =
                 crate::driver::get_spec(bound_ws.driver as usize)?
                     .supports_fixed_device_tokens;
+            let fixed_device_tokens =
+                if supports_fixed_device_tokens {
+                    crate::pipeline::fire::kv::submission_fixed_token_count(
+                        &prog.bound.container,
+                    )
+                    .unwrap_or(0)
+                } else {
+                    0
+                };
+            let geometry_class = if fixed_device_tokens != 0 {
+                pie_driver_abi::GeometryClass::SubmissionFixedToken
+            } else {
+                pie_driver_abi::GeometryClass::Host
+            };
             let rs_reps = rs_working_sets.iter().map(Resource::rep).collect();
 
             // Device-geometry pass (Track B): seed the physical-page lease with
@@ -472,12 +486,13 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 instance_id,
                 seeds: instance_seeds,
             };
-            let bound_instance = match crate::scheduler::bind_instance(
+            let bound_instance = match crate::scheduler::bind_instance_classified(
                 0,
                 program_id,
                 instance.instance_id,
                 channel_ids.clone(),
                 seed_values,
+                geometry_class,
             ) {
                 Ok(bound) => bound,
                 Err(e) => {
@@ -508,15 +523,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             }
             let canonical_kv =
                 crate::pipeline::fire::kv::canonical_kv_shape(&instance.program.bound.container);
-            let fixed_device_tokens =
-                if supports_fixed_device_tokens {
-                    crate::pipeline::fire::kv::submission_fixed_token_count(
-                        &instance.program.bound.container,
-                    )
-                    .unwrap_or(0)
-                } else {
-                    0
-                };
             let dense_mask = instance.program.bound.container.ports.iter().any(|p| {
                 matches!(p.port, pie_ptir::registry::Port::AttnMask)
                     && matches!(p.source, pie_ptir::container::PortSource::Channel(_))

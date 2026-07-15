@@ -257,6 +257,8 @@ pub struct PendingFire {
     kv: FireKv,
     rstxns: Vec<rs::RsTxn>,
     ws_guard: KvFireLease,
+    model: usize,
+    driver: usize,
     ws_rep: u32,
     rs_reps: Vec<u32>,
     /// The owning pass, to fail it on a fire error (rep — the guest may have
@@ -276,7 +278,7 @@ fn prepare_bound_rs<C: FireContext>(
     driver: usize,
     rs_reps: &[u32],
     qo_indptr: &[u32],
-    pipeline_scope: usize,
+    pipeline_scope: &crate::store::PipelineScope,
 ) -> Anyhow<Result<PreparedRs, String>> {
     let has_recurrent_state = pie_model::model().rs_caps().state_size > 0;
     if let Err(error) = rs::validate_count(rs_reps.len(), qo_indptr, has_recurrent_state) {
@@ -482,8 +484,17 @@ pub async fn submit_pass<C: FireContext>(
         // pass's channels at this pipeline's queue so their `take`/`read`
         // await the right FIFO — enforcing the same-pipeline constraint
         // (§3.4): every pass binding a channel must submit on one pipeline.
-        let pipe_fires = ctx.resources().get(&this)?.fires.clone();
-        let pipeline_failure = ctx.resources().get(&this)?.failure.clone();
+        let (pipe_fires, pipeline_failure, pipeline_scope) = {
+            let pipeline = ctx.resources().get(&this)?;
+            if pipeline.scope.is_closed() {
+                return Ok(Err("pipeline: pipeline is closed".to_string()));
+            }
+            (
+                pipeline.fires.clone(),
+                pipeline.failure.clone(),
+                pipeline.scope.clone(),
+            )
+        };
         // Non-blocking settlement drain (plan §6): resolved fires' KV/RS
         // txns finalize here so arena pins stay bounded by run-ahead depth
         // even when the guest never takes.
@@ -588,7 +599,7 @@ pub async fn submit_pass<C: FireContext>(
         let stores = crate::store::registry::get(ws.model, ws.driver as usize);
         let pid = ctx.process_id();
         let process_working_sets = ctx.kv_working_sets();
-        if let Err(owner) = ws.claim_pipeline_scope(pid.as_u128()) {
+        if let Err(owner) = ws.claim_pipeline_scope(&pipeline_scope) {
             return Ok(Err(format!(
                 "pipeline: KV working set is already scoped to pipeline {owner:032x}"
             )));
@@ -608,7 +619,7 @@ pub async fn submit_pass<C: FireContext>(
             ws.driver as usize,
             &rs_reps,
             &req.qo_indptr,
-            Arc::as_ptr(&pipe_fires) as usize,
+            &pipeline_scope,
         )? {
             Ok(prepared) => prepared,
             Err(error) => return Ok(Err(error)),
@@ -1006,6 +1017,8 @@ pub async fn submit_pass<C: FireContext>(
                 kv: FireKv::Deferred(kvtxn_slot),
                 rstxns,
                 ws_guard,
+                model,
+                driver,
                 ws_rep,
                 rs_reps,
                 fwd_rep,
@@ -1036,6 +1049,9 @@ pub async fn copy_into_inner<C: FireContext>(
     src_page_ids: Vec<u32>,
     src_tok_idx: Vec<u32>,
 ) -> Anyhow<Result<(), String>> {
+    if ctx.resources().get(&this)?.scope.is_closed() {
+        return Ok(Err("pipeline copy_into: pipeline is closed".to_string()));
+    }
     let n = dst_page_ids.len();
     if dst_tok_idx.len() != n || src_page_ids.len() != n || src_tok_idx.len() != n {
         return Ok(Err(format!(
@@ -1050,6 +1066,7 @@ pub async fn copy_into_inner<C: FireContext>(
     if n == 0 {
         return Ok(Ok(()));
     }
+    let pipeline_scope = ctx.resources().get(&this)?.scope.clone();
 
     // The WIT contract passes WorkingSet-RELATIVE page indexes (guests
     // never hold physical ids); translate through the flattened table so
@@ -1060,8 +1077,7 @@ pub async fn copy_into_inner<C: FireContext>(
     let (kv_move_dst_pages, kv_move_src_pages): (Vec<u32>, Vec<u32>) = {
         let ws = ctx.resources().get(&ws)?.clone();
         let stores = crate::store::registry::get(ws.model, ws.driver as usize);
-        let pid = ctx.process_id();
-        if let Err(owner) = ws.claim_pipeline_scope(pid.as_u128()) {
+        if let Err(owner) = ws.claim_pipeline_scope(&pipeline_scope) {
             return Ok(Err(format!(
                 "pipeline: KV working set is already scoped to pipeline {owner:032x}"
             )));
@@ -1087,8 +1103,10 @@ pub async fn copy_into_inner<C: FireContext>(
 
     // Point this pipeline's FIFO at the move so a later `take`/`read` on any
     // channel fed by this pipeline drains it in submit order.
-    let pipe_fires = ctx.resources().get(&this)?.fires.clone();
-    let pipeline_failure = ctx.resources().get(&this)?.failure.clone();
+    let (pipe_fires, pipeline_failure) = {
+        let pipeline = ctx.resources().get(&this)?;
+        (pipeline.fires.clone(), pipeline.failure.clone())
+    };
     if let Some(reason) = pipeline_failure.lock().unwrap().clone() {
         return Ok(Err(format!("pipeline: pipeline failed: {reason}")));
     }
@@ -1126,7 +1144,10 @@ pub async fn pipeline_close<C: FireContext>(ctx: &mut C, this: Resource<Pipeline
     // Signal no further submissions: drain the pipeline's in-flight FIFO so
     // its fires' prepared KV/RS writes (snapshot pins) finalize before the
     // pipeline goes away (the pin-safety drain follows the FIFO — W3.1).
-    let fires = ctx.resources().get(&this).ok().map(|p| p.fires.clone());
+    let fires = ctx.resources().get(&this).ok().map(|pipeline| {
+        pipeline.scope.close();
+        pipeline.fires.clone()
+    });
     if let Some(fires) = fires {
         for fire in fires.lock().unwrap().iter() {
             fire.request_cancel();
@@ -1149,7 +1170,10 @@ pub async fn pipeline_drop<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>
     // holds a prepared KV/RS write (snapshot pins, pending slots) and the
     // GPU may still be writing — await + finalize, never abandon
     // mid-flight (W3.1: the pin-safety drain lives here, not on the pass).
-    let fires = ctx.resources().get(&this).ok().map(|p| p.fires.clone());
+    let fires = ctx.resources().get(&this).ok().map(|pipeline| {
+        pipeline.scope.close();
+        pipeline.fires.clone()
+    });
     if let Some(fires) = fires {
         for fire in fires.lock().unwrap().iter() {
             fire.request_cancel();
@@ -1267,6 +1291,8 @@ pub(crate) async fn finalize_op_detached(op: PendingOp) -> Anyhow<()> {
                 kv,
                 rstxns,
                 ws_guard,
+                model,
+                driver,
                 ws_rep: _,
                 rs_reps: _,
                 fwd_rep: _,
@@ -1280,7 +1306,7 @@ pub(crate) async fn finalize_op_detached(op: PendingOp) -> Anyhow<()> {
             let prior_failure = failure.lock().unwrap().clone();
             let result = completion.await;
             let success = result.is_ok() && prior_failure.is_none();
-            let stores = crate::store::registry::get(0, 0);
+            let stores = crate::store::registry::get(model, driver);
             let rs_failure = if rstxns.is_empty() {
                 None
             } else {
@@ -1332,6 +1358,8 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
         kv,
         rstxns,
         ws_guard,
+        model,
+        driver,
         ws_rep,
         rs_reps,
         fwd_rep,
@@ -1344,10 +1372,9 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
     let success = result.is_ok() && prior_failure.is_none();
 
     let (kv_failure, rs_failure) = {
-        // Single-model, single-driver v1: fires are keyed to stores (0,0).
         let _ = ws_rep;
         let _ = rs_reps;
-        let stores = crate::store::registry::get(0, 0);
+        let stores = crate::store::registry::get(model, driver);
         // RS transactions have no Drop rollback. Retire them before the only
         // await below so process cancellation cannot leak their slots.
         let rs_failure = if rstxns.is_empty() {
@@ -1447,8 +1474,17 @@ async fn fire_device_geometry<C: FireContext>(
     // Wire each of this pass's channels at this pipeline's FIFO (§3.4: all
     // passes binding a channel must submit on ONE pipeline — the entire
     // ordering/FIFO correctness argument).
-    let pipe_fires = ctx.resources().get(&this)?.fires.clone();
-    let pipeline_failure = ctx.resources().get(&this)?.failure.clone();
+    let (pipe_fires, pipeline_failure, pipeline_scope) = {
+        let pipeline = ctx.resources().get(&this)?;
+        if pipeline.scope.is_closed() {
+            return Ok(Err("pipeline: pipeline is closed".to_string()));
+        }
+        (
+            pipeline.fires.clone(),
+            pipeline.failure.clone(),
+            pipeline.scope.clone(),
+        )
+    };
     // Non-blocking settlement drain (plan §6), as in the ordinary submit.
     drain_settled(ctx, Some(&pipe_fires)).await?;
     if let Some(reason) = pipeline_failure.lock().unwrap().clone() {
@@ -1473,7 +1509,7 @@ async fn fire_device_geometry<C: FireContext>(
     let page_size = ws.page_size;
     let stores = crate::store::registry::get(ws.model, ws.driver as usize);
     let pid = ctx.process_id();
-    if let Err(owner) = ws.claim_pipeline_scope(pid.as_u128()) {
+    if let Err(owner) = ws.claim_pipeline_scope(&pipeline_scope) {
         return Ok(Err(format!(
             "pipeline: KV working set is already scoped to pipeline {owner:032x}"
         )));
@@ -1681,7 +1717,7 @@ async fn fire_device_geometry<C: FireContext>(
             ws.driver as usize,
             &rs_reps,
             &resolved_qo_indptr,
-            Arc::as_ptr(&pipe_fires) as usize,
+            &pipeline_scope,
         );
         let (rs_slot_ids, rs_slot_flags, rs_copy_src, rs_copy_dst, rstxns) = match prepared_rs {
             Ok(Ok(prepared)) => prepared,
@@ -1806,6 +1842,8 @@ async fn fire_device_geometry<C: FireContext>(
             kv: FireKv::DeviceGeom { kvtxn },
             rstxns,
             ws_guard,
+            model: ws.model,
+            driver: ws.driver as usize,
             ws_rep,
             rs_reps,
             fwd_rep,

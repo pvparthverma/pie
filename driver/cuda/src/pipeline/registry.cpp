@@ -58,6 +58,7 @@ int Registry::bind_instance(
     const int rc = dispatch_.bind_instance(
         instance_id,
         pit->second.program_hash,
+        instance.geometry_class,
         instance.pacing_wait_id,
         channel_ids,
         seeds,
