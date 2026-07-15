@@ -128,7 +128,7 @@ fn assert_ok(name: &str, result: Result<String, String>) {
 fn attention_sink_masked_decode_runs() {
     assert_ok(
         "attention-sink",
-        run_prod_inferlet(
+        run_curated_inferlet(
             "attention-sink",
             r#"{"prompt":"hi","max_tokens":6,"sink_size":1,"window_size":2}"#,
             Duration::from_secs(60),
@@ -143,7 +143,7 @@ fn attention_sink_masked_decode_runs() {
 fn sliding_window_attention_masked_decode_runs() {
     assert_ok(
         "sliding-window-attention",
-        run_prod_inferlet(
+        run_curated_inferlet(
             "sliding-window-attention",
             r#"{"prompt":"hi","max_tokens":6,"window_size":2}"#,
             Duration::from_secs(60),
@@ -157,7 +157,7 @@ fn sliding_window_attention_masked_decode_runs() {
 fn chat_completion_runs() {
     assert_ok(
         "chat-completion",
-        run_prod_inferlet(
+        run_curated_inferlet(
             "chat-completion",
             r#"{"prompt":"hi","max_tokens":4}"#,
             Duration::from_secs(60),
