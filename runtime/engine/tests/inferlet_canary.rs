@@ -158,6 +158,25 @@ fn sliding_window_attention_masked_decode_runs() {
     );
 }
 
+/// In-band `-1` validity canary — MTP speculative decoding: a fixed `k+1`
+/// verify-and-extend window rides a loop-carried envelope where shape decides
+/// slots and `-1` decides existence (RV-12). The committed-token output is
+/// `-1`-padded per window and acceptance is device-decided (eq/cumprod in
+/// stage), so this exercises the envelope classification, the mock's envelope
+/// execution, and TOKEN_PAD unpadding end to end. The mock's MTP drafts echo a
+/// constant token, so acceptance actually varies across rounds.
+#[test]
+fn mtp_speculative_decoding_pads_and_verifies() {
+    assert_ok(
+        "mtp-speculative-decoding",
+        run_curated_inferlet(
+            "mtp-speculative-decoding",
+            r#"{"prompt":"hi","max_tokens":8}"#,
+            Duration::from_secs(120),
+        ),
+    );
+}
+
 /// Chat completion canary: runs prompt prefill, top-p sampling, and decode on
 /// the mock driver.
 #[test]
