@@ -560,7 +560,6 @@ impl AutoGeometry {
         self.kv_len.take();
         self.w_slot.take();
         self.w_off.take();
-        self.kv_len.take();
 
         let tokens = self.tokens.read().tensor();
         let base_len = self.len.read().tensor();
