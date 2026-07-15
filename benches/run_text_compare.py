@@ -208,6 +208,12 @@ def extract_fire_timing(
         "finish_to_settle_us",
         "instantiate_us",
         "bind_us",
+        "program_compile_us",
+        "bind_validate_us",
+        "channel_register_us",
+        "program_register_us",
+        "driver_bind_us",
+        "bind_finalize_us",
     }
     stage_values: dict[str, list[float]] = {}
     fire_fields = {
