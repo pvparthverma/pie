@@ -704,18 +704,31 @@ class FixedDecodeUploadArena {
     std::size_t next_slot_ = 0;
 };
 
+constexpr std::size_t kDecodeEnvelopeMaxLanes = 1024;
+
 struct DecodeEnvelopeLane {
     std::uint64_t token_source = 0;
     std::uint64_t position_source = 0;
+    // Containment as launch args (RV-16): the device-resolved write
+    // position must land in [committed floor, chain bound). The floor is
+    // shipped for symmetry with the fixed-decode lane but is not enforced
+    // here: the envelope's position source IS the device truth the RV-2
+    // clamp reduces the floor to, so a floor check is definitionally
+    // vacuous. The upper bound and the template page span are the teeth.
+    std::uint64_t write_lower_bound = 0;
+    std::uint64_t write_upper_bound =
+        std::numeric_limits<std::uint64_t>::max();
     std::uint32_t token_start = 0;
     std::uint32_t request_index = 0;
     std::uint32_t source_token_start = 0;
     std::uint32_t source_position_start = 0;
-    std::uint32_t token_count = 0;
     std::uint32_t source_page_begin = 0;
     std::uint32_t source_page_count = 0;
     std::uint32_t passthrough = 0;
 };
+
+static_assert(std::is_standard_layout_v<DecodeEnvelopeLane>);
+static_assert(std::is_trivially_copyable_v<DecodeEnvelopeLane>);
 
 struct DecodeEnvelopeOutputs {
     std::uint32_t* token_ids = nullptr;
@@ -725,75 +738,114 @@ struct DecodeEnvelopeOutputs {
     std::uint32_t* kv_last_page_lens = nullptr;
     std::uint8_t* row_valid = nullptr;
     std::int32_t* rs_slot_ids = nullptr;
+    // Stream-ordered snapshot of the template page table. Lanes read their
+    // source spans from here and write compacted spans to
+    // `kv_page_indices`, so parallel lanes never race the in-place
+    // left-shift that the serial kernel relied on (RV-17).
+    const std::uint32_t* template_pages = nullptr;
+    // Monotonic device counter of fail-stopped lanes; the host mirrors it
+    // after each batch and reports growth loudly (RV-2 diagnostics).
+    std::uint32_t* chain_kills = nullptr;
     std::uint32_t dummy_page = 0;
     std::uint32_t page_size = 0;
 };
 
+// One thread per batch request. Envelope lanes resolve token/position from
+// device channels and are containment-checked; passthrough lanes only carry
+// their template page span. Dead lanes (sentinel token or fail-stopped)
+// shrink to one dummy page, and the page table compacts through a shared
+// prefix scan exactly like `compose_fixed_decode`.
 __global__ void compose_decode_envelopes(
     const DecodeEnvelopeLane* lanes,
     std::uint32_t lane_count,
     DecodeEnvelopeOutputs output) {
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
-    std::uint32_t page_cursor = 0;
-    for (std::uint32_t lane_index = 0;
-         lane_index < lane_count;
-         ++lane_index) {
-        const DecodeEnvelopeLane lane = lanes[lane_index];
-        const std::uint32_t destination_page_begin = page_cursor;
-        if (lane.passthrough != 0) {
-            for (std::uint32_t page = 0;
-                 page < lane.source_page_count;
-                 ++page) {
-                output.kv_page_indices[page_cursor + page] =
-                    output.kv_page_indices[lane.source_page_begin + page];
+    extern __shared__ std::uint32_t page_offsets[];
+    const std::uint32_t lane_index = threadIdx.x;
+    const bool in_range = lane_index < lane_count;
+    DecodeEnvelopeLane lane{};
+    bool active = false;
+    bool killed = false;
+    std::uint32_t token = 0;
+    std::uint32_t position = 0;
+    if (in_range) {
+        lane = lanes[lane_index];
+        if (lane.passthrough == 0) {
+            const auto* tokens =
+                fixed_decode_pointer<std::uint32_t>(lane.token_source);
+            const auto* positions =
+                fixed_decode_pointer<std::uint32_t>(lane.position_source);
+            token = tokens[lane.source_token_start];
+            active =
+                token != std::numeric_limits<std::uint32_t>::max();
+            if (active) {
+                position = positions[lane.source_position_start];
+                const std::uint64_t write_position = position;
+                if (write_position >= lane.write_upper_bound ||
+                    position / output.page_size >=
+                        lane.source_page_count) {
+                    killed = true;
+                    active = false;
+                }
             }
-            page_cursor += lane.source_page_count;
-            output.kv_page_indptr[lane.request_index] =
-                destination_page_begin;
-            output.kv_page_indptr[lane.request_index + 1] = page_cursor;
-            continue;
         }
+        page_offsets[lane_index] =
+            (lane.passthrough != 0 || active)
+                ? lane.source_page_count
+                : 1;
+    }
+    __syncthreads();
 
-        const auto* tokens =
-            fixed_decode_pointer<std::uint32_t>(lane.token_source);
-        const auto* positions =
-            fixed_decode_pointer<std::uint32_t>(lane.position_source);
-        const std::uint32_t token =
-            tokens[lane.source_token_start];
-        const bool active =
-            token != std::numeric_limits<std::uint32_t>::max();
-        const std::uint32_t output_index = lane.token_start;
-        output.token_ids[output_index] = active ? token : 0;
-        output.position_ids[output_index] =
-            active ? positions[lane.source_position_start] : 0;
-        output.row_valid[output_index] =
-            static_cast<std::uint8_t>(active);
-
-        if (!active) {
-            if (output.rs_slot_ids != nullptr) {
-                output.rs_slot_ids[lane.request_index] = -1;
-            }
-            output.kv_page_indices[page_cursor++] = output.dummy_page;
-            output.kv_last_page_lens[lane.request_index] = 1;
-        } else {
-            for (std::uint32_t page = 0;
-                 page < lane.source_page_count;
-                 ++page) {
-                output.kv_page_indices[page_cursor + page] =
-                    output.kv_page_indices[lane.source_page_begin + page];
-            }
-            page_cursor += lane.source_page_count;
+    if (lane_index == 0) {
+        std::uint32_t page_cursor = 0;
+        output.kv_page_indptr[0] = 0;
+        for (std::uint32_t index = 0; index < lane_count; ++index) {
+            const std::uint32_t count = page_offsets[index];
+            page_offsets[index] = page_cursor;
+            page_cursor += count;
+            output.kv_page_indptr[index + 1] = page_cursor;
         }
-        output.kv_page_indptr[lane.request_index] =
-            destination_page_begin;
-        output.kv_page_indptr[lane.request_index + 1] = page_cursor;
+    }
+    __syncthreads();
+
+    if (!in_range) return;
+    const std::uint32_t destination_page_begin =
+        page_offsets[lane_index];
+    if (lane.passthrough != 0 || active) {
+        for (std::uint32_t page = 0;
+             page < lane.source_page_count;
+             ++page) {
+            output.kv_page_indices[destination_page_begin + page] =
+                output.template_pages[lane.source_page_begin + page];
+        }
+    } else {
+        output.kv_page_indices[destination_page_begin] =
+            output.dummy_page;
+        output.kv_last_page_lens[lane.request_index] = 1;
+    }
+    if (lane.passthrough != 0) return;
+
+    output.token_ids[lane.token_start] = active ? token : 0;
+    output.position_ids[lane.token_start] = active ? position : 0;
+    output.row_valid[lane.token_start] =
+        static_cast<std::uint8_t>(active);
+    if (!active && output.rs_slot_ids != nullptr) {
+        output.rs_slot_ids[lane.request_index] = -1;
+    }
+    if (killed && output.chain_kills != nullptr) {
+        atomicAdd(output.chain_kills, 1u);
     }
 }
 
 class DecodeEnvelopeUploadArena {
   public:
+    struct Staged {
+        const DecodeEnvelopeLane* lanes = nullptr;
+        const std::uint32_t* template_pages = nullptr;
+    };
+
     ~DecodeEnvelopeUploadArena() noexcept {
         if (device_ != nullptr) cudaFree(device_);
+        if (pages_device_ != nullptr) cudaFree(pages_device_);
         if (device_done_ != nullptr) cudaEventDestroy(device_done_);
         for (HostSlot& slot : host_slots_) {
             if (slot.host != nullptr) cudaFreeHost(slot.host);
@@ -803,10 +855,16 @@ class DecodeEnvelopeUploadArena {
         }
     }
 
-    const DecodeEnvelopeLane* upload(
+    // Stages the lane table AND a device snapshot of the template page
+    // table (copied stream-ordered from `template_pages`). The snapshot is
+    // what the compose kernel reads its source spans from, so the parallel
+    // lanes never alias the compacted `kv_page_indices` they write.
+    Staged upload(
         std::span<const DecodeEnvelopeLane> lanes,
+        const std::uint32_t* template_pages,
+        std::size_t template_page_count,
         cudaStream_t stream) {
-        reserve(lanes.size(), stream);
+        reserve(lanes.size(), template_page_count, stream);
         if (device_pending_) {
             CUDA_CHECK(cudaStreamWaitEvent(stream, device_done_, 0));
         }
@@ -825,6 +883,10 @@ class DecodeEnvelopeUploadArena {
             submitted = true;
             CUDA_CHECK(cudaEventRecord(slot.copy_done, stream));
             slot.pending = true;
+            CUDA_CHECK(cudaMemcpyAsync(
+                pages_device_, template_pages,
+                template_page_count * sizeof(std::uint32_t),
+                cudaMemcpyDeviceToDevice, stream));
         } catch (...) {
             if (submitted) {
                 static_cast<void>(cudaStreamSynchronize(stream));
@@ -832,7 +894,7 @@ class DecodeEnvelopeUploadArena {
             slot.pending = false;
             throw;
         }
-        return device_;
+        return Staged{device_, pages_device_};
     }
 
     void mark_used(cudaStream_t stream) {
@@ -851,23 +913,38 @@ class DecodeEnvelopeUploadArena {
         bool pending = false;
     };
 
-    void reserve(std::size_t required, cudaStream_t stream) {
-        if (required <= capacity_) return;
+    void reserve(std::size_t required,
+                 std::size_t required_pages,
+                 cudaStream_t stream) {
+        if (required <= capacity_ && required_pages <= pages_capacity_) {
+            return;
+        }
         CUDA_CHECK(cudaStreamSynchronize(stream));
         const std::size_t capacity =
-            std::max(required, kFixedDecodeMaxLanes);
+            std::max({required, capacity_, kFixedDecodeMaxLanes});
+        const std::size_t pages_capacity = std::max(
+            {required_pages, pages_capacity_,
+             kFixedDecodeMaxLanes});
         if (capacity >
-            std::numeric_limits<std::size_t>::max() /
-                sizeof(DecodeEnvelopeLane)) {
+                std::numeric_limits<std::size_t>::max() /
+                    sizeof(DecodeEnvelopeLane) ||
+            pages_capacity >
+                std::numeric_limits<std::size_t>::max() /
+                    sizeof(std::uint32_t)) {
             throw std::runtime_error(
                 "decode-envelope staging capacity overflow");
         }
         DecodeEnvelopeLane* replacement_device = nullptr;
+        std::uint32_t* replacement_pages = nullptr;
         std::array<HostSlot, 2> replacement_slots{};
         auto release_replacements = [&] {
             if (replacement_device != nullptr) {
                 cudaFree(replacement_device);
                 replacement_device = nullptr;
+            }
+            if (replacement_pages != nullptr) {
+                cudaFree(replacement_pages);
+                replacement_pages = nullptr;
             }
             for (HostSlot& slot : replacement_slots) {
                 if (slot.host != nullptr) {
@@ -884,6 +961,9 @@ class DecodeEnvelopeUploadArena {
             CUDA_CHECK(cudaMalloc(
                 reinterpret_cast<void**>(&replacement_device),
                 capacity * sizeof(DecodeEnvelopeLane)));
+            CUDA_CHECK(cudaMalloc(
+                reinterpret_cast<void**>(&replacement_pages),
+                pages_capacity * sizeof(std::uint32_t)));
             for (HostSlot& slot : replacement_slots) {
                 CUDA_CHECK(cudaMallocHost(
                     reinterpret_cast<void**>(&slot.host),
@@ -897,6 +977,7 @@ class DecodeEnvelopeUploadArena {
         }
 
         if (device_ != nullptr) cudaFree(device_);
+        if (pages_device_ != nullptr) cudaFree(pages_device_);
         for (HostSlot& slot : host_slots_) {
             if (slot.host != nullptr) cudaFreeHost(slot.host);
             if (slot.copy_done != nullptr) {
@@ -905,17 +986,22 @@ class DecodeEnvelopeUploadArena {
         }
         device_ = replacement_device;
         replacement_device = nullptr;
+        pages_device_ = replacement_pages;
+        replacement_pages = nullptr;
         host_slots_ = replacement_slots;
         capacity_ = capacity;
+        pages_capacity_ = pages_capacity;
         device_pending_ = false;
         next_slot_ = 0;
     }
 
     std::array<HostSlot, 2> host_slots_{};
     DecodeEnvelopeLane* device_ = nullptr;
+    std::uint32_t* pages_device_ = nullptr;
     cudaEvent_t device_done_ = nullptr;
     bool device_pending_ = false;
     std::size_t capacity_ = 0;
+    std::size_t pages_capacity_ = 0;
     std::size_t next_slot_ = 0;
 };
 
@@ -954,6 +1040,10 @@ struct Dispatch::Impl {
     std::uint32_t* d_fixed_decode_kills = nullptr;
     std::uint32_t* h_fixed_decode_kills = nullptr;
     std::uint32_t fixed_decode_kills_reported = 0;
+    // Same diagnostic for the decode-envelope compose path (RV-16).
+    std::uint32_t* d_envelope_kills = nullptr;
+    std::uint32_t* h_envelope_kills = nullptr;
+    std::uint32_t envelope_kills_reported = 0;
     cudaStream_t output_copy_stream = nullptr;
     cudaStream_t group_streams[2] = {nullptr, nullptr};
     cudaStream_t signature_streams[kSignatureStreamCount] = {};
@@ -1192,6 +1282,12 @@ Dispatch::Impl::~Impl() {
     }
     if (h_fixed_decode_kills != nullptr) {
         cudaFreeHost(h_fixed_decode_kills);
+    }
+    if (d_envelope_kills != nullptr) {
+        cudaFree(d_envelope_kills);
+    }
+    if (h_envelope_kills != nullptr) {
+        cudaFreeHost(h_envelope_kills);
     }
 }
 
@@ -1750,6 +1846,13 @@ DispatchStats Dispatch::stats() const {
         if (seen > impl_->fixed_decode_kills_reported) {
             result.fixed_decode_chain_kills +=
                 seen - impl_->fixed_decode_kills_reported;
+        }
+    }
+    if (impl_->h_envelope_kills != nullptr) {
+        const std::uint32_t seen = *impl_->h_envelope_kills;
+        if (seen > impl_->envelope_kills_reported) {
+            result.decode_envelope_chain_kills +=
+                seen - impl_->envelope_kills_reported;
         }
     }
     const auto generated = impl_->fused_modules.stats();
@@ -3658,7 +3761,13 @@ bool Dispatch::enqueue_decode_envelopes(
     std::span<const std::uint32_t> program_request_starts,
     std::span<const std::uint32_t> template_kv_page_indptr,
     const DecodeEnvelopeDeviceBuffers& buffers,
+    std::string* err,
     StagedLaunch& launch) {
+    if (err != nullptr) err->clear();
+    const auto fail = [err](const char* message) {
+        if (err != nullptr) *err = message;
+        return false;
+    };
     Impl& state = *impl_;
     StagedLaunch::State& staged = *launch.state_;
     const std::size_t programs = view.ptir_program_hashes.size();
@@ -3673,17 +3782,28 @@ bool Dispatch::enqueue_decode_envelopes(
         buffers.kv_last_page_lens == nullptr ||
         buffers.row_valid == nullptr ||
         buffers.page_size == 0) {
-        return false;
+        return fail("decode envelope: malformed batch inputs");
+    }
+    if (view.ptir_kv_write_lower_bounds.size() != programs ||
+        view.ptir_kv_write_upper_bounds.size() != programs) {
+        return fail(
+            "decode envelope: KV write containment bounds missing");
     }
 
     std::vector<DecodeEnvelopeLane> lanes(
         template_kv_page_indptr.size() - 1);
+    if (lanes.size() > kDecodeEnvelopeMaxLanes) {
+        return fail("decode envelope: batch exceeds the lane limit");
+    }
     for (std::size_t request = 0; request < lanes.size(); ++request) {
         const std::uint32_t begin =
             template_kv_page_indptr[request];
         const std::uint32_t end =
             template_kv_page_indptr[request + 1];
-        if (end < begin) return false;
+        if (end < begin) {
+            return fail(
+                "decode envelope: template page indptr not monotonic");
+        }
         lanes[request] = DecodeEnvelopeLane{
             .request_index = static_cast<std::uint32_t>(request),
             .source_page_begin = begin,
@@ -3697,13 +3817,15 @@ bool Dispatch::enqueue_decode_envelopes(
             view.ptir_program_instances.data()[program];
         auto found = state.instances.find(instance_id);
         if (found == state.instances.end()) {
-            return false;
+            return fail("decode envelope: instance not bound");
         }
         if (found->second.geometry_class !=
             PIE_GEOMETRY_CLASS_DECODE_ENVELOPE) {
             continue;
         }
-        if (found->second.trace == nullptr) return false;
+        if (found->second.trace == nullptr) {
+            return fail("decode envelope: instance has no trace");
+        }
         const PortBinding* token = nullptr;
         const PortBinding* position = nullptr;
         const PortBinding* embed_indptr = nullptr;
@@ -3720,19 +3842,24 @@ bool Dispatch::enqueue_decode_envelopes(
                 }
             }
         }
-        if (token == nullptr) return false;
+        if (token == nullptr) {
+            return fail("decode envelope: no channel-fed token port");
+        }
         if (token->channel >= found->second.trace->channels.size()) {
-            return false;
+            return fail("decode envelope: token channel out of range");
         }
         const auto& token_shape =
             found->second.trace->channels[token->channel].type.shape.dims;
-        if (token_shape.size() != 1 || token_shape[0] == 0) return false;
+        if (token_shape.size() != 1 || token_shape[0] == 0) {
+            return fail("decode envelope: token channel is not rank-1");
+        }
         std::vector<std::uint32_t> qo_indptr;
         if (embed_indptr == nullptr) {
             qo_indptr = {0, token_shape[0]};
         } else {
             if (embed_indptr->const_data.size() % sizeof(std::uint32_t) != 0) {
-                return false;
+                return fail(
+                    "decode envelope: const EmbedIndptr is not u32-aligned");
             }
             qo_indptr.resize(
                 embed_indptr->const_data.size() / sizeof(std::uint32_t));
@@ -3744,13 +3871,18 @@ bool Dispatch::enqueue_decode_envelopes(
         if (qo_indptr.size() < 2 ||
             qo_indptr.front() != 0 ||
             qo_indptr.back() != token_shape[0]) {
-            return false;
+            return fail(
+                "decode envelope: EmbedIndptr does not cover the tokens");
         }
         ChannelView& channel_view =
             found->second.instance->view();
         const auto& pending_slots =
             staged.lanes[program]->prior_put_slots;
         DecodeEnvelopeLane base{};
+        base.write_lower_bound =
+            view.ptir_kv_write_lower_bounds.data()[program];
+        base.write_upper_bound =
+            view.ptir_kv_write_upper_bounds.data()[program];
         auto bind_source = [&](
                                const PortBinding& binding,
                                std::uint64_t& source) {
@@ -3774,7 +3906,8 @@ bool Dispatch::enqueue_decode_envelopes(
              request + 1 < qo_indptr.size();
              ++request) {
             if (qo_indptr[request + 1] != qo_indptr[request] + 1) {
-                return false;
+                return fail(
+                    "decode envelope: lane is not single-token");
             }
             DecodeEnvelopeLane lane = base;
             const std::size_t output_request =
@@ -3783,7 +3916,15 @@ bool Dispatch::enqueue_decode_envelopes(
                 request;
             if (output_request >= lanes.size() ||
                 lanes[output_request].passthrough == 0) {
-                return false;
+                return fail(
+                    "decode envelope: lane request rows collide");
+            }
+            if (lanes[output_request].source_page_count == 0) {
+                // A decode lane must own at least one leased page to host
+                // its KV append; a 0-page template span is broken host
+                // geometry, not a device-resolvable condition (RV-17).
+                return fail(
+                    "decode envelope: lane has a 0-page template span");
             }
             lane.token_start =
                 program_token_starts[program] + qo_indptr[request];
@@ -3793,8 +3934,6 @@ bool Dispatch::enqueue_decode_envelopes(
             lane.source_position_start = position != nullptr
                 ? qo_indptr[request]
                 : lane.token_start;
-            lane.token_count =
-                qo_indptr[request + 1] - qo_indptr[request];
             lane.source_page_begin =
                 lanes[output_request].source_page_begin;
             lane.source_page_count =
@@ -3804,10 +3943,31 @@ bool Dispatch::enqueue_decode_envelopes(
             ++envelope_lanes;
         }
     }
-    if (envelope_lanes == 0) return false;
+    if (envelope_lanes == 0) {
+        return fail("decode envelope: no envelope lanes in the batch");
+    }
 
-    const DecodeEnvelopeLane* device_lanes =
-        state.decode_envelope_upload.upload(lanes, staged.stream);
+    if (state.d_envelope_kills == nullptr) {
+        CUDA_CHECK(cudaMalloc(&state.d_envelope_kills, sizeof(std::uint32_t)));
+        CUDA_CHECK(cudaMemset(state.d_envelope_kills, 0, sizeof(std::uint32_t)));
+        CUDA_CHECK(cudaMallocHost(&state.h_envelope_kills, sizeof(std::uint32_t)));
+        *state.h_envelope_kills = 0;
+    }
+    if (const std::uint32_t seen = *state.h_envelope_kills;
+        seen > state.envelope_kills_reported) {
+        const std::uint32_t fresh = seen - state.envelope_kills_reported;
+        state.envelope_kills_reported = seen;
+        std::lock_guard<std::mutex> lock(state.stats_mutex);
+        state.stats.decode_envelope_chain_kills += fresh;
+        std::cerr << "[pie-driver-cuda] decode-envelope compose FAIL-STOPPED "
+                  << fresh << " lane(s): device position escaped its "
+                  << "containment window or template page span\n";
+    }
+
+    const DecodeEnvelopeUploadArena::Staged uploaded =
+        state.decode_envelope_upload.upload(
+            lanes, buffers.kv_page_indices,
+            template_kv_page_indptr[lanes.size()], staged.stream);
     const DecodeEnvelopeOutputs outputs{
         .token_ids = buffers.token_ids,
         .position_ids = buffers.position_ids,
@@ -3816,14 +3976,28 @@ bool Dispatch::enqueue_decode_envelopes(
         .kv_last_page_lens = buffers.kv_last_page_lens,
         .row_valid = buffers.row_valid,
         .rs_slot_ids = buffers.rs_slot_ids,
+        .template_pages = uploaded.template_pages,
+        .chain_kills = state.d_envelope_kills,
         .dummy_page = buffers.dummy_page,
         .page_size = buffers.page_size,
     };
-    compose_decode_envelopes<<<1, 1, 0, staged.stream>>>(
-        device_lanes,
+    std::uint32_t threads = 32;
+    while (threads < lanes.size()) threads *= 2;
+    compose_decode_envelopes<<<
+        1,
+        threads,
+        lanes.size() * sizeof(std::uint32_t),
+        staged.stream>>>(
+        uploaded.lanes,
         static_cast<std::uint32_t>(lanes.size()),
         outputs);
     CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaMemcpyAsync(
+        state.h_envelope_kills,
+        state.d_envelope_kills,
+        sizeof(std::uint32_t),
+        cudaMemcpyDeviceToHost,
+        staged.stream));
     state.decode_envelope_upload.mark_used(staged.stream);
     {
         std::lock_guard<std::mutex> lock(state.stats_mutex);

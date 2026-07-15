@@ -83,8 +83,8 @@ struct LaunchView {
     // program's span is its empty wire placeholder; the composed batch
     // substitutes its channel-resolved geometry for that span.
     Slice<std::uint32_t> ptir_program_row_indptr;
-    Slice<std::uint32_t> ptir_kv_write_lower_bounds;
-    Slice<std::uint32_t> ptir_kv_write_upper_bounds;
+    Slice<std::uint64_t> ptir_kv_write_lower_bounds;
+    Slice<std::uint64_t> ptir_kv_write_upper_bounds;
     // Per-program sampled-logit placement in the composed workspace. Unlike a
     // CSR, starts need not be monotonic in original program order because
     // composition places wire programs before device-geometry programs.

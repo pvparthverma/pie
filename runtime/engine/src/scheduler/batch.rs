@@ -160,7 +160,7 @@ pub(crate) fn build_batch_request(
                 ) {
                     ([], []) => {
                         batch_req.kv_write_lower_bounds.push(0);
-                        batch_req.kv_write_upper_bounds.push(u32::MAX);
+                        batch_req.kv_write_upper_bounds.push(u64::MAX);
                     }
                     ([lower], [upper]) => {
                         batch_req.kv_write_lower_bounds.push(*lower);
@@ -404,6 +404,6 @@ mod tests {
 
         let sub = build_batch_request(&mut requests, 16, &SchedulerStats::default());
         assert_eq!(sub.plan.kv_write_lower_bounds, vec![0, 7]);
-        assert_eq!(sub.plan.kv_write_upper_bounds, vec![u32::MAX, 9]);
+        assert_eq!(sub.plan.kv_write_upper_bounds, vec![u64::MAX, 9]);
     }
 }

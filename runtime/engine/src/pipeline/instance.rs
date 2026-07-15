@@ -172,7 +172,7 @@ pub struct ForwardPass {
     /// at submit and may drift above device-carried actual len.
     pub committed_tokens: u32,
     /// Stable lower containment floor for this pass's append chain.
-    pub containment_floor: Option<u32>,
+    pub containment_floor: Option<u64>,
     /// Set when a fire of this pass failed: further submits error with the
     /// root cause (the KV cursor and device channel state are unspecified
     /// after a failed fire — the guest builds a fresh pass).

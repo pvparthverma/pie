@@ -158,10 +158,10 @@ struct LaunchScratch {
         view.kv_translation = pie_native::slice_from_u32(launch.kv_translation.ptr, launch.kv_translation.len);
         view.kv_translation_indptr = pie_native::slice_from_u32(launch.kv_translation_indptr.ptr, launch.kv_translation_indptr.len);
         view.ptir_program_row_indptr = pie_native::slice_from_u32(launch.ptir_program_row_indptr.ptr, launch.ptir_program_row_indptr.len);
-        view.ptir_kv_write_lower_bounds = pie_native::slice_from_u32(
+        view.ptir_kv_write_lower_bounds = pie_native::slice_from_u64(
             launch.ptir_kv_write_lower_bounds.ptr,
             launch.ptir_kv_write_lower_bounds.len);
-        view.ptir_kv_write_upper_bounds = pie_native::slice_from_u32(
+        view.ptir_kv_write_upper_bounds = pie_native::slice_from_u64(
             launch.ptir_kv_write_upper_bounds.ptr,
             launch.ptir_kv_write_upper_bounds.len);
         view.logical_fire_ids = pie_native::slice_from_u64(launch.logical_fire_ids.ptr, launch.logical_fire_ids.len);

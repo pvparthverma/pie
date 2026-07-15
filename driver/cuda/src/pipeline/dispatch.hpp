@@ -89,6 +89,7 @@ struct DispatchStats {
     std::uint64_t fixed_decode_chain_kills = 0;
     std::uint64_t decode_envelope_batches = 0;
     std::uint64_t decode_envelope_lanes = 0;
+    std::uint64_t decode_envelope_chain_kills = 0;
 };
 
 struct FixedDecodeDeviceBuffers {
@@ -256,6 +257,7 @@ class Dispatch {
         std::span<const std::uint32_t> program_request_starts,
         std::span<const std::uint32_t> template_kv_page_indptr,
         const DecodeEnvelopeDeviceBuffers& buffers,
+        std::string* err,
         StagedLaunch& launch);
 
     bool has_decode_envelopes(

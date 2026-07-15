@@ -588,8 +588,8 @@ pub struct PieLaunchDesc {
     /// wire placeholder row; the driver substitutes its channel-resolved
     /// geometry for that span when composing the forward batch.
     pub ptir_program_row_indptr: PieU32Slice,
-    pub ptir_kv_write_lower_bounds: PieU32Slice,
-    pub ptir_kv_write_upper_bounds: PieU32Slice,
+    pub ptir_kv_write_lower_bounds: PieU64Slice,
+    pub ptir_kv_write_upper_bounds: PieU64Slice,
     /// Immutable logical-fire ids, one per instance.
     pub logical_fire_ids: PieU64Slice,
     /// Dense-channel sequence tickets, CSR-partitioned per instance.
@@ -647,8 +647,8 @@ impl Default for PieLaunchDesc {
             kv_translation: PieU32Slice::default(),
             kv_translation_indptr: PieU32Slice::default(),
             ptir_program_row_indptr: PieU32Slice::default(),
-            ptir_kv_write_lower_bounds: PieU32Slice::default(),
-            ptir_kv_write_upper_bounds: PieU32Slice::default(),
+            ptir_kv_write_lower_bounds: PieU64Slice::default(),
+            ptir_kv_write_upper_bounds: PieU64Slice::default(),
             logical_fire_ids: PieU64Slice::default(),
             channel_expected_head: PieU64Slice::default(),
             channel_expected_tail: PieU64Slice::default(),
@@ -1391,11 +1391,11 @@ pub unsafe fn validate_launch_desc(desc: &PieLaunchDesc) -> PieAbiValidationResu
         desc.ptir_program_row_indptr,
         "launch ptir_program_row_indptr ptr/len mismatch",
     )?;
-    validate_u32_slice(
+    validate_u64_slice(
         desc.ptir_kv_write_lower_bounds,
         "launch ptir_kv_write_lower_bounds ptr/len mismatch",
     )?;
-    validate_u32_slice(
+    validate_u64_slice(
         desc.ptir_kv_write_upper_bounds,
         "launch ptir_kv_write_upper_bounds ptr/len mismatch",
     )?;

@@ -556,8 +556,8 @@ typedef struct PieLaunchDesc {
    * geometry for that span when composing the forward batch.
    */
   struct PieU32Slice ptir_program_row_indptr;
-  struct PieU32Slice ptir_kv_write_lower_bounds;
-  struct PieU32Slice ptir_kv_write_upper_bounds;
+  struct PieU64Slice ptir_kv_write_lower_bounds;
+  struct PieU64Slice ptir_kv_write_upper_bounds;
   /**
    * Immutable logical-fire ids, one per instance.
    */

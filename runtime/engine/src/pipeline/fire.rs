@@ -696,19 +696,12 @@ pub async fn submit_pass<C: FireContext>(
             }
         };
         if decode_envelope.is_some() {
-            let floor = match u32::try_from(committed_floor) {
-                Ok(floor) => floor,
-                Err(_) => {
-                    abort_rs_transactions(&stores, rstxns);
-                    return Ok(Err("pipeline: KV containment floor exceeds u32".to_string()));
-                }
-            };
             let floor = {
                 let pass = ctx.resources().get_mut(&fwd)?;
-                *pass.containment_floor.get_or_insert(floor)
+                *pass.containment_floor.get_or_insert(committed_floor)
             };
             req.kv_write_lower_bounds = vec![floor];
-            req.kv_write_upper_bounds = vec![reserved_end];
+            req.kv_write_upper_bounds = vec![u64::from(reserved_end)];
         }
         // Canonical gate, fire-time half: hash under the host-verified token
         // values only when they cover this fire's full-context append.

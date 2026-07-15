@@ -1331,6 +1331,7 @@ void handle_fire_batch(
                     throw std::runtime_error(fixed_error);
                 }
             } else if (engine.graph_pad_page >= 0) {
+                std::string envelope_error;
                 enqueued = engine.dispatch->enqueue_decode_envelopes(
                     dispatch_view,
                     program_token_starts,
@@ -1353,7 +1354,11 @@ void handle_fire_batch(
                         .page_size = static_cast<std::uint32_t>(
                             kv_cache.page_size()),
                     },
+                    &envelope_error,
                     *staged_launch);
+                if (!enqueued && !envelope_error.empty()) {
+                    throw std::runtime_error(envelope_error);
+                }
             }
             if (!enqueued) {
                 throw std::runtime_error(
