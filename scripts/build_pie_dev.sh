@@ -17,6 +17,10 @@ cd "$(dirname "$0")/.."
 FEATURES="driver-cuda,driver-dummy"
 TARGET="${1:-all}"
 
+# Dev builds only need the Qwen families (the CMake option defaults OFF so
+# release builds ship every model). Respect an explicit caller override.
+export PIE_CUDA_QWEN_ONLY="${PIE_CUDA_QWEN_ONLY:-ON}"
+
 build_cli() {
   echo "▶ building pie CLI (--no-default-features --features $FEATURES)"
   cargo build --release -p pie-worker --bin pie \

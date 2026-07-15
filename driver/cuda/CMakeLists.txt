@@ -215,11 +215,11 @@ else()
   message(STATUS "FlashInfer Mamba SM90 vertical/horizontal SSU kernels disabled (legacy + simple algorithm only)")
 endif()
 
-# Local PTIR development only needs the Qwen families. Keep the full source
-# set available behind an opt-out, but avoid compiling unrelated models by
-# default.
+# Local PTIR development only needs the Qwen families. Opt-in (the dev build
+# script flips it ON): an unconfigured release must ship every model, not a
+# Qwen-only driver.
 option(PIE_CUDA_QWEN_ONLY
-  "Build only Qwen 3 and Qwen 3.5 CUDA model implementations" ON)
+  "Build only Qwen 3 and Qwen 3.5 CUDA model implementations" OFF)
 
 set(PIE_CUDA_MODEL_SOURCES
   src/model/config.cpp
