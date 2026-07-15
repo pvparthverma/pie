@@ -2303,6 +2303,16 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
         if (err) *err = "ptir instance channel count does not match program";
         return PIE_STATUS_INVALID_ARGUMENT;
     }
+    // The sampled-token routing mask is one bit per trace channel in a
+    // 64-bit word (`sample_output_channel_mask`); a channel index past it
+    // would silently fall out of sample routing, so refuse the bind loudly
+    // instead (RV-21).
+    if (trace->channels.size() > 64) {
+        if (err) {
+            *err = "ptir trace exceeds the 64-channel sample routing limit";
+        }
+        return PIE_STATUS_INVALID_ARGUMENT;
+    }
     if (impl_->instances.find(instance_id) != impl_->instances.end()) {
         if (err) *err = "ptir instance id is already bound";
         return PIE_STATUS_INVALID_ARGUMENT;
