@@ -842,14 +842,10 @@ impl BatchScheduler {
         let mut stopping = false;
         // The wait-for-all-active-pipelines fire rule (overview §7.2): one
         // instance per driver thread, mirroring `instances`/`channels` above.
-        let greedy = driver
-            .as_ref()
-            .is_some_and(|backend| matches!(backend.kind(), "cuda" | "remote"));
-        let mut policy = quorum::WaitAllPolicy::with_greedy(
-            limits.max_forward_requests,
-            Some(Arc::clone(&stats)),
-            greedy,
-        );
+        // Every backend schedules the same way; density comes from the wave,
+        // throughput from run-ahead depth within it.
+        let mut policy =
+            quorum::WaitAllPolicy::new(limits.max_forward_requests, Some(Arc::clone(&stats)));
 
         loop {
             let mut progress = false;

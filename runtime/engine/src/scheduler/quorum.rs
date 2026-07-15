@@ -91,7 +91,6 @@ pub(super) struct PipelineEpoch {
 }
 
 pub(super) struct WaitAllPolicy {
-    greedy: bool,
     /// Structural cap — a full batch always fires immediately.
     max_forward_requests: usize,
     /// Batches enqueued but not yet retired; bounded by the configured depth.
@@ -115,16 +114,7 @@ pub(super) struct WaitAllPolicy {
 
 impl WaitAllPolicy {
     pub fn new(max_forward_requests: usize, stats: Option<Arc<SchedulerStats>>) -> Self {
-        Self::with_greedy(max_forward_requests, stats, false)
-    }
-
-    pub fn with_greedy(
-        max_forward_requests: usize,
-        stats: Option<Arc<SchedulerStats>>,
-        greedy: bool,
-    ) -> Self {
         Self {
-            greedy,
             max_forward_requests,
             in_flight: 0,
             active: BTreeMap::new(),
@@ -237,9 +227,6 @@ impl WaitAllPolicy {
     }
 
     pub fn participated_in_current_wave(&self, pid: ProcessId) -> bool {
-        if self.greedy {
-            return false;
-        }
         self.active
             .get(&pid)
             .is_some_and(|state| state.wave_participated)
@@ -304,13 +291,6 @@ impl WaitAllPolicy {
         // between requests, nobody is holding anybody.
         if current_batch_size == 0 {
             return WaveDecision::Wait(Duration::from_micros(QUORUM_POLL_US));
-        }
-        if self.greedy && self.ever_fired {
-            self.record_clause(FireClause::Quorum);
-            self.record_wave(0);
-            return WaveDecision::Fire {
-                missing: Vec::new(),
-            };
         }
         let missing: Vec<ProcessId> = self
             .active
@@ -517,26 +497,6 @@ mod tests {
         let epochs = policy.on_wave_dispatched(&participants, past_cold_hold);
         policy.on_wave_retired(&epochs);
         past_cold_hold
-    }
-
-    #[test]
-    fn greedy_policy_keeps_one_bootstrap_gather() {
-        let mut policy = WaitAllPolicy::with_greedy(64, None, true);
-        let now = Instant::now();
-        let member = pid();
-        policy.on_pipeline_request(Some(member), now);
-        assert_eq!(
-            policy.decide_wave_at(1, now),
-            WaveDecision::Wait(Duration::from_micros(COLD_HOLD_US))
-        );
-        assert_eq!(
-            policy.decide_wave_at(1, now + Duration::from_micros(COLD_HOLD_US + 1)),
-            WaveDecision::Fire {
-                missing: Vec::new(),
-            }
-        );
-        policy.on_wave_dispatched(&[Some(member)], now);
-        assert!(!policy.participated_in_current_wave(member));
     }
 
     #[test]
