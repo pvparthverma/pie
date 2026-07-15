@@ -393,13 +393,12 @@ class PtirInstance {
         }
         for (const ChannelValue& s : seeds) {
             const ChannelId dense = dense_channel(s.channel);
-            view_.seed_cell_async(dense, s.bytes.data(), s.bytes.size());
+            view_.seed_cell(dense, s.bytes.data(), s.bytes.size());
             if (trace.channels[dense].host_reader) {
                 view_.publish_host_seed(
                     dense, s.bytes.data(), s.bytes.size());
             }
         }
-        view_.settle_seed_copies();
         for (const Channel& ch : trace.channels) {
             if (!ch.host_reader) continue;
             bool produced = false;

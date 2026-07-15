@@ -71,43 +71,6 @@ pub(crate) fn register_channel(
     }
 }
 
-pub(crate) fn register_channels(
-    driver_idx: DriverId,
-    mut plans: Vec<ChannelRegistrationPlan>,
-) -> Result<Vec<Arc<ChannelEndpoint>>> {
-    if plans.is_empty() {
-        return Ok(Vec::new());
-    }
-    let handle = scheduler_handle(driver_idx)?;
-    let table = pie_waker::WakerTable::global();
-    for plan in &mut plans {
-        plan.driver_id = driver_idx;
-        plan.reader_wait_id = table.alloc();
-        plan.writer_wait_id = table.alloc();
-    }
-    match handle.register_channels(plans.clone()) {
-        Ok(channels) => {
-            let closer_handle = handle.clone();
-            let closer: crate::driver::ChannelCloser =
-                Arc::new(move |channel_id| closer_handle.close_channel(channel_id));
-            Ok(channels
-                .into_iter()
-                .map(|channel| {
-                    Arc::new(ChannelEndpoint::new(channel).with_closer(Arc::clone(&closer)))
-                })
-                .collect())
-        }
-        Err(error) => {
-            for plan in plans {
-                for wait_id in [plan.reader_wait_id, plan.writer_wait_id] {
-                    table.free(wait_id);
-                }
-            }
-            Err(error)
-        }
-    }
-}
-
 pub(crate) fn bind_instance(
     driver_idx: DriverId,
     program_id: ProgramId,

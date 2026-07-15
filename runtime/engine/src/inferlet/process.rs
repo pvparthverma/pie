@@ -190,8 +190,9 @@ pub fn get_runtime_stats() -> RuntimeProcessStats {
 /// `None` = unlimited concurrency; `Some(n)` = at most `n` concurrent processes.
 /// `Some(0)` is treated as unlimited (a zero-permit semaphore would deadlock).
 pub fn init_admission(max_concurrent: Option<usize>) {
-    let limit = max_concurrent.filter(|&n| n > 0);
-    let sem = limit.map(|n| Arc::new(Semaphore::new(n)));
+    let sem = max_concurrent
+        .filter(|&n| n > 0)
+        .map(|n| Arc::new(Semaphore::new(n)));
     ADMISSION
         .set(sem)
         .expect("admission controller already initialized");
@@ -443,17 +444,16 @@ impl Process {
         capture_outputs: bool,
         result_tx: SharedResultTx,
     ) {
+        // Admission control: wait for a permit before instantiating.
+        // The permit is held for the entire WASM execution lifetime
+        // and auto-released on completion, error, or task abort.
         let admission_start = Instant::now();
-        let _permit = match ADMISSION.get().and_then(|value| value.as_ref()) {
-            Some(semaphore) => Some(
-                Arc::clone(semaphore)
-                    .acquire_owned()
-                    .await
-                    .expect("admission semaphore closed"),
-            ),
+        let _permit = match ADMISSION.get().and_then(|s| s.as_ref()) {
+            Some(sem) => Some(sem.acquire().await.expect("admission semaphore closed")),
             None => None,
         };
         let admission_wait_us = duration_us(admission_start.elapsed());
+
         let mut instantiate_us = 0u64;
         let context_register_us = 0u64;
         let mut wasm_run_us = 0u64;
@@ -494,7 +494,7 @@ impl Process {
                 .map_err(|e| format!("Failed to get 'run' function: {e:?}"))?;
 
             let wasm_run_start = Instant::now();
-            let result = match run_func.call_async(&mut store, (&input,)).await {
+            match run_func.call_async(&mut store, (&input,)).await {
                 Ok((Ok(output),)) => {
                     wasm_run_us = duration_us(wasm_run_start.elapsed());
                     Ok(output)
@@ -507,8 +507,7 @@ impl Process {
                     wasm_run_us = duration_us(wasm_run_start.elapsed());
                     Err(format!("Call error: {call_err}"))
                 }
-            };
-            result
+            }
         }
         .await;
         record_process_timing(

@@ -300,10 +300,6 @@ enum SchedulerItem {
         plan: ChannelRegistrationPlan,
         response: crossbeam::channel::Sender<Result<RegisteredChannel>>,
     },
-    RegisterChannels {
-        plans: Vec<ChannelRegistrationPlan>,
-        response: crossbeam::channel::Sender<Result<Vec<RegisteredChannel>>>,
-    },
     BindInstance {
         plan: InstanceBindingPlan,
         response: crossbeam::channel::Sender<Result<BoundInstance>>,
@@ -425,10 +421,6 @@ enum QueuedItem {
         plan: ChannelRegistrationPlan,
         response: crossbeam::channel::Sender<Result<RegisteredChannel>>,
     },
-    RegisterChannels {
-        plans: Vec<ChannelRegistrationPlan>,
-        response: crossbeam::channel::Sender<Result<Vec<RegisteredChannel>>>,
-    },
     BindInstance {
         plan: InstanceBindingPlan,
         response: crossbeam::channel::Sender<Result<BoundInstance>>,
@@ -529,7 +521,6 @@ struct PendingControl {
 struct SchedulerControl {
     tx: crossbeam::channel::Sender<SchedulerItem>,
     gate: Mutex<()>,
-    program_ids: Mutex<HashMap<u64, (u64, Vec<u8>, Vec<u8>)>>,
     accepting: AtomicBool,
     stats: Arc<SchedulerStats>,
 }
@@ -695,40 +686,14 @@ impl SchedulerHandle {
     }
 
     pub fn register_program(&self, plan: ProgramRegistration) -> Result<u64> {
-        let program_hash = plan.program_hash;
-        let mut program_ids = self.inner.program_ids.lock().unwrap();
-        if let Some((program_id, canonical, sidecar)) = program_ids.get(&program_hash) {
-            if canonical != &plan.canonical_bytes || sidecar != &plan.sidecar_bytes {
-                return Err(anyhow!("program hash collision for 0x{program_hash:016x}"));
-            }
-            return Ok(*program_id);
-        }
-        let canonical = plan.canonical_bytes.clone();
-        let sidecar = plan.sidecar_bytes.clone();
         let (tx, rx) = crossbeam::channel::bounded(1);
         self.send(SchedulerItem::RegisterProgram { plan, response: tx })?;
-        let program_id = rx
-            .recv()
-            .map_err(|_| anyhow!("scheduler channel closed"))??;
-        program_ids.insert(program_hash, (program_id, canonical, sidecar));
-        Ok(program_id)
+        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
     }
 
     pub fn register_channel(&self, plan: ChannelRegistrationPlan) -> Result<RegisteredChannel> {
         let (tx, rx) = crossbeam::channel::bounded(1);
         self.send(SchedulerItem::RegisterChannel { plan, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
-    }
-
-    pub fn register_channels(
-        &self,
-        plans: Vec<ChannelRegistrationPlan>,
-    ) -> Result<Vec<RegisteredChannel>> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::RegisterChannels {
-            plans,
-            response: tx,
-        })?;
         rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
     }
 
@@ -811,7 +776,6 @@ impl BatchScheduler {
             inner: Arc::new(SchedulerControl {
                 tx,
                 gate: Mutex::new(()),
-                program_ids: Mutex::new(HashMap::new()),
                 accepting: AtomicBool::new(true),
                 stats: Arc::clone(&stats),
             }),
@@ -1218,9 +1182,6 @@ impl BatchScheduler {
             SchedulerItem::RegisterChannel { plan, response } => {
                 pending.push_back(QueuedItem::RegisterChannel { plan, response });
             }
-            SchedulerItem::RegisterChannels { plans, response } => {
-                pending.push_back(QueuedItem::RegisterChannels { plans, response });
-            }
             SchedulerItem::BindInstance { plan, response } => {
                 pending.push_back(QueuedItem::BindInstance { plan, response });
             }
@@ -1382,7 +1343,6 @@ impl BatchScheduler {
                 item,
                 QueuedItem::RegisterProgram { .. }
                     | QueuedItem::RegisterChannel { .. }
-                    | QueuedItem::RegisterChannels { .. }
                     | QueuedItem::BindInstance { .. }
                     | QueuedItem::CloseInstance { .. }
                     | QueuedItem::CloseChannel { .. }
@@ -1420,7 +1380,6 @@ impl BatchScheduler {
                         item,
                         QueuedItem::RegisterProgram { .. }
                             | QueuedItem::RegisterChannel { .. }
-                            | QueuedItem::RegisterChannels { .. }
                             | QueuedItem::BindInstance { .. }
                             | QueuedItem::CloseInstance { .. }
                             | QueuedItem::CloseChannel { .. }
@@ -1888,46 +1847,6 @@ impl BatchScheduler {
                         }),
                         None => Err(anyhow!("driver has no backend installed")),
                     }
-                };
-                let _ = response.send(result);
-            }
-            QueuedItem::RegisterChannels { plans, response } => {
-                let result = match driver.as_mut() {
-                    Some(driver) => {
-                        let mut registered = Vec::with_capacity(plans.len());
-                        let mut registered_ids = Vec::with_capacity(plans.len());
-                        let mut error = None;
-                        for plan in &plans {
-                            if channels.contains(&plan.channel_id) {
-                                error = Some(anyhow!(
-                                    "channel {} is already registered",
-                                    plan.channel_id
-                                ));
-                                break;
-                            }
-                            match driver.register_channel(plan) {
-                                Ok(channel) => {
-                                    channels.insert(plan.channel_id);
-                                    registered_ids.push(plan.channel_id);
-                                    registered.push(channel);
-                                }
-                                Err(cause) => {
-                                    error = Some(cause);
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(error) = error {
-                            for channel_id in registered_ids.into_iter().rev() {
-                                let _ = driver.close_channel(channel_id);
-                                channels.remove(&channel_id);
-                            }
-                            Err(error)
-                        } else {
-                            Ok(registered)
-                        }
-                    }
-                    None => Err(anyhow!("driver has no backend installed")),
                 };
                 let _ = response.send(result);
             }
