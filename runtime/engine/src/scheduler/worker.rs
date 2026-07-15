@@ -2816,11 +2816,6 @@ struct TrackedInstance {
     wait_slots: Arc<crate::driver::instance::BoundWaitSlots>,
     in_flight: usize,
     next_target_epoch: u64,
-    /// This instance's compiled program identity — the fire trace
-    /// (`PIE_SCHED_TRACE`) derives `distinct_programs` from these per
-    /// dispatched batch (no per-identity hash/stats table: this is just the
-    /// bind-time `BoundInstance::program_id` already tracked here).
-    program_id: crate::driver::ProgramId,
 }
 
 impl TrackedInstance {
@@ -2830,7 +2825,6 @@ impl TrackedInstance {
             wait_slots: bound.wait_slots(),
             in_flight: 0,
             next_target_epoch: pie_waker::FIRST_COMPLETION_EPOCH,
-            program_id: bound.program_id,
         }
     }
 

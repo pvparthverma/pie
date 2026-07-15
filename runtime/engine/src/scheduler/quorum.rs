@@ -257,7 +257,8 @@ impl WaitAllPolicy {
             .is_some_and(|state| state.wave_participated)
     }
 
-    /// Whether `pid` is currently awaited (probe/test accessor).
+    /// Whether `pid` is currently awaited (test accessor).
+    #[cfg(test)]
     pub fn is_active(&self, pid: ProcessId) -> bool {
         self.active.contains_key(&pid)
     }
@@ -266,6 +267,7 @@ impl WaitAllPolicy {
     ///
     /// Order: depth cap → capacity fire → empty guard → the wave barrier
     /// (all-ready dense fire / bootstrap gather).
+    #[cfg(test)]
     pub fn decide_wave_at(&mut self, current_batch_size: usize, now: Instant) -> WaveDecision {
         self.decide_wave_inner(current_batch_size, None, false, now)
     }

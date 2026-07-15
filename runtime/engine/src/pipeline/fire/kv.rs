@@ -26,8 +26,6 @@
 //! than deleted, allowed rather than silently masked.
 #![allow(dead_code)]
 
-use crate::pipeline::channel::BoundCells;
-use crate::pipeline::instance::ChannelSeed;
 use crate::store::kv::hash::{self, Hash256};
 use crate::store::kv::page_table::WorkingSetId;
 pub use crate::store::kv::project::PrepareError;

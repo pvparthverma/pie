@@ -19,11 +19,11 @@
 //! "host-derivable" from "device-only" per port, per fire.
 
 use alloc::collections::{BTreeMap, BTreeSet};
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::container::PortSource;
-use super::interp::{ChanEffect, Evaled, PassInputs, StepError, Value, const_value, eval_op};
+use super::interp::{Evaled, PassInputs, StepError, Value, const_value, eval_op};
 use super::op::Op;
 use super::registry::{Port, Stage};
 use super::validate::BoundTrace;

@@ -180,8 +180,9 @@ impl KvStoreExecutor {
 static REGISTRY: LazyLock<boxcar::Vec<RwLock<Vec<Option<Stores>>>>> =
     LazyLock::new(boxcar::Vec::new);
 
-/// Register a model's per-driver stores at bootstrap. Capacities come from
-/// the driver-preallocated static pools. Returns the assigned model index.
+/// Test convenience: register a model with no host swap pages. Production
+/// bootstrap always sizes swap explicitly via [`register_model_with_swap`].
+#[cfg(test)]
 pub fn register_model(kv_page_size: u32, num_kv_pages: &[usize], num_rs_slots: &[usize]) -> usize {
     register_model_with_swap(
         kv_page_size,
@@ -191,6 +192,8 @@ pub fn register_model(kv_page_size: u32, num_kv_pages: &[usize], num_rs_slots: &
     )
 }
 
+/// Register a model's per-driver stores at bootstrap. Capacities come from
+/// the driver-preallocated static pools. Returns the assigned model index.
 pub fn register_model_with_swap(
     kv_page_size: u32,
     num_kv_pages: &[usize],
