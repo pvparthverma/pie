@@ -215,6 +215,88 @@ else()
   message(STATUS "FlashInfer Mamba SM90 vertical/horizontal SSU kernels disabled (legacy + simple algorithm only)")
 endif()
 
+# Local PTIR development only needs the Qwen families. Keep the full source
+# set available behind an opt-out, but avoid compiling unrelated models by
+# default.
+option(PIE_CUDA_QWEN_ONLY
+  "Build only Qwen 3 and Qwen 3.5 CUDA model implementations" ON)
+
+set(PIE_CUDA_MODEL_SOURCES
+  src/model/config.cpp
+  src/model/loaded_model.cpp
+  src/model/registry.cpp
+  src/model/weight_store.cpp
+  src/model/workspace.cpp
+  src/model/llama_like/llama_like.cpp
+  src/model/llama_like/llama_like_model.cpp
+  src/model/llama_like/qwen3.cpp
+  src/model/qwen3_5/qwen3_5.cpp
+  src/model/qwen3_5/qwen3_5_config.cpp
+  src/model/qwen3_5/qwen3_5_forward.cpp
+  src/model/qwen3_5/qwen3_5_model.cpp
+  src/model/qwen3_5/qwen3_5_moe.cpp
+  src/model/qwen3_5/qwen3_5_moe_forward.cpp
+  src/model/qwen3_5/qwen3_5_moe_model.cpp)
+
+if(PIE_CUDA_QWEN_ONLY)
+  message(STATUS "Building Qwen-only CUDA model registry")
+else()
+  list(APPEND PIE_CUDA_MODEL_SOURCES
+    src/model/csm/csm.cpp
+    src/model/csm/csm_backbone_forward.cu
+    src/model/csm/csm_depth_decoder_forward.cu
+    src/model/csm/csm_model.cpp
+    src/model/csm/mimi_decoder_adapter.cpp
+    src/model/csm/mimi_decoder_forward.cu
+    src/model/deepseek_v4/deepseek_v4.cpp
+    src/model/deepseek_v4/deepseek_v4_forward.cpp
+    src/model/deepseek_v4/deepseek_v4_model.cpp
+    src/model/gemma/gemma2.cpp
+    src/model/gemma/gemma2_model.cpp
+    src/model/gemma3n/gemma3n.cpp
+    src/model/gemma3n/gemma3n_model.cpp
+    src/model/gemma4/gemma4.cpp
+    src/model/gemma4/gemma4_audio_adapter.cpp
+    src/model/gemma4/gemma4_audio_forward.cu
+    src/model/gemma4/gemma4_model.cpp
+    src/model/gemma4/gemma4_vision_adapter.cpp
+    src/model/gemma4/gemma4_vision_forward.cu
+    src/model/glm5/glm5.cpp
+    src/model/glm5/glm5_forward.cpp
+    src/model/glm5/glm5_model.cpp
+    src/model/kimi/kimi.cpp
+    src/model/kimi/kimi_forward.cpp
+    src/model/kimi/kimi_model.cpp
+    src/model/llama_like/mistral3.cpp
+    src/model/mixtral/gpt_oss.cpp
+    src/model/mixtral/mixtral.cpp
+    src/model/mixtral/mixtral_model.cpp
+    src/model/nemotron_h/nemotron_h.cpp
+    src/model/nemotron_h/nemotron_h_forward.cpp
+    src/model/nemotron_h/nemotron_h_model.cpp
+    src/model/qwen3_vl/qwen3_vl.cpp
+    src/model/qwen3_vl/qwen3_vl_model.cpp
+    src/model/qwen3_vl/qwen3_vl_vision_adapter.cpp
+    src/model/qwen3_vl/qwen3_vl_vision_forward.cu
+    src/ops/attention_mla.cu
+    src/ops/flashinfer_mamba.cu
+    src/kernels/altup.cu
+    src/kernels/altup_aux.cu
+    src/kernels/attn_sink.cu
+    src/kernels/dsa_indexer.cu
+    src/kernels/dsv4_compress.cu
+    src/kernels/dsv4_hc.cu
+    src/kernels/dsv4_routing.cu
+    src/kernels/gaussian_topk.cu
+    src/kernels/kimi_mla.cu
+    src/kernels/mla_paged.cu
+    src/kernels/nemotron_h.cu
+    src/kernels/scalar_mul.cu
+    src/kernels/softcap.cu
+    src/store/dsa_cache.cpp
+    src/store/mla_cache.cpp)
+endif()
+
 # ---- pie_driver_cuda_lib ---------------------------------------------------
 # Native CUDA backend. `pie_driver_cuda_lib` is linked in-process by the Rust
 # worker; `pie_driver_cuda` below is a thin direct-create diagnostic shim.
@@ -237,64 +319,12 @@ add_library(pie_driver_cuda_lib STATIC
   src/pipeline/frame_carrier.cpp
   src/pipeline/frame_carrier_kernels.cu
   src/pipeline/registry.cpp
-  # model/ -- registry, workspace, weight store, HF config, one dir per family
-  src/model/config.cpp
-  src/model/loaded_model.cpp
-  src/model/registry.cpp
-  src/model/weight_store.cpp
-  src/model/workspace.cpp
-  src/model/csm/csm.cpp
-  src/model/csm/csm_backbone_forward.cu
-  src/model/csm/csm_depth_decoder_forward.cu
-  src/model/csm/csm_model.cpp
-  src/model/csm/mimi_decoder_adapter.cpp
-  src/model/csm/mimi_decoder_forward.cu
-  src/model/deepseek_v4/deepseek_v4.cpp
-  src/model/deepseek_v4/deepseek_v4_forward.cpp
-  src/model/deepseek_v4/deepseek_v4_model.cpp
-  src/model/gemma/gemma2.cpp
-  src/model/gemma/gemma2_model.cpp
-  src/model/gemma3n/gemma3n.cpp
-  src/model/gemma3n/gemma3n_model.cpp
-  src/model/gemma4/gemma4.cpp
-  src/model/gemma4/gemma4_audio_adapter.cpp
-  src/model/gemma4/gemma4_audio_forward.cu
-  src/model/gemma4/gemma4_model.cpp
-  src/model/gemma4/gemma4_vision_adapter.cpp
-  src/model/gemma4/gemma4_vision_forward.cu
-  src/model/glm5/glm5.cpp
-  src/model/glm5/glm5_forward.cpp
-  src/model/glm5/glm5_model.cpp
-  src/model/kimi/kimi.cpp
-  src/model/kimi/kimi_forward.cpp
-  src/model/kimi/kimi_model.cpp
-  src/model/llama_like/llama_like.cpp
-  src/model/llama_like/llama_like_model.cpp
-  src/model/llama_like/mistral3.cpp
-  src/model/llama_like/qwen3.cpp
-  src/model/mixtral/gpt_oss.cpp
-  src/model/mixtral/mixtral.cpp
-  src/model/mixtral/mixtral_model.cpp
-  src/model/nemotron_h/nemotron_h.cpp
-  src/model/nemotron_h/nemotron_h_forward.cpp
-  src/model/nemotron_h/nemotron_h_model.cpp
-  src/model/qwen3_5/qwen3_5.cpp
-  src/model/qwen3_5/qwen3_5_config.cpp
-  src/model/qwen3_5/qwen3_5_forward.cpp
-  src/model/qwen3_5/qwen3_5_model.cpp
-  src/model/qwen3_5/qwen3_5_moe.cpp
-  src/model/qwen3_5/qwen3_5_moe_forward.cpp
-  src/model/qwen3_5/qwen3_5_moe_model.cpp
-  src/model/qwen3_vl/qwen3_vl.cpp
-  src/model/qwen3_vl/qwen3_vl_model.cpp
-  src/model/qwen3_vl/qwen3_vl_vision_adapter.cpp
-  src/model/qwen3_vl/qwen3_vl_vision_forward.cu
+  # model/ -- registry, workspace, weight store, HF config, selected families
+  ${PIE_CUDA_MODEL_SOURCES}
   # store/ -- long-lived device memory pools
-  src/store/dsa_cache.cpp
   src/store/kv_cache.cpp
   src/store/kv_cache_format.cpp
   src/store/memory_planner.cpp
-  src/store/mla_cache.cpp
   src/store/recurrent_state_cache.cpp
   src/store/swap_pool.cpp
   # loader/ -- snapshot -> WeightStore
@@ -303,7 +333,6 @@ add_library(pie_driver_cuda_lib STATIC
   # ops/ -- attention / GEMM / MoE / SSM wrappers
   src/ops/attention_flashinfer.cu
   ${PIE_CUDA_FLASHINFER_HOPPER_SOURCE}
-  src/ops/attention_mla.cu
   src/ops/attention_naive.cu
   src/ops/attention_naive_paged.cu
   src/ops/attention_workspace.cpp
@@ -312,53 +341,43 @@ add_library(pie_driver_cuda_lib STATIC
   src/ops/attention_xqa_gqa2_p16.cu
   src/ops/attention_xqa_gqa4.cu
   src/ops/attention_xqa_gqa8.cu
-  src/ops/flashinfer_mamba.cu
   src/ops/gemm.cpp
   # kernels/ -- fused kernels
   src/kernels/add_bias.cu
-  src/kernels/altup.cu
-  src/kernels/altup_aux.cu
   src/kernels/argmax.cu
-  src/kernels/attn_sink.cu
   src/kernels/causal_conv1d.cu
   ${PIE_CUDA_CUSTOM_ALL_REDUCE_SOURCE}
   src/kernels/deinterleave.cu
   src/kernels/dequant_fp4.cu
   src/kernels/dequant_fp8.cu
   src/kernels/dequant_wna16.cu
-  src/kernels/dsa_indexer.cu
-  src/kernels/dsv4_compress.cu
-  src/kernels/dsv4_hc.cu
-  src/kernels/dsv4_routing.cu
   src/kernels/dtype_cast.cu
   src/kernels/embed.cu
   src/kernels/envelope.cu
   src/kernels/gated_delta_net.cu
   src/kernels/gather_rows.cu
   src/kernels/gather_tokens.cu
-  src/kernels/gaussian_topk.cu
   src/kernels/geometry.cu
   src/kernels/head_dim_pad.cu
-  src/kernels/kimi_mla.cu
   src/kernels/kv_paged.cu
-  src/kernels/mla_paged.cu
   src/kernels/moe_dispatch.cu
   src/kernels/mxfp4_marlin.cu
-  src/kernels/nemotron_h.cu
   src/kernels/pack_dense_mask.cu
   src/kernels/quant_bf16_to_fp8.cu
   src/kernels/quant_bf16_to_mxfp4.cu
   src/kernels/residual_add.cu
   src/kernels/rmsnorm.cu
   src/kernels/rope.cu
-  src/kernels/scalar_mul.cu
   src/kernels/slab_scatter.cu
-  src/kernels/softcap.cu
   src/kernels/split_packed.cu
   src/kernels/swiglu.cu
   src/kernels/topk_softmax.cu
   src/kernels/transcode.cu
 )
+
+if(PIE_CUDA_QWEN_ONLY)
+  target_compile_definitions(pie_driver_cuda_lib PUBLIC PIE_CUDA_QWEN_ONLY=1)
+endif()
 
 target_compile_options(pie_driver_cuda_lib PRIVATE
   $<$<COMPILE_LANGUAGE:CUDA>:

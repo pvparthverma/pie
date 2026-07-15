@@ -42,6 +42,11 @@ CUDACXX=/usr/local/cuda/bin/nvcc \
 
 The binary lands at `target/release/pie`.
 
+CUDA builds currently compile only Qwen 3 and Qwen 3.5 model families by
+default. Pass `-DPIE_CUDA_QWEN_ONLY=OFF` to CMake, or set
+`PIE_CUDA_QWEN_ONLY=OFF` for a Cargo build, to restore every registered model
+family.
+
 For the standalone diagnostic shim:
 
 ```sh
