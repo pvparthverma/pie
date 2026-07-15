@@ -562,7 +562,22 @@ pub async fn submit_pass<C: FireContext>(
                 (template, evaluated.ok().map(|(_, ports)| ports))
             } else {
                 match evaluated {
-                    Ok((geometry, ports)) => (geometry, Some(ports)),
+                    Ok((geometry, ports)) => {
+                        // In-band -1 skips are the DEVICE-resolved contract
+                        // (rank compaction happens in the compose kernels); a
+                        // host-wire fire would embed the sentinel as a real
+                        // token. Loud rejection, never silent execution
+                        // (RV-12).
+                        if geometry.token_ids.contains(&u32::MAX) {
+                            return Ok(Err(
+                                "pipeline: fire geometry: in-band -1 skip tokens require a \
+                                 device-resolved geometry class; this fire resolved on the \
+                                 host wire"
+                                    .to_string(),
+                            ));
+                        }
+                        (geometry, Some(ports))
+                    }
                     Err(error) => {
                         return Ok(Err(format!("pipeline: fire geometry: {error}")));
                     }

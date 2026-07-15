@@ -81,20 +81,25 @@ class SettlementWriter {
             stopping_ = true;
         }
         not_empty_.notify_one();
-        not_full_.notify_all();
         if (thread_.joinable()) thread_.join();
     }
 
+    // NEVER blocks: settlement records are enqueued from cudaLaunchHostFunc
+    // callbacks, where a stalled writer would stall the stream. A full ring
+    // drops the record and counts it; the drain thread reports the drop
+    // count loudly (RV-21).
     void enqueue(const SettlementRecord& record) {
-        std::unique_lock lock(mutex_);
-        not_full_.wait(lock, [this] {
-            return count_ != records_.size() || stopping_;
-        });
-        if (stopping_) return;
-        records_[tail_] = record;
-        tail_ = (tail_ + 1) % records_.size();
-        ++count_;
-        lock.unlock();
+        {
+            std::lock_guard lock(mutex_);
+            if (stopping_) return;
+            if (count_ == records_.size()) {
+                ++dropped_;
+                return;
+            }
+            records_[tail_] = record;
+            tail_ = (tail_ + 1) % records_.size();
+            ++count_;
+        }
         not_empty_.notify_one();
     }
 
@@ -102,6 +107,7 @@ class SettlementWriter {
     void run() {
         for (;;) {
             SettlementRecord record;
+            std::uint64_t dropped = 0;
             {
                 std::unique_lock lock(mutex_);
                 not_empty_.wait(lock, [this] {
@@ -111,8 +117,13 @@ class SettlementWriter {
                 record = records_[head_];
                 head_ = (head_ + 1) % records_.size();
                 --count_;
+                dropped = dropped_;
+                dropped_ = 0;
             }
-            not_full_.notify_one();
+            if (dropped != 0) {
+                write(R"({"schema":1,"source":"driver","event":"settlement_records_dropped","count":)" +
+                      std::to_string(dropped) + "}");
+            }
             write(settlement_json(record));
         }
     }
@@ -122,10 +133,10 @@ class SettlementWriter {
     std::size_t head_ = 0;
     std::size_t tail_ = 0;
     std::size_t count_ = 0;
+    std::uint64_t dropped_ = 0;
     bool stopping_ = false;
     std::mutex mutex_;
     std::condition_variable not_empty_;
-    std::condition_variable not_full_;
     std::thread thread_;
 };
 
