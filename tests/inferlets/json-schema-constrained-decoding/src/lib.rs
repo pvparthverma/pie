@@ -74,15 +74,19 @@ async fn main(input: Input) -> Result<String> {
         prompt.push(0);
     }
     let n = prompt.len() as u32;
+    let max_pages = (n + input.max_tokens as u32 + 1)
+        .div_ceil(ws.page_size())
+        .max(1);
+    ws.reserve(max_pages)
+        .map_err(|e| format!("reserve KV: {e}"))?;
 
     let prompt_tokens = Channel::from(prompt.iter().map(|&token| token as i32).collect::<Vec<_>>());
-    let prefill_klen = Channel::from(vec![n]);
     let prefill_mask = Channel::new([vocab], dtype::bool).named("prefill_mask");
     let first_out = Channel::new([1], dtype::i32).named("first_token");
 
     let prefill = ForwardPass::new();
     prefill.embed(&prompt_tokens, Tensor::constant(vec![0u32, n]));
-    prefill.attn_working_set(&ws, &prefill_klen);
+    prefill.attn_working_set(&ws, 0, max_pages);
     prefill.epilogue(|| {
         let allowed = prefill_mask.take();
         let token = reshape(masked_argmax(intrinsics::logits(), &allowed), [1]);
@@ -106,9 +110,6 @@ async fn main(input: Input) -> Result<String> {
 
     if !constraint.is_terminated() && generated.len() < input.max_tokens {
         let token_in = Channel::from(vec![first as i32]).named("token_in");
-        let position = Channel::from(vec![n]).named("position");
-        let klen = Channel::from(vec![n + 1]).named("klen");
-        let fill = Channel::from(vec![n + 1]).named("fill");
         let grammar_mask = Channel::new([vocab], dtype::bool).named("grammar_mask");
         let token_out = Channel::new([1], dtype::i32)
             .capacity(DEFAULT_RUNAHEAD_DEPTH as u32)
@@ -116,19 +117,15 @@ async fn main(input: Input) -> Result<String> {
 
         let decode = ForwardPass::new();
         decode.embed(&token_in, Tensor::constant(vec![0u32, 1]));
-        decode.positions(&position);
-        decode.attn_working_set(&ws, &klen);
+        // SDK-owned cursor: the prefill committed n tokens; the generated
+        // prologue advances the cursor by 1 per fire.
+        decode.attn_working_set(&ws, n, max_pages);
         decode.epilogue(|| {
-            let base = fill.take().tensor();
             let allowed = grammar_mask.take();
             let token = reshape(masked_argmax(intrinsics::logits(), &allowed), [1]);
-            let next = add(&base, 1u32);
 
             token_in.put(&token);
             token_out.put(&token);
-            position.put(&base);
-            klen.put(&next);
-            fill.put(&next);
         });
 
         let pipeline = Pipeline::new();

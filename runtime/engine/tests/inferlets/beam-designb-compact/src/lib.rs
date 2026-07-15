@@ -106,7 +106,7 @@ async fn main(input: String) -> Result<String> {
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, lanes_b);
     fwd.positions(pos);
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set_explicit(ws, klen);
     fwd.port_channel(Port::Pages, pages);
     fwd.port_channel(Port::PageIndptr, page_indptr);
     fwd.port_channel(Port::WSlot, w_slot);

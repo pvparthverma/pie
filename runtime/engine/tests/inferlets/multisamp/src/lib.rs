@@ -9,13 +9,13 @@
 //!
 //! A `Channel` may attach to only ONE `ForwardPass` for its lifetime
 //! (`forward-pass.new` errs "may attach to only one pass" on a second bind),
-//! so each kind gets its OWN fresh `tok_in`/`pos`/`klen`/`fill`/`out`/`rng`
+//! so each kind gets its OWN fresh `tok_in`/`out`/`rng`
 //! channels and its own fresh `ForwardPass` — never shared with another
 //! kind's pass. The handoff between kinds rides the host (the same seam as
 //! the prefill→decode handoff): read the previous kind's last token + the
 //! running absolute position off the host, then seed the next kind's fresh
-//! channels from those values (`tok_in = [last_tok]`, `pos = [n+count-1]`,
-//! `klen = fill = [n+count]`) — exactly the values the ORIGINAL prefill→decode
+//! pass from those values (`tok_in = [last_tok]`, SDK-owned cursor start
+//! `n+count-1`) — exactly the values the ORIGINAL prefill→decode
 //! seed used with `count = 1`.
 //!
 //! Each kind's device mask + Gumbel-max sample is built directly from the
@@ -99,20 +99,21 @@ async fn main(_input: String) -> Result<String> {
     let prompt = wit_model::encode("hello world");
     let prompt: Vec<u32> = if prompt.is_empty() { vec![0] } else { prompt };
     let n = prompt.len() as u32;
-    ws.reserve((n + (samplers.len() * STEPS_PER_KIND) as u32 + 1).div_ceil(ws.page_size()))
+    let max_pages =
+        (n + (samplers.len() * STEPS_PER_KIND) as u32 + 1).div_ceil(ws.page_size());
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // ── PREFILL FIRE (N-wide) — the first kind's first token. ──
     let (_, kind0) = samplers[0];
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
     let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let klen_p = bx(Channel::from(vec![0u32; 1]).named("klen_p"));
     let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
     let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
 
     let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, klen_p);
+    fwd_p.attn_working_set(ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
         let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -134,7 +135,7 @@ async fn main(_input: String) -> Result<String> {
 
     // `count` = total tokens generated so far (across every kind), INCLUDING
     // `last_tok`; the next fire embeds `last_tok` at absolute position
-    // `n+count-1` and writes `klen = n+count` — the same seed the original
+    // `n+count-1` (the SDK-owned cursor start) — the same seed the original
     // prefill→decode handoff uses with `count == 1`.
     let mut last_tok = g0;
     let mut count: u32 = 1;
@@ -151,34 +152,29 @@ async fn main(_input: String) -> Result<String> {
         if steps > 0 {
             // Fresh channels + a fresh ForwardPass for EVERY kind: a Channel
             // may attach to only one pass for its lifetime, so the previous
-            // kind's `tok_in`/`pos`/`klen`/`fill`/`rng`/`out` can never be
+            // kind's `tok_in`/`rng`/`out` can never be
             // reused here. Seeded from the running host-tracked
             // `(last_tok, count)` — the handoff rides the host, exactly like
-            // the prefill→decode seam.
+            // the prefill→decode seam. The SDK-owned cursor starts at the
+            // committed length before this kind's first fire and advances
+            // 1/fire.
             let tok_in = bx(Channel::from(vec![last_tok; 1]).named("tok_in"));
-            let klen = bx(Channel::from(vec![n + count - 1; 1]).named("klen"));
-            let fill = bx(Channel::from(vec![n + count; 1]).named("fill"));
             let rng = bx(Channel::from(vec![0x51ed_u32 ^ (i as u32), 0]).named("rng"));
             let out = bx(Channel::new([1], dtype::i32).named("out"));
             let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
             let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
             fwd.embed(tok_in, lane1);
-            fwd.attn_working_set(ws, klen);
+            fwd.attn_working_set(ws, n + count - 1, max_pages);
             fwd.epilogue(move || {
-                let _current_len = klen.take();
-                let base = fill.take().tensor(); // [1] u32
                 let r = rng.take(); // [2] u32 rng state
                 let scaled = div(intrinsics::logits(), TEMPERATURE);
                 let t = sample(kind, scaled, vocab, &r);
 
-                let next_free = add(&base, 1u32);
                 let r_next = add(&r, iota(2));
 
                 tok_in.put(&t);
                 out.put(&t);
-                klen.put(&base);
-                fill.put(&next_free);
                 rng.put(&r_next);
             });
 

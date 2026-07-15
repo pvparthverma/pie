@@ -18,12 +18,10 @@
 //!      in the mask AND absent from the output (the `-inf` actually fired
 //!      through the channel-supplied mask).
 //!
-//! Loop-carried `pos`/`klen`/`fill` (the `isolatedtopp`/`mirostat` split: `klen`
-//! is the port-bound channel `attn_working_set` reads, `fill` is the internal
-//! carry the epilogue advances) grow the absolute RoPE position and the
-//! attended KV length by 1 every fire, so each fire embeds at the growing
-//! absolute position and attends the FULL committed KV — not a fixed 1-token
-//! window re-fired at position 0 forever.
+//! The SDK-owned `attn_working_set` cursor grows the absolute RoPE position
+//! and the attended KV length by 1 every fire, so each fire embeds at the
+//! growing absolute position and attends the FULL committed KV — not a fixed
+//! 1-token window re-fired at position 0 forever.
 //!
 //! JSON input: `{"alphabet":[..],"max_tokens":N}` (defaults `[10,11,12,13]`, 8).
 
@@ -96,44 +94,35 @@ async fn main(input: String) -> Result<String> {
     let seed_tok = *prompt.last().unwrap() as i32;
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve((max_tokens as u32 + 1).div_ceil(PAGE_T).max(1))
+    let max_pages = (max_tokens as u32 + 1).div_ceil(PAGE_T).max(1);
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Channels: tok_in is the device loop-carried token (seeded; each fire's
-    // embed takes it, the epilogue re-puts the constrained pick); pos is the
-    // loop-carried absolute RoPE position of THIS fire's token; klen/fill grow
-    // the attended KV length by 1 every fire (klen is the port-bound channel
-    // read by attn_working_set; fill is the internal loop-carry advancing it
-    // — same split as `isolatedtopp`/`mirostat`) so each fire embeds at the
-    // growing absolute position and attends the FULL committed KV, not a
-    // fixed 1-token window. gmask is the per-step host-writer allowed mask
-    // (the production channel supply path); tok_out/raw are host-reader
+    // embed takes it, the epilogue re-puts the constrained pick). The
+    // attention cursor is SDK-owned (`attn_working_set(ws, 0, max_pages)`
+    // advances the attended KV length by 1 every fire) so each fire embeds
+    // at the growing absolute position and attends the FULL committed KV,
+    // not a fixed 1-token window. gmask is the per-step host-writer allowed
+    // mask (the production channel supply path); tok_out/raw are host-reader
     // outputs (constrained token + RAW logits).
     let tok_in = bx(Channel::from(vec![seed_tok]).named("tok_in"));
-    let klen = bx(Channel::from(vec![0u32]).named("klen"));
-    let fill = bx(Channel::from(vec![1u32]).named("fill"));
     let gmask = bx(Channel::new([vocab], dtype::bool).named("gmask"));
     let tok_out = bx(Channel::new([1], dtype::i32).named("tok_out"));
     let raw = bx(Channel::new([vocab], dtype::f32).named("raw"));
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(tok_in, Tensor::constant(vec![0u32, 1]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.epilogue(move || {
         // Takes + compute first, PUTS last (value-id discipline).
-        let _current_len = klen.take();
-        let base = fill.take().tensor(); // [1] u32 — this fire's absolute position
         let m = gmask.take(); // [V] bool, host-fed per step
         let lg = intrinsics::logits(); // [V] f32 (read-out row)
         let tok = reshape(reduce_argmax(mask_apply(&lg, &m)), [1]); // [1] i32
 
-        let next_free = add(&base, 1u32); // position the NEXT fire writes
-
         tok_in.put(&tok);
         tok_out.put(&tok);
         raw.put(&lg);
-        klen.put(&base);
-        fill.put(&next_free);
     });
 
     let mut matcher = NoRepeatMatcher::new(alphabet.clone());

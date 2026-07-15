@@ -31,9 +31,11 @@ async fn main(_input: Input) -> Result<String> {
         prompt.push(0);
     }
     let n = prompt.len() as u32;
+    let max_pages = n.div_ceil(ws.page_size()).max(1);
+    ws.reserve(max_pages)
+        .map_err(|e| format!("reserve KV: {e}"))?;
 
     let toks = Channel::from(prompt.iter().map(|&token| token as i32).collect::<Vec<_>>());
-    let klen = Channel::from(vec![n]);
     let token_out = Channel::new([1], dtype::i32).named("token");
     let logits_out = Channel::new([vocab], dtype::f32).named("logits");
     let entropy_out = Channel::new([1], dtype::f32).named("entropy");
@@ -42,7 +44,7 @@ async fn main(_input: Input) -> Result<String> {
 
     let fwd = ForwardPass::new();
     fwd.embed(&toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(&ws, &klen);
+    fwd.attn_working_set(&ws, 0, max_pages);
     fwd.epilogue(|| {
         let logits = intrinsics::logits();
         let logprobs = log_softmax(&logits);

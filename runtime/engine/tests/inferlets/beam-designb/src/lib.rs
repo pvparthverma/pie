@@ -100,7 +100,7 @@ async fn main(_input: String) -> Result<String> {
     // All descriptor ports channel-bound (device-geometry fire wire-form):
     // Pages ← pages, PageIndptr ← page_indptr, KvLen ← klen, WSlot/WOff ← the
     // explicit write descriptor. The pool is fixed so these carry constant values.
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set_explicit(ws, klen);
     fwd.port_channel(Port::Pages, pages);
     fwd.port_channel(Port::PageIndptr, page_indptr);
     fwd.port_channel(Port::WSlot, w_slot);

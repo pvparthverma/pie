@@ -131,7 +131,7 @@ async fn main(input: Input) -> Result<String> {
 
     let amateur_prefill = ForwardPass::new();
     amateur_prefill.embed(&amateur_prompt, Tensor::constant(vec![0u32, n]));
-    amateur_prefill.attn_working_set(&amateur_ws, &amateur_prefill_klen);
+    amateur_prefill.attn_working_set_explicit(&amateur_ws, &amateur_prefill_klen);
     amateur_prefill.port_channel(Port::Pages, &amateur_prefill_pages);
     amateur_prefill.port_channel(Port::PageIndptr, &amateur_prefill_indptr);
     amateur_prefill.port_channel(Port::WSlot, &amateur_prefill_slots);
@@ -155,8 +155,10 @@ async fn main(input: Input) -> Result<String> {
     // The expert keeps the complete context and consumes the amateur logits in
     // its epilogue to perform the contrastive token selection on-device.
     let expert_ws = WorkingSet::new();
+    expert_ws
+        .reserve(pool_pages)
+        .map_err(|error| format!("reserve expert KV: {error}"))?;
     let expert_prompt = Channel::from(prompt_i32).named("expert_prompt");
-    let expert_prefill_klen = Channel::from(vec![n]);
     let expert_prefill_amateur = Channel::new([vocab], dtype::f32).named("expert_prefill_amateur");
     let first_out = Channel::new([1], dtype::i32).named("first_token");
     let lambda = input.lambda;
@@ -164,7 +166,7 @@ async fn main(input: Input) -> Result<String> {
 
     let expert_prefill = ForwardPass::new();
     expert_prefill.embed(&expert_prompt, Tensor::constant(vec![0u32, n]));
-    expert_prefill.attn_working_set(&expert_ws, &expert_prefill_klen);
+    expert_prefill.attn_working_set(&expert_ws, 0, pool_pages);
     expert_prefill.epilogue(|| {
         let token = contrastive_pick(expert_prefill_amateur.take(), lambda, alpha, vocab);
         first_out.put(token);
@@ -208,7 +210,7 @@ async fn main(input: Input) -> Result<String> {
     let amateur_decode = ForwardPass::new();
     amateur_decode.embed(&amateur_token, Tensor::constant(vec![0u32, 1]));
     amateur_decode.positions(&amateur_position);
-    amateur_decode.attn_working_set(&amateur_ws, &amateur_klen);
+    amateur_decode.attn_working_set_explicit(&amateur_ws, &amateur_klen);
     amateur_decode.port_channel(Port::Pages, &amateur_pages);
     amateur_decode.port_channel(Port::PageIndptr, &amateur_page_indptr);
     amateur_decode.port_channel(Port::WSlot, &amateur_write_slot);
@@ -241,9 +243,6 @@ async fn main(input: Input) -> Result<String> {
     });
 
     let expert_token = Channel::from(vec![first as i32]).named("expert_token");
-    let expert_position = Channel::from(vec![n]).named("expert_position");
-    let expert_fill = Channel::from(vec![n + 1]).named("expert_fill");
-    let expert_klen = Channel::from(vec![n + 1]).named("expert_klen");
     let expert_amateur = Channel::writer([vocab], dtype::f32).named("expert_amateur_logits");
     let expert_token_out = Channel::new([1], dtype::i32)
         .capacity(DEFAULT_RUNAHEAD_DEPTH as u32)
@@ -251,18 +250,14 @@ async fn main(input: Input) -> Result<String> {
 
     let expert_decode = ForwardPass::new();
     expert_decode.embed(&expert_token, Tensor::constant(vec![0u32, 1]));
-    expert_decode.positions(&expert_position);
-    expert_decode.attn_working_set(&expert_ws, &expert_klen);
+    // SDK-owned cursor: the prefill committed n tokens; the generated
+    // prologue advances the cursor by 1 per decode fire.
+    expert_decode.attn_working_set(&expert_ws, n, pool_pages);
     expert_decode.epilogue(|| {
-        let base = expert_fill.take().tensor();
         let token = contrastive_pick(expert_amateur.take(), lambda, alpha, vocab);
-        let next = add(&base, 1u32);
 
         expert_token.put(&token);
         expert_token_out.put(&token);
-        expert_position.put(&base);
-        expert_fill.put(&next);
-        expert_klen.put(&next);
     });
 
     let pipeline = Pipeline::new();

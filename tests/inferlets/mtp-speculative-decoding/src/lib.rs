@@ -81,7 +81,8 @@ async fn main(input: Input) -> Result<String> {
     // committed length before a rejection rolls the length back over them).
     let ws = WorkingSet::new();
     let max_extent = n + input.max_tokens as u32 + (DEFAULT_RUNAHEAD_DEPTH as u32 + 2) * w;
-    ws.reserve(max_extent.div_ceil(PAGE_T))
+    let max_pages = max_extent.div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("reserve KV: {e}"))?;
 
     let pipeline = Pipeline::new();
@@ -93,12 +94,11 @@ async fn main(input: Input) -> Result<String> {
             .map(|&token| token as i32)
             .collect::<Vec<_>>(),
     );
-    let prompt_len = Channel::from(vec![n]);
     let seed_out = Channel::new([1], dtype::i32).named("seed");
     let drafts_out = Channel::new([k], dtype::i32).named("drafts");
     let prefill = ForwardPass::new();
     prefill.embed(&prompt_tokens, Tensor::constant(vec![0u32, n]));
-    prefill.attn_working_set(&ws, &prompt_len);
+    prefill.attn_working_set(&ws, 0, max_pages);
     prefill.epilogue(|| {
         seed_out.put(reshape(reduce_argmax(intrinsics::logits()), [1]));
         drafts_out.put(reduce_argmax(intrinsics::mtp_logits(k)));
@@ -133,7 +133,9 @@ async fn main(input: Input) -> Result<String> {
 
     let fwd = ForwardPass::new();
     fwd.embed(&window, Tensor::constant(vec![0u32, w]));
-    fwd.attn_working_set(&ws, &len);
+    // Author-owned cursor: acceptance decides the advance in-stage, rolling
+    // the cursor back over rejected drafts — the SDK-owned form cannot know.
+    fwd.attn_working_set_cursor(&ws, &len, max_pages);
     fwd.readout(&Tensor::constant((0..w).collect::<Vec<u32>>()));
     fwd.epilogue(|| {
         let win = window.take().tensor();

@@ -10,18 +10,18 @@ async fn main(_input: String) -> Result<String> {
     model::configure(wit_model::output_vocab_size(), 16, 1);
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve(1)
+    let max_pages = 1;
+    ws.reserve(max_pages)
         .map_err(|error| format!("ws.reserve: {error}"))?;
 
     let token = bx(Channel::from(vec![1i32]).named("token"));
-    let klen = bx(Channel::from(vec![0u32]).named("klen"));
     let state = bx(Channel::from(vec![41u32]).named("state"));
     let increment = bx(Channel::writer([1], dtype::u32).named("late_increment"));
     let out = bx(Channel::new([1], dtype::u32).named("out"));
 
     let pass: &'static ForwardPass<'static> = bx(ForwardPass::new());
     pass.embed(token, Tensor::constant(vec![0u32, 1]));
-    pass.attn_working_set(ws, klen);
+    pass.attn_working_set(ws, 0, max_pages);
     pass.epilogue(move || {
         let current = state.take().tensor();
         let late_increment = increment.take().tensor();

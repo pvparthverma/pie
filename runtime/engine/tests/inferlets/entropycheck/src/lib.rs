@@ -27,17 +27,17 @@ async fn main(_input: String) -> Result<String> {
         prompt.push(0);
     }
     let n = prompt.len() as u32;
-    ws.reserve(n.div_ceil(ws.page_size()).max(1))
+    let max_pages = n.div_ceil(ws.page_size()).max(1);
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
 
     let toks = bx(Channel::from(prompt_i32).named("toks"));
-    let klen = bx(Channel::from(vec![0u32; 1]).named("klen"));
     let entropy_out = bx(Channel::new([1], dtype::f32).named("entropy_out"));
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.epilogue(move || {
         // Shannon entropy H = -Σ p·log p of the softmax over the vocab.
         let logits = intrinsics::logits(); // [vocab] f32 (single read-out row)

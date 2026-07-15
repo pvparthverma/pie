@@ -71,7 +71,11 @@ async fn main(_input: String) -> Result<String> {
     let page_rows = Tensor::constant((0u32..=B).map(|i| i * P).collect::<Vec<_>>()); // [0,P,2P]
     fwd.embed(toks, lanes_b);
     fwd.positions(pos);
-    fwd.attn_working_set(ws, (pages, page_rows, klen, w_slot, w_off));
+    fwd.attn_working_set_explicit(ws, klen);
+    fwd.port_channel(Port::Pages, pages);
+    fwd.port_const(Port::PageIndptr, &page_rows);
+    fwd.port_channel(Port::WSlot, w_slot);
+    fwd.port_channel(Port::WOff, w_off);
     fwd.attn_mask(kvm);
     fwd.epilogue(move || {
         // cand = running scores ⊕ log_softmax(logits); (s, i) = top_k over [B*V].

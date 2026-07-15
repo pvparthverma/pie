@@ -52,14 +52,18 @@ fn committed_len(tail: &[i32]) -> usize {
 /// Bootstrap fire over `prompt + (k-1)` fillers: yields the seed (row-0 target
 /// argmax at the prompt's REAL last position) + the first REAL `[k]` drafts
 /// (native MTP argmax) for window 1.
-async fn bootstrap(ws: &'static WorkingSet, prompt: &[u32], k: u32) -> Result<(i32, Vec<i32>)> {
+async fn bootstrap(
+    ws: &'static WorkingSet,
+    prompt: &[u32],
+    k: u32,
+    max_pages: u32,
+) -> Result<(i32, Vec<i32>)> {
     let l = prompt.len() as u32;
     let mut window: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
     window.extend(std::iter::repeat(0i32).take((k - 1) as usize));
     let n = l + k - 1;
 
     let toks = bx(Channel::from(window).named("b_toks"));
-    let klen = bx(Channel::from(vec![0u32]).named("b_klen"));
     let seed_out = bx(Channel::new([1], dtype::i32).named("b_seed"));
     let drafts_out = bx(Channel::new([k], dtype::i32).named("b_drafts"));
 
@@ -67,7 +71,7 @@ async fn bootstrap(ws: &'static WorkingSet, prompt: &[u32], k: u32) -> Result<(i
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.readout(&Tensor::constant(readout));
     fwd.epilogue(move || {
         let picked = reduce_argmax(intrinsics::logits());
@@ -102,20 +106,22 @@ async fn verify_window(
     seed: i32,
     draft: &[i32],
     seq_len: u32,
+    max_pages: u32,
 ) -> Result<(Vec<i32>, Vec<i32>)> {
     let kp1 = k + 1;
     let mut window: Vec<i32> = vec![seed];
     window.extend_from_slice(draft);
 
     let toks = bx(Channel::new([kp1], dtype::i32).named("v_toks"));
-    let klen = bx(Channel::new([1], dtype::u32).named("v_klen"));
     let commit_out = bx(Channel::new([kp1], dtype::i32).named("v_commit"));
     let drafts_out = bx(Channel::new([k], dtype::i32).named("v_drafts"));
 
     let lanes: Vec<u32> = (0..=kp1).collect();
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(lanes));
-    fwd.attn_working_set(ws, klen);
+    // Fresh single-fire pass per window: the pre-envelope cursor is the
+    // host-known `seq_len`, so the SDK-owned form seeds it directly.
+    fwd.attn_working_set(ws, seq_len, max_pages);
     fwd.epilogue(move || {
         let win = toks.read().tensor(); // [k+1] i32 device-alias peek
         let draft_v = gather(&win, Tensor::constant((1..=k).collect::<Vec<u32>>()));
@@ -138,7 +144,6 @@ async fn verify_window(
     });
 
     toks.put(window);
-    klen.put(vec![seq_len]);
     let pipeline = Pipeline::new();
     fwd.submit(&pipeline)
         .map_err(|e| format!("verify submit: {e}"))?;
@@ -162,10 +167,11 @@ async fn main(input: String) -> Result<String> {
     if prompt.is_empty() {
         prompt.push(0);
     }
-    ws.reserve((prompt.len() as u32 + MAX_TOKENS + k + 1).div_ceil(PAGE_T))
+    let max_pages = (prompt.len() as u32 + MAX_TOKENS + k + 1).div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
-    let (seed0, draft0) = bootstrap(ws, &prompt, k).await?;
+    let (seed0, draft0) = bootstrap(ws, &prompt, k, max_pages).await?;
     let mut seq_len: u32 = prompt.len() as u32 + k - 1;
 
     let mut committed: Vec<u32> = prompt.clone();
@@ -176,7 +182,7 @@ async fn main(input: String) -> Result<String> {
     let mut generated: u32 = 1;
 
     while generated < MAX_TOKENS {
-        let (commit, drafts) = verify_window(ws, k, seed, &draft, seq_len).await?;
+        let (commit, drafts) = verify_window(ws, k, seed, &draft, seq_len, max_pages).await?;
         let clen = committed_len(&commit);
         seq_len += clen as u32;
         let n_acc = clen.saturating_sub(1);

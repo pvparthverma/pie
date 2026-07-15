@@ -569,6 +569,11 @@ struct ForwardInner<'a> {
 
 struct PendingGeometry {
     len: DslChannel,
+    /// SDK-owned cursor: the generated prologue takes the cursor and puts
+    /// it back advanced by the window's live token count. Author-owned
+    /// cursors are only peeked — the author's stages advance (or rewind)
+    /// them.
+    owned_cursor: bool,
     page_count: u32,
     page_size: u32,
 }
@@ -576,6 +581,7 @@ struct PendingGeometry {
 struct AutoGeometry {
     tokens: DslChannel,
     len: DslChannel,
+    owned_cursor: bool,
     positions: DslChannel,
     pages: DslChannel,
     page_indptr: DslChannel,
@@ -598,7 +604,11 @@ impl AutoGeometry {
         self.w_off.take();
 
         let tokens = self.tokens.read().tensor();
-        let base_len = self.len.read().tensor();
+        let base_len = if self.owned_cursor {
+            self.len.take().tensor()
+        } else {
+            self.len.read().tensor()
+        };
         let sentinel = match self.token_dtype {
             DType::I32 => Tensor::constant(-1i32),
             DType::U32 => Tensor::constant(u32::MAX),
@@ -630,9 +640,18 @@ impl AutoGeometry {
         self.positions.put(positions);
         self.pages.put(pages);
         self.page_indptr.put(page_indptr);
-        self.kv_len.put(write_len);
+        self.kv_len.put(&write_len);
         self.w_slot.put(div(add(&base, &rank), self.page_size));
         self.w_off.put(rem(add(base, rank), self.page_size));
+        if self.owned_cursor {
+            // Advance the cursor by the window's LIVE token count (`-1`
+            // slots do not exist and advance nothing). Authors that need a
+            // different advance — e.g. speculative decoding rewinding over
+            // rejected drafts — own the cursor via
+            // `attn_working_set_cursor` instead.
+            let committed = cast(reduce_sum(&valid_f32), DType::U32);
+            self.len.put(add(&base_len, reshape(committed, [1])));
+        }
     }
 }
 
@@ -641,27 +660,44 @@ impl ForwardInner<'_> {
         let Some(pending) = self.pending_geometry.take() else {
             return;
         };
-        let already_explicit = self.ports.iter().any(|spec| {
-            matches!(
-                spec,
-                PortSpec::Channel(Port::Pages | Port::PageIndptr | Port::WSlot | Port::WOff, _,)
-                    | PortSpec::Const(Port::PageIndptr, _)
-            )
-        });
-        if already_explicit {
-            if !self
-                .ports
-                .iter()
-                .any(|spec| matches!(spec, PortSpec::Channel(Port::KvLen, _)))
-            {
-                self.ports.push(PortSpec::Channel(Port::KvLen, pending.len));
-            }
-            return;
+        // Author-bound geometry ports conflict with the generated family —
+        // a silent rewrite here cost real debugging time, so it is a trace
+        // error now. Authors with their own geometry bind the full family
+        // and use `attn_working_set_explicit`.
+        for spec in &self.ports {
+            let (port, channel_bound) = match spec {
+                PortSpec::Channel(port, _) => (*port, true),
+                PortSpec::Const(port, _) => (*port, false),
+            };
+            assert!(
+                !matches!(
+                    port,
+                    Port::Positions
+                        | Port::Pages
+                        | Port::PageIndptr
+                        | Port::KvLen
+                        | Port::WSlot
+                        | Port::WOff
+                ),
+                "author-bound {port:?} conflicts with attn_working_set's generated \
+                 geometry; bind the whole family and use attn_working_set_explicit",
+            );
+            assert!(
+                !(channel_bound && port == Port::EmbedIndptr),
+                "a channel-fed EmbedIndptr conflicts with attn_working_set's \
+                 per-token lane lowering; use attn_working_set_explicit",
+            );
         }
-        self.lower_explicit_geometry(pending.len, pending.page_count, pending.page_size);
+        self.lower_explicit_geometry(pending);
     }
 
-    fn lower_explicit_geometry(&mut self, len: DslChannel, page_count: u32, page_size: u32) {
+    fn lower_explicit_geometry(&mut self, pending: PendingGeometry) {
+        let PendingGeometry {
+            len,
+            owned_cursor,
+            page_count,
+            page_size,
+        } = pending;
         let tokens = self
             .ports
             .iter()
@@ -701,21 +737,13 @@ impl ForwardInner<'_> {
             ));
         }
 
-        self.ports.retain(|spec| {
-            !matches!(
-                spec,
-                PortSpec::Const(Port::EmbedIndptr, _)
-                    | PortSpec::Channel(
-                        Port::Positions
-                            | Port::Pages
-                            | Port::PageIndptr
-                            | Port::KvLen
-                            | Port::WSlot
-                            | Port::WOff,
-                        _,
-                    )
-            )
-        });
+        // The lowering owns lane structure: every envelope slot becomes its
+        // own single-token lane (the per-token CSR the in-band `-1` geometry
+        // needs), replacing embed's rectangular indptr. Documented on
+        // `attn_working_set`; anything else geometry-shaped was rejected in
+        // `materialize_geometry`.
+        self.ports
+            .retain(|spec| !matches!(spec, PortSpec::Const(Port::EmbedIndptr, _)));
         self.ports.push(PortSpec::Const(
             Port::EmbedIndptr,
             Tensor::constant((0..=token_count).collect::<Vec<_>>()),
@@ -735,6 +763,7 @@ impl ForwardInner<'_> {
         self.auto_geometry = Some(AutoGeometry {
             tokens,
             len,
+            owned_cursor,
             positions: positions.dsl,
             pages: pages.dsl,
             page_indptr: page_indptr.dsl,
@@ -793,36 +822,78 @@ impl<'a> ForwardPass<'a> {
         self.invalidate();
     }
 
-    /// `attn_working_set(&ws, ..)` — binds attention's memory in one call.
-    /// The `&Channel` form carries the actual token length before this
-    /// envelope; at bind the SDK lowers it to explicit Prologue-produced
-    /// Positions/Pages/PageIndptr/KvLen/WSlot/WOff ports.
-    pub fn attn_working_set(&self, ws: &WorkingSet, args: impl AttnWsArgs) {
-        let r = args.resolve();
+    /// `attn_working_set(&ws, start_len, max_pages)` — binds attention's
+    /// memory with an SDK-OWNED sequence cursor.
+    ///
+    /// The cursor starts at `start_len` (tokens committed before this pass's
+    /// first fire) and the generated Prologue advances it by each fire's
+    /// LIVE token count (`-1` slots do not exist and advance nothing) — the
+    /// author never touches it. `max_pages` is the page-envelope width the
+    /// generated geometry spans; the working set's lease must cover it by
+    /// fire time (an explicit argument, so a later `reserve` cannot silently
+    /// under-size the envelope).
+    ///
+    /// The lowering's contract, in full:
+    /// - Every envelope slot becomes its own single-token lane — embed's
+    ///   rectangular `EmbedIndptr` is REPLACED with the per-token CSR the
+    ///   in-band `-1` machinery needs.
+    /// - `Positions`/`Pages`/`PageIndptr`/`KvLen`/`WSlot`/`WOff` are
+    ///   generated; author-binding any of them is a trace error (use
+    ///   [`attn_working_set_explicit`](Self::attn_working_set_explicit)).
+    /// - Absent an explicit [`readout`](Self::readout), the envelope's LAST
+    ///   row is read out; override it when the tail can be a `-1` slot.
+    pub fn attn_working_set(&self, ws: &WorkingSet, start_len: u32, max_pages: u32) {
+        let len = Channel::from(vec![start_len]).named("__geometry_len");
+        self.pending_attn_geometry(ws, len.dsl, true, max_pages);
+    }
+
+    /// `attn_working_set_cursor(&ws, &len, max_pages)` — like
+    /// [`attn_working_set`](Self::attn_working_set), but the AUTHOR owns the
+    /// sequence cursor: `len` carries the committed token count BEFORE each
+    /// fire (the generated geometry peeks it, never consumes it), and the
+    /// author's stages advance — or rewind — it. This is the form for flows
+    /// whose commit count is decided in-stage, e.g. speculative decoding
+    /// rolling the cursor back over rejected drafts.
+    pub fn attn_working_set_cursor(&self, ws: &WorkingSet, len: &Channel, max_pages: u32) {
+        self.pending_attn_geometry(ws, len.dsl.clone(), false, max_pages);
+    }
+
+    /// `attn_working_set_explicit(&ws, &kv_len)` — the author binds the FULL
+    /// geometry family themselves ([`port_channel`](Self::port_channel) /
+    /// [`port_const`](Self::port_const)); this registers only the working-set
+    /// lease and the per-lane `KvLen` port. No geometry is generated and
+    /// nothing is rewritten.
+    pub fn attn_working_set_explicit(&self, ws: &WorkingSet, kv_len: &Channel) {
         {
             let mut inner = self.inner.borrow_mut();
-            if let Some(p) = r.pages {
-                inner.ports.push(PortSpec::Channel(Port::KvLen, r.kv_len));
-                inner.ports.push(PortSpec::Channel(Port::Pages, p));
-                inner.ports.push(PortSpec::Const(
-                    Port::PageIndptr,
-                    r.page_indptr.expect("full geometry has PageIndptr"),
-                ));
-                inner.ports.push(PortSpec::Channel(
-                    Port::WSlot,
-                    r.w_slot.expect("full geometry has WSlot"),
-                ));
-                inner.ports.push(PortSpec::Channel(
-                    Port::WOff,
-                    r.w_off.expect("full geometry has WOff"),
-                ));
-            } else {
-                inner.pending_geometry = Some(PendingGeometry {
-                    len: r.kv_len,
-                    page_count: ws.page_len().max(1),
-                    page_size: ws.page_size(),
-                });
-            }
+            inner
+                .ports
+                .push(PortSpec::Channel(Port::KvLen, kv_len.dsl.clone()));
+            inner.working_sets.push(ws.kv.clone());
+        }
+        self.invalidate();
+    }
+
+    fn pending_attn_geometry(
+        &self,
+        ws: &WorkingSet,
+        len: DslChannel,
+        owned_cursor: bool,
+        max_pages: u32,
+    ) {
+        assert!(max_pages > 0, "attention page envelope must be non-empty");
+        {
+            let mut inner = self.inner.borrow_mut();
+            assert!(
+                inner.pending_geometry.is_none(),
+                "attn_working_set may lower generated geometry only once per pass"
+            );
+            inner.pending_geometry = Some(PendingGeometry {
+                len,
+                owned_cursor,
+                page_count: max_pages,
+                page_size: ws.page_size(),
+            });
             inner.working_sets.push(ws.kv.clone());
         }
         self.invalidate();
@@ -883,14 +954,21 @@ impl<'a> ForwardPass<'a> {
         self.invalidate();
     }
 
-    /// `readout(&out_idx)` — which positions are read out. A constant `out_idx`
-    /// fixes the read-out row count.
-    pub fn readout(&self, out_idx: &Tensor) {
+    /// Bind a descriptor [`Port`] to a trace-known constant — the const
+    /// companion of [`port_channel`](Self::port_channel) for explicit
+    /// geometry (e.g. a fixed `PageIndptr` alongside channel-fed `Pages`).
+    pub fn port_const(&self, port: Port, value: &Tensor) {
         self.inner
             .borrow_mut()
             .ports
-            .push(PortSpec::Const(Port::Readout, out_idx.clone()));
+            .push(PortSpec::Const(port, value.clone()));
         self.invalidate();
+    }
+
+    /// `readout(&out_idx)` — which positions are read out. A constant `out_idx`
+    /// fixes the read-out row count.
+    pub fn readout(&self, out_idx: &Tensor) {
+        self.port_const(Port::Readout, out_idx);
     }
 
     /// Attach the `prologue` stage (overview §5.3).
@@ -1059,46 +1137,6 @@ impl Indptr for Tensor {
 impl Indptr for &Channel {
     fn resolve(self) -> IndptrSpec {
         IndptrSpec::Channel(self.dsl.clone())
-    }
-}
-
-/// The resolved trailing args of `attn_working_set`.
-pub struct AttnWsResolved {
-    kv_len: DslChannel,
-    pages: Option<DslChannel>,
-    page_indptr: Option<Tensor>,
-    w_slot: Option<DslChannel>,
-    w_off: Option<DslChannel>,
-}
-
-/// The `attn_working_set` trailing-argument arities (overview §5.1).
-pub trait AttnWsArgs {
-    fn resolve(self) -> AttnWsResolved;
-}
-/// Author shorthand lowered at trace time to the full explicit geometry
-/// family. `len` is the actual sequence cursor before this envelope.
-impl AttnWsArgs for &Channel {
-    fn resolve(self) -> AttnWsResolved {
-        AttnWsResolved {
-            kv_len: self.dsl.clone(),
-            pages: None,
-            page_indptr: None,
-            w_slot: None,
-            w_off: None,
-        }
-    }
-}
-/// Full arity: `(&pages, page_indptr, &klen, &w_slot, &w_off)`.
-impl AttnWsArgs for (&Channel, Tensor, &Channel, &Channel, &Channel) {
-    fn resolve(self) -> AttnWsResolved {
-        let (pages, page_indptr, klen, w_slot, w_off) = self;
-        AttnWsResolved {
-            kv_len: klen.dsl.clone(),
-            pages: Some(pages.dsl.clone()),
-            page_indptr: Some(page_indptr),
-            w_slot: Some(w_slot.dsl.clone()),
-            w_off: Some(w_off.dsl.clone()),
-        }
     }
 }
 

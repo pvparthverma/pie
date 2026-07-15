@@ -92,13 +92,13 @@ async fn verify_window(
         .collect();
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve(n.div_ceil(PAGE_T))
+    let max_pages = n.div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Seeded inputs (single fire: the host geometry prefill reads seeds) + the
     // terminal [k]-Token reader output.
     let toks = bx(Channel::from(input_toks).named("toks"));
-    let klen = bx(Channel::from(vec![0u32]).named("klen"));
     let allow = bx(Channel::from_shaped([k, vocab], mask).named("allow"));
     let draft_ch = bx(Channel::from(draft.to_vec()).named("draft"));
     let out = bx(Channel::new([k], dtype::i32).named("out"));
@@ -108,7 +108,7 @@ async fn verify_window(
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.readout(&Tensor::constant(readout));
     fwd.epilogue(move || {
         // Takes + compute first, PUTS last (value-id discipline).

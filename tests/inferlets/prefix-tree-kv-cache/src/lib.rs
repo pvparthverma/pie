@@ -29,15 +29,22 @@ async fn append_tokens(
     }
     let n = tokens.len() as u32;
     let total = start + n;
+    // The generated geometry spans `max_pages`; extend the (purely logical)
+    // lease so it covers the appended extent by fire time.
+    let max_pages = total.div_ceil(ws.page_size()).max(1);
+    let have = ws.page_len();
+    if max_pages > have {
+        ws.reserve(max_pages - have)
+            .map_err(|e| format!("reserve append KV: {e}"))?;
+    }
     let token_input = Channel::from(tokens.iter().map(|&token| token as i32).collect::<Vec<_>>());
-    let positions = Channel::from((start..total).collect::<Vec<_>>());
-    let klen = Channel::from(vec![total]);
     let next_token = Channel::new([1], dtype::i32).named("next_token");
 
     let fwd = ForwardPass::new();
     fwd.embed(&token_input, Tensor::constant(vec![0u32, n]));
-    fwd.positions(&positions);
-    fwd.attn_working_set(ws, &klen);
+    // SDK-owned cursor: `start` tokens are committed before this fire; the
+    // generated geometry derives positions `start..total` from it.
+    fwd.attn_working_set(ws, start, max_pages);
     fwd.epilogue(|| {
         next_token.put(reshape(reduce_argmax(intrinsics::logits()), [1]));
     });
@@ -69,28 +76,31 @@ async fn generate(
         return Ok(generated);
     }
 
+    // The generated geometry spans `max_pages`; extend the (purely logical)
+    // lease so it covers the whole decode by fire time.
+    let max_pages = (seq_len + max_tokens as u32 + 1)
+        .div_ceil(ws.page_size())
+        .max(1);
+    let have = ws.page_len();
+    if max_pages > have {
+        ws.reserve(max_pages - have)
+            .map_err(|e| format!("reserve leaf KV: {e}"))?;
+    }
     let token_in = Channel::from(vec![first_token]).named("token_in");
-    let position = Channel::from(vec![seq_len]).named("position");
-    let klen = Channel::from(vec![seq_len + 1]).named("klen");
-    let fill = Channel::from(vec![seq_len + 1]).named("fill");
     let token_out = Channel::new([1], dtype::i32)
         .capacity(DEFAULT_RUNAHEAD_DEPTH as u32)
         .named("token_out");
 
     let fwd = ForwardPass::new();
     fwd.embed(&token_in, Tensor::constant(vec![0u32, 1]));
-    fwd.positions(&position);
-    fwd.attn_working_set(ws, &klen);
+    // SDK-owned cursor: `seq_len` tokens are committed before the first fire;
+    // the generated prologue advances the cursor by 1 per fire.
+    fwd.attn_working_set(ws, seq_len, max_pages);
     fwd.epilogue(|| {
-        let base = fill.take().tensor();
         let token = reshape(reduce_argmax(intrinsics::logits()), [1]);
-        let next = add(&base, 1u32);
 
         token_in.put(&token);
         token_out.put(&token);
-        position.put(&base);
-        klen.put(&next);
-        fill.put(&next);
     });
 
     let pipeline = Pipeline::new();

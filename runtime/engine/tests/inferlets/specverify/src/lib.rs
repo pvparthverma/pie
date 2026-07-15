@@ -79,13 +79,13 @@ async fn verify_window(prompt: &[u32], k: u32, draft: &[i32]) -> Result<(Vec<i32
         .collect();
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve(n.div_ceil(PAGE_T))
+    let max_pages = n.div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Seeded inputs (single fire: the host geometry prefill reads seeds) +
     // terminal [k]-Token reader outputs.
     let toks = bx(Channel::from(input_toks).named("toks"));
-    let klen = bx(Channel::from(vec![0u32]).named("klen"));
     let draft_ch = bx(Channel::from(draft.to_vec()).named("draft"));
     let target_out = bx(Channel::new([k], dtype::i32).named("target_out"));
     let verify_out = bx(Channel::new([k], dtype::i32).named("verify_out"));
@@ -95,7 +95,7 @@ async fn verify_window(prompt: &[u32], k: u32, draft: &[i32]) -> Result<(Vec<i32
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.readout(&Tensor::constant(readout));
     fwd.epilogue(move || {
         // Takes + compute first, PUTS last (value-id discipline).

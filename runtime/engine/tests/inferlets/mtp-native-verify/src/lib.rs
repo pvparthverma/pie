@@ -62,6 +62,7 @@ async fn bootstrap(
     rs: &'static RsWorkingSet,
     prompt: &[u32],
     k: u32,
+    max_pages: u32,
 ) -> Result<(i32, Vec<i32>)> {
     let l = prompt.len() as u32;
     let mut window: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
@@ -69,7 +70,6 @@ async fn bootstrap(
     let n = l + k - 1;
 
     let toks = bx(Channel::from(window).named("b_toks"));
-    let klen = bx(Channel::from(vec![0u32]).named("b_klen"));
     let seed_out = bx(Channel::new([1], dtype::i32).named("b_seed"));
     let drafts_out = bx(Channel::new([k], dtype::i32).named("b_drafts"));
 
@@ -79,7 +79,7 @@ async fn bootstrap(
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.rs_working_set(rs);
     fwd.readout(&Tensor::constant(readout));
     fwd.epilogue(move || {
@@ -117,20 +117,22 @@ async fn verify_window(
     seed: i32,
     draft: &[i32],
     seq_len: u32,
+    max_pages: u32,
 ) -> Result<(Vec<i32>, Vec<i32>)> {
     let kp1 = k + 1;
     let mut window: Vec<i32> = vec![seed];
     window.extend_from_slice(draft);
 
     let toks = bx(Channel::from(window).named("v_toks"));
-    let klen = bx(Channel::from(vec![seq_len]).named("v_klen"));
     let commit_out = bx(Channel::new([kp1], dtype::i32).named("v_commit"));
     let drafts_out = bx(Channel::new([k], dtype::i32).named("v_drafts"));
 
     let lanes: Vec<u32> = (0..=kp1).collect(); // one token per window row
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(lanes));
-    fwd.attn_working_set(ws, klen);
+    // Fresh single-fire pass per window: the pre-envelope cursor is the
+    // host-known `seq_len`, so the SDK-owned form seeds it directly.
+    fwd.attn_working_set(ws, seq_len, max_pages);
     fwd.rs_working_set(rs);
     fwd.epilogue(move || {
         // Device-alias read: peek the embedded window (NOT a resubmitted draft
@@ -179,11 +181,12 @@ async fn main(input: String) -> Result<String> {
     if prompt.is_empty() {
         prompt.push(0);
     }
-    ws.reserve((prompt.len() as u32 + MAX_TOKENS + k + 1).div_ceil(PAGE_T))
+    let max_pages = (prompt.len() as u32 + MAX_TOKENS + k + 1).div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Bootstrap: real seed + real first drafts off the prompt's REAL last position.
-    let (seed0, draft0) = bootstrap(ws, rs, &prompt, k).await?;
+    let (seed0, draft0) = bootstrap(ws, rs, &prompt, k, max_pages).await?;
     let mut seq_len: u32 = prompt.len() as u32 + k - 1;
 
     let mut committed: Vec<u32> = prompt.clone();
@@ -197,7 +200,7 @@ async fn main(input: String) -> Result<String> {
     // target → commit the [k+1] tail (accepted + bonus) → take the fresh
     // native-MTP drafts as the NEXT window's proposals → repeat.
     while generated < MAX_TOKENS {
-        let (commit, drafts) = verify_window(ws, rs, k, seed, &draft, seq_len).await?;
+        let (commit, drafts) = verify_window(ws, rs, k, seed, &draft, seq_len, max_pages).await?;
         let clen = committed_len(&commit); // n_acc accepted + 1 bonus (≥ 1)
         seq_len += clen as u32;
         let n_acc = clen.saturating_sub(1);

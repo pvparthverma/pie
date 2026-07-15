@@ -93,7 +93,7 @@ async fn main(input: Input) -> Result<String> {
 
     let prefill = ForwardPass::new();
     prefill.embed(&prompt_tokens, Tensor::constant(vec![0u32, n]));
-    prefill.attn_working_set(&ws, &prefill_klen);
+    prefill.attn_working_set_explicit(&ws, &prefill_klen);
     prefill.port_channel(Port::Pages, &prefill_pages);
     prefill.port_channel(Port::PageIndptr, &prefill_indptr);
     prefill.port_channel(Port::WSlot, &prefill_slots);
@@ -142,7 +142,7 @@ async fn main(input: Input) -> Result<String> {
     let decode = ForwardPass::new();
     decode.embed(&token_in, Tensor::constant(vec![0u32, 1]));
     decode.positions(&position);
-    decode.attn_working_set(&ws, &klen);
+    decode.attn_working_set_explicit(&ws, &klen);
     decode.port_channel(Port::Pages, &pages);
     decode.port_channel(Port::PageIndptr, &page_indptr);
     decode.port_channel(Port::WSlot, &write_slot);

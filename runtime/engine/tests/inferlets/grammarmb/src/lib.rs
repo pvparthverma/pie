@@ -14,10 +14,10 @@
 //! token in `alphabet_j ∉ alphabet_i` → caught here, AND by the harness's
 //! per-request ON==OFF token comparison.
 //!
-//! Loop-carried `pos`/`klen`/`fill` (the `isolatedtopp`/`mirostat` split) grow
-//! the absolute RoPE position and the attended KV length by 1 every fire, so
-//! each fire embeds at the growing absolute position and attends the FULL
-//! committed KV — not a fixed 1-token window re-fired at position 0 forever.
+//! The SDK-owned `attn_working_set` cursor grows the absolute RoPE position
+//! and the attended KV length by 1 every fire, so each fire embeds at the
+//! growing absolute position and attends the FULL committed KV — not a fixed
+//! 1-token window re-fired at position 0 forever.
 
 use inferlet::mask::pack_allowed;
 use inferlet::ptir::prelude::*;
@@ -87,42 +87,33 @@ async fn main(input: String) -> Result<String> {
     let seed_tok = *prompt.last().unwrap() as i32;
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve((max_tokens as u32 + 1).div_ceil(PAGE_T).max(1))
+    let max_pages = (max_tokens as u32 + 1).div_ceil(PAGE_T).max(1);
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // tok_in: device loop-carried token (seeded; each fire's embed takes it,
-    // the epilogue re-puts the constrained pick). pos: loop-carried absolute
-    // RoPE position of THIS fire's token. klen/fill grow the attended KV
-    // length by 1 every fire (klen is the port-bound channel `attn_working_set`
-    // reads, fill is the internal carry the epilogue advances — the
-    // `isolatedtopp`/`mirostat` split), so each fire embeds at the growing
-    // absolute position and attends the FULL committed KV. gmask: per-step
+    // the epilogue re-puts the constrained pick). The attention cursor is
+    // SDK-owned (`attn_working_set(ws, 0, max_pages)` grows the attended KV
+    // length by 1 every fire), so each fire embeds at the growing absolute
+    // position and attends the FULL committed KV. gmask: per-step
     // host-writer allowed mask. tok_out: the SOLE host-reader output (no
     // raw-logits reader — mirrors the old single-`[Token]` M-batch-eligible
     // shape).
     let tok_in = bx(Channel::from(vec![seed_tok]).named("tok_in"));
-    let klen = bx(Channel::from(vec![0u32]).named("klen"));
-    let fill = bx(Channel::from(vec![1u32]).named("fill"));
     let gmask = bx(Channel::new([vocab], dtype::bool).named("gmask"));
     let tok_out = bx(Channel::new([1], dtype::i32).named("tok_out"));
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(tok_in, Tensor::constant(vec![0u32, 1]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.epilogue(move || {
         // Takes + compute first, PUTS last (value-id discipline).
-        let _current_len = klen.take();
-        let base = fill.take().tensor(); // [1] u32 — this fire's absolute position
         let m = gmask.take(); // [V] bool, host-fed per step
         let lg = intrinsics::logits(); // [V] f32 (read-out row)
         let tok = reshape(reduce_argmax(mask_apply(&lg, &m)), [1]); // [1] i32
 
-        let next_free = add(&base, 1u32); // position the NEXT fire writes
-
         tok_in.put(&tok);
         tok_out.put(&tok);
-        klen.put(&base);
-        fill.put(&next_free);
     });
 
     let mut matcher = NoRepeatMatcher::new(alphabet.clone());

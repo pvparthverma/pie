@@ -59,17 +59,17 @@ fn greedy_verify_a2_obs(d: &[u32], a: &[u32]) -> Vec<u32> {
 async fn greedy_reference(prompt: &[u32], k: u32) -> Result<Vec<u32>> {
     let ws: &'static WorkingSet = bx(WorkingSet::new());
     let n = prompt.len() as u32;
-    ws.reserve((n + k + 1).div_ceil(PAGE_T))
+    let max_pages = (n + k + 1).div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("greedy ws.reserve: {e}"))?;
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
 
     let toks_p = bx(Channel::from(prompt_i32).named("g_toks_p"));
-    let klen_p = bx(Channel::from(vec![0u32; 1]).named("g_klen_p"));
     let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
 
     let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, klen_p);
+    fwd_p.attn_working_set(ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let t = reduce_argmax(intrinsics::logits());
         g0_ch.put(&t);
@@ -88,23 +88,18 @@ async fn greedy_reference(prompt: &[u32], k: u32) -> Result<Vec<u32>> {
     let mut g: Vec<u32> = vec![g0 as u32];
     if k > 1 {
         let tok_in = bx(Channel::from(vec![g0; 1]).named("g_tok_in"));
-        let klen = bx(Channel::from(vec![n; 1]).named("g_klen"));
-        let fill = bx(Channel::from(vec![n + 1; 1]).named("g_fill"));
         let out = bx(Channel::new([1], dtype::i32).named("g_out"));
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(tok_in, lane1);
-        fwd.attn_working_set(ws, klen);
+        // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
+        // embeds from position n; the generated prologue advances it 1/fire.
+        fwd.attn_working_set(ws, n, max_pages);
         fwd.epilogue(move || {
-            let _current_len = klen.take();
-            let base = fill.take().tensor();
             let t = reduce_argmax(intrinsics::logits());
-            let next_free = add(&base, 1u32);
             tok_in.put(&t);
             out.put(&t);
-            klen.put(&base);
-            fill.put(&next_free);
         });
         let decode = Pipeline::new();
         for step in 1..k {
@@ -132,10 +127,10 @@ async fn fire_verify(prompt: &[u32], k: u32, drafts: &[u32]) -> Result<Vec<u32>>
     let n = l + k;
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve(n.div_ceil(PAGE_T))
+    let max_pages = n.div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("verify ws.reserve: {e}"))?;
     let toks = bx(Channel::from(inp).named("v_toks"));
-    let klen = bx(Channel::from(vec![0u32]).named("v_klen"));
     let verify_out = bx(Channel::new([k], dtype::i32).named("v_out"));
 
     // k read-out rows (the last k positions, prompt-tail .. prompt-tail+k-1)
@@ -146,7 +141,7 @@ async fn fire_verify(prompt: &[u32], k: u32, drafts: &[u32]) -> Result<Vec<u32>>
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, klen);
+    fwd.attn_working_set(ws, 0, max_pages);
     fwd.readout(&Tensor::constant(readout));
     fwd.epilogue(move || {
         // Device-alias read: peek the embedded input tokens (NOT a separate

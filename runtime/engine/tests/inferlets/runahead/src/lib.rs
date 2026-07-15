@@ -136,7 +136,7 @@ impl Decoder {
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(toks, Tensor::constant(vec![0u32, n]));
         fwd.positions(pos);
-        fwd.attn_working_set(self.ws, klen);
+        fwd.attn_working_set_explicit(self.ws, klen);
         fwd.port_channel(Port::Pages, pages);
         fwd.port_channel(Port::PageIndptr, page_indptr);
         fwd.port_channel(Port::WSlot, w_slot);
@@ -188,7 +188,7 @@ impl Decoder {
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(tok_in, lane1);
         fwd.positions(pos);
-        fwd.attn_working_set(self.ws, klen);
+        fwd.attn_working_set_explicit(self.ws, klen);
         fwd.port_channel(Port::Pages, pages);
         fwd.port_channel(Port::PageIndptr, page_indptr);
         fwd.port_channel(Port::WSlot, w_slot);

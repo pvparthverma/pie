@@ -5,22 +5,22 @@ fn bx<T>(value: T) -> &'static T {
     Box::leak(Box::new(value))
 }
 
-fn geometry() -> Result<(&'static WorkingSet, &'static Channel, &'static Channel)> {
+/// One-page working set + a single seeded token; the attention cursor is
+/// SDK-owned (`attn_working_set(ws, 0, MAX_PAGES)`).
+const MAX_PAGES: u32 = 1;
+
+fn geometry() -> Result<(&'static WorkingSet, &'static Channel)> {
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve(1)
+    ws.reserve(MAX_PAGES)
         .map_err(|error| format!("ws.reserve: {error}"))?;
-    Ok((
-        ws,
-        bx(Channel::from(vec![1i32]).named("token")),
-        bx(Channel::from(vec![0u32]).named("klen")),
-    ))
+    Ok((ws, bx(Channel::from(vec![1i32]).named("token"))))
 }
 
 #[inferlet::main]
 async fn main(_input: String) -> Result<String> {
     model::configure(wit_model::output_vocab_size(), 16, 1);
 
-    let (ws, token, klen) = geometry()?;
+    let (ws, token) = geometry()?;
     let mixed_token = bx(Channel::new([1], dtype::u32).named("mixed_token"));
     let mixed_scalar = bx(Channel::new([1], dtype::f32).named("mixed_scalar"));
     let vector = bx(Channel::new([4], dtype::u32).named("vector"));
@@ -40,7 +40,7 @@ async fn main(_input: String) -> Result<String> {
 
     let mixed: &'static ForwardPass<'static> = bx(ForwardPass::new());
     mixed.embed(token, Tensor::constant(vec![0u32, 1]));
-    mixed.attn_working_set(ws, klen);
+    mixed.attn_working_set(ws, 0, MAX_PAGES);
     mixed.epilogue(move || {
         let mixed_token_value = mixed_token_source.take().tensor();
         let mixed_scalar_value = mixed_scalar_source.take().tensor();
@@ -118,12 +118,12 @@ async fn main(_input: String) -> Result<String> {
     ];
     pipeline.close();
 
-    let (entropy_ws, entropy_token, entropy_klen) = geometry()?;
+    let (entropy_ws, entropy_token) = geometry()?;
     let entropy = bx(Channel::new([1], dtype::f32).named("entropy"));
     let entropy_source = bx(Channel::from(vec![0.5f32]).named("entropy_source"));
     let entropy_pass: &'static ForwardPass<'static> = bx(ForwardPass::new());
     entropy_pass.embed(entropy_token, Tensor::constant(vec![0u32, 1]));
-    entropy_pass.attn_working_set(entropy_ws, entropy_klen);
+    entropy_pass.attn_working_set(entropy_ws, 0, MAX_PAGES);
     entropy_pass.epilogue(move || {
         let entropy_value = entropy_source.take().tensor();
         entropy_source.put(&entropy_value);

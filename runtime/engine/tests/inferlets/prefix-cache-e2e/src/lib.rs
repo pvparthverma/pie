@@ -38,15 +38,15 @@ fn bx<T>(v: T) -> &'static T {
 /// before returning, so the runtime's drop-time retention runs.
 async fn round(tokens: &[i32], tag: &str) -> std::result::Result<i32, String> {
     let ws = WorkingSet::new();
-    ws.reserve(N.div_ceil(PAGE_T))
+    let max_pages = N.div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("{tag} ws.reserve: {e}"))?;
     let toks = bx(Channel::from(tokens.to_vec()).named("toks")); // [N] i32, seeded
-    let klen = bx(Channel::from(vec![0u32; 1]).named("klen"));
     let out = bx(Channel::new([1], dtype::i32).named("out"));
 
     let fwd: ForwardPass<'static> = ForwardPass::new();
     fwd.embed(toks, Tensor::constant(vec![0u32, N])); // single const lane [0, N]
-    fwd.attn_working_set(&ws, klen); // KvLen only — the canonical sugar arity
+    fwd.attn_working_set(&ws, 0, max_pages); // SDK-owned cursor — the canonical sugar arity
     fwd.epilogue(move || {
         let tok = reduce_argmax(intrinsics::logits()); // read-out row N-1
         out.put(&tok);
@@ -70,16 +70,16 @@ async fn round(tokens: &[i32], tag: &str) -> std::result::Result<i32, String> {
 /// it isolates graft correctness from full-vs-chunked kernel numerics.
 async fn round_chunked(tokens: &[i32], tag: &str) -> std::result::Result<i32, String> {
     let ws = WorkingSet::new();
-    ws.reserve(N.div_ceil(PAGE_T))
+    let max_pages = N.div_ceil(PAGE_T);
+    ws.reserve(max_pages)
         .map_err(|e| format!("{tag} ws.reserve: {e}"))?;
     let k = PAGE_T as usize;
 
     let toks_a = bx(Channel::from(tokens[..k].to_vec()).named("toks_a"));
-    let klen_a = bx(Channel::from(vec![0u32; 1]).named("klen_a"));
     let sink = bx(Channel::new([1], dtype::i32).named("sink"));
     let fwd_a: ForwardPass<'static> = ForwardPass::new();
     fwd_a.embed(toks_a, Tensor::constant(vec![0u32, PAGE_T]));
-    fwd_a.attn_working_set(&ws, klen_a);
+    fwd_a.attn_working_set(&ws, 0, max_pages);
     fwd_a.epilogue(move || {
         let tok = reduce_argmax(intrinsics::logits());
         sink.put(&tok);
@@ -95,11 +95,10 @@ async fn round_chunked(tokens: &[i32], tag: &str) -> std::result::Result<i32, St
         .map_err(|e| format!("{tag} sink.take: {e}"))?;
 
     let toks_b = bx(Channel::from(tokens[k..].to_vec()).named("toks_b"));
-    let klen_b = bx(Channel::from(vec![PAGE_T; 1]).named("klen_b"));
     let out = bx(Channel::new([1], dtype::i32).named("out_b"));
     let fwd_b: ForwardPass<'static> = ForwardPass::new();
     fwd_b.embed(toks_b, Tensor::constant(vec![0u32, N - PAGE_T]));
-    fwd_b.attn_working_set(&ws, klen_b);
+    fwd_b.attn_working_set(&ws, PAGE_T, max_pages);
     fwd_b.epilogue(move || {
         let tok = reduce_argmax(intrinsics::logits());
         out.put(&tok);

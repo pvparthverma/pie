@@ -51,19 +51,19 @@ async fn main(_input: String) -> Result<String> {
     let prompt = wit_model::encode("hello world");
     let prompt: Vec<u32> = if prompt.is_empty() { vec![0] } else { prompt };
     let n = prompt.len() as u32;
-    ws.reserve((n + MAX_TOKENS as u32 + 1).div_ceil(ws.page_size()))
+    let max_pages = (n + MAX_TOKENS as u32 + 1).div_ceil(ws.page_size());
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // ───────────────────────── 1. PREFILL FIRE (N-wide) ─────────────────────
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
     let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let klen_p = bx(Channel::from(vec![0u32; 1]).named("klen_p"));
     let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
     let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
 
     let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, klen_p);
+    fwd_p.attn_working_set(ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
         let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -90,29 +90,24 @@ async fn main(_input: String) -> Result<String> {
     // ───────────────────────── 2. DECODE LOOP (1-wide) ──────────────────────
     if got.len() < MAX_TOKENS {
         let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let klen = bx(Channel::from(vec![n; 1]).named("klen"));
-        let fill = bx(Channel::from(vec![n + 1; 1]).named("fill"));
         let rng = bx(Channel::from(vec![0x51ed_u32, 0]).named("rng"));
         let out = bx(Channel::new([1], dtype::i32).named("out"));
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(tok_in, lane1);
-        fwd.attn_working_set(ws, klen);
+        // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
+        // embeds from position n; the generated prologue advances it 1/fire.
+        fwd.attn_working_set(ws, n, max_pages);
         fwd.epilogue(move || {
-            let _current_len = klen.take();
-            let base = fill.take().tensor(); // [1] u32
             let r = rng.take(); // [2] u32 rng state
             let scaled = div(intrinsics::logits(), TEMPERATURE);
             let t = topp_sample(scaled, vocab, &r);
 
-            let next_free = add(&base, 1u32);
             let r_next = add(&r, iota(2));
 
             tok_in.put(&t);
             out.put(&t);
-            klen.put(&base);
-            fill.put(&next_free);
             rng.put(&r_next);
         });
 

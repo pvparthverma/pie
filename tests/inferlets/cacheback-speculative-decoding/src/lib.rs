@@ -73,15 +73,15 @@ async fn verify(committed: &[u32], draft: &[u32], page_size: u32) -> Result<Vec<
     let readout = (readout_start..readout_start + rows).collect::<Vec<_>>();
 
     let ws = WorkingSet::new();
-    ws.reserve(total.div_ceil(page_size))
+    let max_pages = total.div_ceil(page_size);
+    ws.reserve(max_pages)
         .map_err(|e| format!("reserve verification KV: {e}"))?;
     let tokens = Channel::from(input.iter().map(|&token| token as i32).collect::<Vec<_>>());
-    let klen = Channel::from(vec![total]);
     let target_out = Channel::new([rows], dtype::i32).named("target_tokens");
 
     let fwd = ForwardPass::new();
     fwd.embed(&tokens, Tensor::constant(vec![0u32, total]));
-    fwd.attn_working_set(&ws, &klen);
+    fwd.attn_working_set(&ws, 0, max_pages);
     fwd.readout(&Tensor::constant(readout));
     fwd.epilogue(|| {
         target_out.put(reduce_argmax(intrinsics::logits()));

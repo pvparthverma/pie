@@ -2,7 +2,7 @@
 //! `inference::ForwardPass` + a `sampling::Graph` argmax program; both surfaces
 //! are deleted, so this drives the same observable loop on the `inferlet::ptir`
 //! bridge (the templates' wire form): an N-wide prompt-prefill fire followed by
-//! a 1-token-per-pass decode loop, sugar `attn_working_set(&ws, &klen)` arity
+//! a 1-token-per-pass decode loop, SDK-owned-cursor `attn_working_set` arity
 //! (the host projects the working-set pages into every launch — exactly the
 //! per-request `kv_page_indices` runs the `kv_retention` probe inspects).
 //!
@@ -55,7 +55,8 @@ async fn main(input: String) -> Result<String> {
     let prompt = wit_model::encode("hello world");
     let prompt: Vec<u32> = if prompt.is_empty() { vec![0] } else { prompt };
     let n = prompt.len() as u32;
-    ws.reserve((n + max_tokens as u32 + 1).div_ceil(ws.page_size()))
+    let max_pages = (n + max_tokens as u32 + 1).div_ceil(ws.page_size());
+    ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // ───────────────────────── 1. PREFILL FIRE (N-wide) ─────────────────────
@@ -67,13 +68,12 @@ async fn main(input: String) -> Result<String> {
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
     let toks_p = bx(Channel::from(prompt_i32).named("toks_p")); // [N] i32 (seeded)
     let embed_indptr_p = Tensor::constant(vec![0u32, n]); // [2] qo_indptr
-    let klen_p = bx(Channel::from(vec![0u32; 1]).named("klen_p"));
     let echo_p = bx(Channel::from(vec![ECHO_TOKEN; 1]).named("echo_p")); // [1] i32 seed
     let g0_ch = bx(Channel::new([1], dtype::i32).named("g0")); // host-read first gen token
 
     let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd_p.embed(toks_p, embed_indptr_p);
-    fwd_p.attn_working_set(ws, klen_p);
+    fwd_p.attn_working_set(ws, 0, max_pages);
     fwd_p.epilogue(move || {
         // The fire's "sampled" token = the loop-carried echo constant.
         let t = echo_p.take().tensor(); // [1] i32
@@ -102,28 +102,20 @@ async fn main(input: String) -> Result<String> {
     // host-fed embed leaves `token_ids` empty and KV-prepare rejects it.
     if generated.len() < max_tokens {
         let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let klen = bx(Channel::from(vec![n; 1]).named("klen"));
-        let fill = bx(Channel::from(vec![n + 1; 1]).named("fill")); // position the NEXT fire writes
         let echo = bx(Channel::from(vec![ECHO_TOKEN; 1]).named("echo"));
         let out = bx(Channel::new([1], dtype::i32).named("out"));
         let lane1 = Tensor::constant(vec![0u32, 1u32]); // embed indptr [0,1]
 
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(tok_in, lane1);
-        fwd.attn_working_set(ws, klen);
+        // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
+        // embeds from position n; the generated prologue advances it 1/fire.
+        fwd.attn_working_set(ws, n, max_pages);
         fwd.epilogue(move || {
-            // Takes + compute first, PUTS last (value-id discipline).
-            let _current_len = klen.take();
-            let base = fill.take().tensor(); // [1] u32 — position the NEXT fire writes
             let t = echo.take().tensor(); // [1] i32 — the echo token
-
-            let next_free = add(&base, 1u32);
-
             tok_in.put(&t);
             echo.put(&t);
             out.put(&t);
-            klen.put(&base);
-            fill.put(&next_free);
         });
 
         let decode = Pipeline::new();
