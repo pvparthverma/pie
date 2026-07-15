@@ -253,7 +253,7 @@ inline int validate_instance_desc(const PieInstanceDesc* desc,
     if (desc->reserved0 != 0 ||
         desc->reserved1 != 0 ||
         desc->geometry_class >
-            PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN ||
+            PIE_GEOMETRY_CLASS_DECODE_ENVELOPE ||
         binding == nullptr) {
         return PIE_STATUS_INVALID_ARGUMENT;
     }

@@ -18,7 +18,7 @@
  *
  * v6: standalone image/audio encoding and precomputed embedding injection.
  */
-#define PIE_DRIVER_ABI_VERSION 7
+#define PIE_DRIVER_ABI_VERSION 8
 
 #define PIE_MODEL_COMPONENT_FULL 0
 
@@ -57,7 +57,14 @@
 #define PIE_STATUS_DRIVER_ERROR -5
 
 #define PIE_GEOMETRY_CLASS_HOST 0
-#define PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN 1
+#define PIE_GEOMETRY_CLASS_DECODE_ENVELOPE 1
+
+#define PIE_DEVICE_PORT_EMBED_TOKENS (1u << 0)
+#define PIE_DEVICE_PORT_POSITIONS (1u << 2)
+#define PIE_DEVICE_PORT_KV_LEN (1u << 5)
+#define PIE_CUDA_DECODE_ENVELOPE_PORTS \
+  (PIE_DEVICE_PORT_EMBED_TOKENS | PIE_DEVICE_PORT_POSITIONS | \
+   PIE_DEVICE_PORT_KV_LEN)
 
 /**
  * Reset the recurrent-state slot before executing the request.
@@ -337,7 +344,7 @@ typedef struct PieChannelValueDescSlice {
 typedef struct PieInstanceDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v7.
+   * Must be zero in ABI v8.
    */
   uint32_t reserved0;
   /**
@@ -346,7 +353,7 @@ typedef struct PieInstanceDesc {
    */
   uint32_t geometry_class;
   /**
-   * Must be zero in ABI v7.
+   * Must be zero in ABI v8.
    */
   uint32_t reserved1;
   uint64_t program_id;
@@ -363,7 +370,7 @@ typedef struct PieInstanceBinding {
   uint64_t instance_id;
   uint32_t geometry_class;
   /**
-   * Must be zero in ABI v7.
+   * Must be zero in ABI v8.
    */
   uint32_t reserved0;
 } PieInstanceBinding;

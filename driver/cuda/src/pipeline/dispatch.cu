@@ -618,15 +618,20 @@ class FixedDecodeUploadArena {
     std::size_t next_slot_ = 0;
 };
 
-struct FixedTokenLane {
+struct DecodeEnvelopeLane {
     std::uint64_t token_source = 0;
+    std::uint64_t kv_len_source = 0;
+    std::uint64_t position_source = 0;
     std::uint64_t token_ready = 0;
+    std::uint64_t kv_len_ready = 0;
+    std::uint64_t position_ready = 0;
     std::uint64_t pass_commit = 0;
     std::uint32_t token_index = 0;
     std::uint32_t request_index = 0;
+    std::uint32_t derive_position = 0;
 };
 
-struct FixedTokenOutputs {
+struct DecodeEnvelopeOutputs {
     std::uint32_t* token_ids = nullptr;
     std::uint32_t* position_ids = nullptr;
     std::uint32_t* kv_page_indices = nullptr;
@@ -634,28 +639,66 @@ struct FixedTokenOutputs {
     std::uint32_t* kv_last_page_lens = nullptr;
     std::uint8_t* row_valid = nullptr;
     std::uint32_t dummy_page = 0;
+    std::uint32_t page_size = 0;
 };
 
-__global__ void overlay_fixed_tokens(
-    const FixedTokenLane* lanes,
+__global__ void compose_decode_envelopes(
+    const DecodeEnvelopeLane* lanes,
     std::uint32_t lane_count,
-    FixedTokenOutputs output) {
+    DecodeEnvelopeOutputs output) {
     const std::uint32_t lane_index =
         static_cast<std::uint32_t>(blockIdx.x) * blockDim.x +
         threadIdx.x;
     if (lane_index >= lane_count) return;
-    const FixedTokenLane lane = lanes[lane_index];
+    const DecodeEnvelopeLane lane = lanes[lane_index];
     const auto* commit =
         fixed_decode_pointer<std::uint32_t>(lane.pass_commit);
-    const auto* ready =
+    const auto* token_ready =
         fixed_decode_pointer<std::uint8_t>(lane.token_ready);
-    const bool valid =
+    const auto* kv_len_ready =
+        fixed_decode_pointer<std::uint8_t>(lane.kv_len_ready);
+    const auto* position_ready =
+        fixed_decode_pointer<std::uint8_t>(lane.position_ready);
+    const auto* token =
+        fixed_decode_pointer<std::uint32_t>(lane.token_source);
+    const auto* kv_len_source =
+        fixed_decode_pointer<std::uint32_t>(lane.kv_len_source);
+    const auto* position =
+        fixed_decode_pointer<std::uint32_t>(lane.position_source);
+    bool valid =
         commit != nullptr && *commit != 0 &&
-        (ready == nullptr || *ready != 0);
+        token != nullptr && kv_len_source != nullptr &&
+        (token_ready == nullptr || *token_ready != 0) &&
+        (kv_len_ready == nullptr || *kv_len_ready != 0) &&
+        (position_ready == nullptr || *position_ready != 0);
+    std::uint32_t kv_len = valid ? *kv_len_source : 0;
+    const std::uint32_t page_begin =
+        output.kv_page_indptr[lane.request_index];
+    const std::uint32_t page_end =
+        output.kv_page_indptr[lane.request_index + 1];
+    const std::uint32_t page_count = page_end - page_begin;
+    const std::uint32_t expected_pages =
+        kv_len == 0 || output.page_size == 0
+            ? 0
+            : (kv_len + output.page_size - 1) / output.page_size;
+    const std::uint32_t derived_last_page_len =
+        kv_len == 0 || output.page_size == 0
+            ? 0
+            : ((kv_len - 1) % output.page_size) + 1;
+    const std::uint32_t template_last_page_len =
+        output.kv_last_page_lens[lane.request_index];
+    valid = valid && page_count != 0 &&
+        page_count == expected_pages &&
+        template_last_page_len == derived_last_page_len;
     if (valid) {
-        output.token_ids[lane.token_index] =
-            *fixed_decode_pointer<std::uint32_t>(
-                lane.token_source);
+        output.token_ids[lane.token_index] = *token;
+        if (position != nullptr) {
+            output.position_ids[lane.token_index] = *position;
+        } else if (lane.derive_position != 0) {
+            output.position_ids[lane.token_index] = kv_len - 1;
+        }
+        output.kv_last_page_lens[lane.request_index] =
+            derived_last_page_len;
         output.row_valid[lane.token_index] = 1;
         return;
     }
@@ -666,10 +709,6 @@ __global__ void overlay_fixed_tokens(
     output.token_ids[lane.token_index] = 0;
     output.position_ids[lane.token_index] = 0;
     output.row_valid[lane.token_index] = 0;
-    const std::uint32_t page_begin =
-        output.kv_page_indptr[lane.request_index];
-    const std::uint32_t page_end =
-        output.kv_page_indptr[lane.request_index + 1];
     for (std::uint32_t page = page_begin;
          page < page_end;
          ++page) {
@@ -678,9 +717,9 @@ __global__ void overlay_fixed_tokens(
     output.kv_last_page_lens[lane.request_index] = 1;
 }
 
-class FixedTokenUploadArena {
+class DecodeEnvelopeUploadArena {
   public:
-    ~FixedTokenUploadArena() noexcept {
+    ~DecodeEnvelopeUploadArena() noexcept {
         if (device_ != nullptr) cudaFree(device_);
         if (device_done_ != nullptr) cudaEventDestroy(device_done_);
         for (HostSlot& slot : host_slots_) {
@@ -691,8 +730,8 @@ class FixedTokenUploadArena {
         }
     }
 
-    const FixedTokenLane* upload(
-        std::span<const FixedTokenLane> lanes,
+    const DecodeEnvelopeLane* upload(
+        std::span<const DecodeEnvelopeLane> lanes,
         cudaStream_t stream) {
         reserve(lanes.size(), stream);
         if (device_pending_) {
@@ -734,7 +773,7 @@ class FixedTokenUploadArena {
 
   private:
     struct HostSlot {
-        FixedTokenLane* host = nullptr;
+        DecodeEnvelopeLane* host = nullptr;
         cudaEvent_t copy_done = nullptr;
         bool pending = false;
     };
@@ -746,11 +785,11 @@ class FixedTokenUploadArena {
             std::max(required, kFixedDecodeMaxLanes);
         if (capacity >
             std::numeric_limits<std::size_t>::max() /
-                sizeof(FixedTokenLane)) {
+                sizeof(DecodeEnvelopeLane)) {
             throw std::runtime_error(
-                "fixed-token staging capacity overflow");
+                "decode-envelope staging capacity overflow");
         }
-        FixedTokenLane* replacement_device = nullptr;
+        DecodeEnvelopeLane* replacement_device = nullptr;
         std::array<HostSlot, 2> replacement_slots{};
         auto release_replacements = [&] {
             if (replacement_device != nullptr) {
@@ -771,11 +810,11 @@ class FixedTokenUploadArena {
         try {
             CUDA_CHECK(cudaMalloc(
                 reinterpret_cast<void**>(&replacement_device),
-                capacity * sizeof(FixedTokenLane)));
+                capacity * sizeof(DecodeEnvelopeLane)));
             for (HostSlot& slot : replacement_slots) {
                 CUDA_CHECK(cudaMallocHost(
                     reinterpret_cast<void**>(&slot.host),
-                    capacity * sizeof(FixedTokenLane)));
+                    capacity * sizeof(DecodeEnvelopeLane)));
                 CUDA_CHECK(cudaEventCreateWithFlags(
                     &slot.copy_done, cudaEventDisableTiming));
             }
@@ -800,7 +839,7 @@ class FixedTokenUploadArena {
     }
 
     std::array<HostSlot, 2> host_slots_{};
-    FixedTokenLane* device_ = nullptr;
+    DecodeEnvelopeLane* device_ = nullptr;
     cudaEvent_t device_done_ = nullptr;
     bool device_pending_ = false;
     std::size_t capacity_ = 0;
@@ -825,7 +864,7 @@ struct Dispatch::Impl {
     std::unordered_map<std::uint64_t, BoundInstance> instances;
     DescriptorReadbackArena descriptor_readback;
     FixedDecodeUploadArena fixed_decode_upload;
-    FixedTokenUploadArena fixed_token_upload;
+    DecodeEnvelopeUploadArena decode_envelope_upload;
     std::vector<cudaEvent_t> available_publish_events;
     std::vector<BoundInstance::CommitSnapshot> available_commit_snapshots;
     std::vector<std::unique_ptr<NotifyContext>> settlement_arenas;
@@ -2058,8 +2097,8 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
         return PIE_STATUS_INVALID_ARGUMENT;
     }
     const std::uint32_t expected_geometry_class =
-        is_submission_fixed_token_trace(*trace)
-            ? PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN
+        is_decode_envelope_trace(*trace)
+            ? PIE_GEOMETRY_CLASS_DECODE_ENVELOPE
             : PIE_GEOMETRY_CLASS_HOST;
     if (geometry_class != expected_geometry_class) {
         if (err) {
@@ -2218,7 +2257,7 @@ bool Dispatch::supports_precomputed_argmax(
         const auto instance = impl_->instances.find(instance_id);
         if (instance == impl_->instances.end() ||
             instance->second.geometry_class !=
-                PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN) {
+                PIE_GEOMETRY_CLASS_DECODE_ENVELOPE) {
             return false;
         }
         const auto* plans =
@@ -2240,7 +2279,7 @@ bool Dispatch::supports_precomputed_argmax(
     return true;
 }
 
-bool Dispatch::has_submission_fixed_tokens(
+bool Dispatch::has_decode_envelopes(
     const pie_native::LaunchView& view) const {
     if (view.ptir_program_instances.size() !=
         view.ptir_program_hashes.size()) {
@@ -2256,7 +2295,7 @@ bool Dispatch::has_submission_fixed_tokens(
             instance->second.program_hash ==
                 view.ptir_program_hashes.data()[program] &&
             instance->second.geometry_class ==
-                PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN) {
+                PIE_GEOMETRY_CLASS_DECODE_ENVELOPE) {
             return true;
         }
     }
@@ -3421,11 +3460,11 @@ Dispatch::settle_failed_launch(
     return notifications;
 }
 
-bool Dispatch::enqueue_fixed_tokens(
+bool Dispatch::enqueue_decode_envelopes(
     const pie_native::LaunchView& view,
     std::span<const std::uint32_t> program_token_starts,
     std::span<const std::uint32_t> program_request_starts,
-    const FixedTokenDeviceBuffers& buffers,
+    const DecodeEnvelopeDeviceBuffers& buffers,
     StagedLaunch& launch) {
     Impl& state = *impl_;
     StagedLaunch::State& staged = *launch.state_;
@@ -3438,11 +3477,12 @@ bool Dispatch::enqueue_fixed_tokens(
         buffers.kv_page_indices == nullptr ||
         buffers.kv_page_indptr == nullptr ||
         buffers.kv_last_page_lens == nullptr ||
-        buffers.row_valid == nullptr) {
+        buffers.row_valid == nullptr ||
+        buffers.page_size == 0) {
         return false;
     }
 
-    std::vector<FixedTokenLane> lanes;
+    std::vector<DecodeEnvelopeLane> lanes;
     lanes.reserve(programs);
     for (std::size_t program = 0; program < programs; ++program) {
         const std::uint64_t instance_id =
@@ -3452,49 +3492,77 @@ bool Dispatch::enqueue_fixed_tokens(
             return false;
         }
         if (found->second.geometry_class !=
-            PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN) {
+            PIE_GEOMETRY_CLASS_DECODE_ENVELOPE) {
             continue;
         }
         if (found->second.trace == nullptr) return false;
         const PortBinding* token = nullptr;
+        const PortBinding* kv_len = nullptr;
+        const PortBinding* position = nullptr;
+        bool has_const_position = false;
         for (const PortBinding& binding :
              found->second.trace->ports) {
-            if (!binding.is_const &&
-                binding.port == kPortEmbedTokens) {
-                token = &binding;
-                break;
+            if (binding.port == kPortPositions &&
+                binding.is_const) {
+                has_const_position = true;
+            } else if (!binding.is_const) {
+                if (binding.port == kPortEmbedTokens) {
+                    token = &binding;
+                } else if (binding.port == kPortKvLen) {
+                    kv_len = &binding;
+                } else if (binding.port == kPortPositions) {
+                    position = &binding;
+                }
             }
         }
-        if (token == nullptr) return false;
+        if (token == nullptr || kv_len == nullptr) return false;
         ChannelView& channel_view =
             found->second.instance->view();
-        const std::uint32_t slot =
-            channel_view.slot(token->channel);
         const auto& pending_slots =
             staged.lanes[program]->prior_put_slots;
-        const bool pending = pending_slots.contains(slot);
-        lanes.push_back(FixedTokenLane{
-            .token_source = reinterpret_cast<std::uintptr_t>(
-                pending
-                    ? channel_view.pending_cell(token->channel)
-                    : channel_view.committed_cell(token->channel)),
-            .token_ready = pending
-                ? 0
-                : reinterpret_cast<std::uintptr_t>(
-                      channel_view.d_full() +
-                      static_cast<std::size_t>(slot) * kMaxRing +
-                      channel_view.registry()->host_head(slot)),
+        DecodeEnvelopeLane lane{
             .pass_commit = reinterpret_cast<std::uintptr_t>(
                 staged.lanes[program]->snapshot->device),
             .token_index = program_token_starts[program],
             .request_index = program_request_starts[program],
-        });
+            .derive_position = has_const_position ? 0u : 1u,
+        };
+        auto bind_source = [&](
+                               const PortBinding& binding,
+                               std::uint64_t& source,
+                               std::uint64_t& ready) {
+            const std::uint32_t slot =
+                channel_view.slot(binding.channel);
+            const bool pending = pending_slots.contains(slot);
+            source = reinterpret_cast<std::uintptr_t>(
+                pending
+                    ? channel_view.pending_cell(binding.channel)
+                    : channel_view.committed_cell(binding.channel));
+            ready = pending
+                ? 0
+                : reinterpret_cast<std::uintptr_t>(
+                      channel_view.d_full() +
+                      static_cast<std::size_t>(slot) * kMaxRing +
+                      channel_view.registry()->host_head(slot));
+        };
+        bind_source(
+            *token, lane.token_source, lane.token_ready);
+        bind_source(
+            *kv_len, lane.kv_len_source, lane.kv_len_ready);
+        if (position != nullptr) {
+            bind_source(
+                *position,
+                lane.position_source,
+                lane.position_ready);
+            lane.derive_position = 0;
+        }
+        lanes.push_back(lane);
     }
     if (lanes.empty()) return false;
 
-    const FixedTokenLane* device_lanes =
-        state.fixed_token_upload.upload(lanes, staged.stream);
-    const FixedTokenOutputs outputs{
+    const DecodeEnvelopeLane* device_lanes =
+        state.decode_envelope_upload.upload(lanes, staged.stream);
+    const DecodeEnvelopeOutputs outputs{
         .token_ids = buffers.token_ids,
         .position_ids = buffers.position_ids,
         .kv_page_indices = buffers.kv_page_indices,
@@ -3502,20 +3570,21 @@ bool Dispatch::enqueue_fixed_tokens(
         .kv_last_page_lens = buffers.kv_last_page_lens,
         .row_valid = buffers.row_valid,
         .dummy_page = buffers.dummy_page,
+        .page_size = buffers.page_size,
     };
     constexpr std::uint32_t threads = 128;
     const std::uint32_t blocks = static_cast<std::uint32_t>(
         (lanes.size() + threads - 1) / threads);
-    overlay_fixed_tokens<<<blocks, threads, 0, staged.stream>>>(
+    compose_decode_envelopes<<<blocks, threads, 0, staged.stream>>>(
         device_lanes,
         static_cast<std::uint32_t>(lanes.size()),
         outputs);
     CUDA_CHECK(cudaGetLastError());
-    state.fixed_token_upload.mark_used(staged.stream);
+    state.decode_envelope_upload.mark_used(staged.stream);
     {
         std::lock_guard<std::mutex> lock(state.stats_mutex);
-        ++state.stats.fixed_token_batches;
-        state.stats.fixed_token_lanes += lanes.size();
+        ++state.stats.decode_envelope_batches;
+        state.stats.decode_envelope_lanes += lanes.size();
     }
     return true;
 }

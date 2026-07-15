@@ -309,20 +309,23 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let ws_res: Resource<KvWorkingSet> =
                 Resource::new_borrow(ws_rep);
             let bound_ws = self.ctx().table.get(&ws_res)?.clone();
-            let supports_fixed_device_tokens =
+            let device_port_mask =
                 crate::driver::get_spec(bound_ws.driver as usize)?
-                    .supports_fixed_device_tokens;
-            let fixed_device_tokens =
-                if supports_fixed_device_tokens {
-                    crate::pipeline::fire::kv::submission_fixed_token_count(
-                        &prog.bound.container,
-                    )
-                    .unwrap_or(0)
-                } else {
-                    0
+                    .device_geometry_port_mask;
+            let decode_envelope =
+                match crate::pipeline::fire::geometry::classify_decode_envelope(
+                    &prog.bound.container,
+                    device_port_mask,
+                ) {
+                    Ok(envelope) => envelope,
+                    Err(error) => {
+                        return Ok(Err(format!(
+                            "pipeline: decode envelope bind: {error}"
+                        )));
+                    }
                 };
-            let geometry_class = if fixed_device_tokens != 0 {
-                pie_driver_abi::GeometryClass::SubmissionFixedToken
+            let geometry_class = if decode_envelope.is_some() {
+                pie_driver_abi::GeometryClass::DecodeEnvelope
             } else {
                 pie_driver_abi::GeometryClass::Host
             };
@@ -540,7 +543,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 failed: None,
                 devgeo,
                 canonical_kv,
-                fixed_device_tokens,
+                decode_envelope,
                 dense_mask,
                 fired_once: false,
                 closed: false,

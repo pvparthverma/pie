@@ -55,7 +55,6 @@ fn dummy_driver_backend(
         has_mtp_logits: true,
         has_mtp_drafts: true,
         has_value_head: true,
-        supports_fixed_device_tokens: false,
         callback_delay_ms: 0,
         reject_launches: false,
         reject_launches_remaining: 0,
@@ -107,6 +106,7 @@ impl MockEnv {
                 has_mtp_logits: true,
                 has_mtp_drafts: true,
                 has_value_head: true,
+                device_geometry_port_mask: 0,
                 limits: SchedulerLimits {
                     max_forward_requests: 32,
                     max_forward_tokens: 4096,

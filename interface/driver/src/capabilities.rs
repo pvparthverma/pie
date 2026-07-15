@@ -69,6 +69,9 @@ pub struct DriverCapabilities {
     /// The loaded model exposes a scalar value-head result to PTIR.
     #[serde(default)]
     pub has_value_head: bool,
+    /// Descriptor-port tags the driver can resolve on-device for decode envelopes.
+    #[serde(default)]
+    pub device_geometry_port_mask: u32,
     /// Maximum forward-pass tokens accepted in one driver fire.
     pub max_forward_tokens: u32,
     /// Maximum forward-pass requests accepted in one driver fire.

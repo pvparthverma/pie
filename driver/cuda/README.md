@@ -6,7 +6,7 @@ execution. Rust owns scheduling, inferlet execution, and the control plane.
 ## ABI
 
 `interface/driver/include/pie_driver_abi.h` is the versioned stable boundary
-(currently ABI v7). The driver implements the shared direct exports, including
+(currently ABI v8). The driver implements the shared direct exports, including
 the two boot calls:
 
 `pie_cuda_create`, `pie_cuda_load_model`, `pie_cuda_register_program`, `pie_cuda_register_channel`,

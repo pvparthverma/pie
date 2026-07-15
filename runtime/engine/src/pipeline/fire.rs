@@ -525,7 +525,6 @@ pub async fn submit_pass<C: FireContext>(
             program,
             completion,
             canonical_evidence,
-            fixed_device_tokens,
             dense_mask,
             accesses,
         ) = {
@@ -535,20 +534,25 @@ pub async fn submit_pass<C: FireContext>(
                     "pipeline: forward-pass failed by an earlier fire: {e}"
                 )));
             }
-            let fixed_device_tokens = p.fixed_device_tokens;
-            let geometry = if fixed_device_tokens != 0 {
-                Some(geometry::ReqGeometry::fixed_decode(
-                    fixed_device_tokens,
-                ))
+            let geometry_result = if let Some(envelope) = &p.decode_envelope {
+                envelope.template(&p.instance.program.bound.container)
             } else {
                 p.instance
                     .fire_geometry(
                         crate::pipeline::program::model_profile().page_size,
                     )
-                    .ok()
             };
+            let geometry = match geometry_result {
+                Ok(geometry) => geometry,
+                Err(error) => {
+                    return Ok(Err(format!(
+                        "pipeline: fire geometry: {error:?}"
+                    )));
+                }
+            };
+            let is_decode_envelope = p.decode_envelope.is_some();
             let canonical_evidence =
-                (fixed_device_tokens == 0).then(|| {
+                (!is_decode_envelope).then(|| {
                     kv::canonical_fire_evidence(
                         p.canonical_kv,
                         &p.instance.program.bound.container,
@@ -569,18 +573,17 @@ pub async fn submit_pass<C: FireContext>(
                 Arc::clone(&p.instance.program),
                 p.bound_instance.reserve_completion(),
                 canonical_evidence,
-                fixed_device_tokens,
                 p.dense_mask,
                 accesses,
             )
         };
         let mut req = crate::driver::LaunchPlan::default();
-        if let Some(g) = &geometry {
-            g.apply_to(&mut req);
-        }
-        if fixed_device_tokens != 0 {
-            req.single_token_mode = fixed_device_tokens == 1;
-        }
+        geometry.apply_to(&mut req);
+        req.single_token_mode = req.token_ids.len() + 1 == req.qo_indptr.len()
+            && req
+                .qo_indptr
+                .windows(2)
+                .all(|lane| lane[1] - lane[0] == 1);
         // A dense device mask (AttnMask channel) marks the fire
         // mask-carrying: the scheduler batches it SOLO (the composed
         // multi-program batch does not merge dense device masks — v1
@@ -665,10 +668,6 @@ pub async fn submit_pass<C: FireContext>(
                 return Ok(Err("pipeline: KV token cursor exceeds u32".to_string()));
             }
         };
-        if fixed_device_tokens != 0 {
-            req.position_ids =
-                (committed_tokens..reserved_end).collect();
-        }
         // Canonical gate, fire-time half: hash under the host-verified token
         // values only when they cover this fire's full-context append.
         let hash_tokens: Option<Vec<u32>> = canonical_evidence.and_then(|(toks, kv_len)| {

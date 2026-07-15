@@ -83,8 +83,8 @@ struct DispatchStats {
     std::uint64_t descriptor_readback_bytes = 0;
     std::uint64_t fixed_decode_batches = 0;
     std::uint64_t fixed_decode_lanes = 0;
-    std::uint64_t fixed_token_batches = 0;
-    std::uint64_t fixed_token_lanes = 0;
+    std::uint64_t decode_envelope_batches = 0;
+    std::uint64_t decode_envelope_lanes = 0;
 };
 
 struct FixedDecodeDeviceBuffers {
@@ -103,7 +103,7 @@ struct FixedDecodeDeviceBuffers {
     std::uint32_t dummy_page = 0;
 };
 
-struct FixedTokenDeviceBuffers {
+struct DecodeEnvelopeDeviceBuffers {
     std::uint32_t* token_ids = nullptr;
     std::uint32_t* position_ids = nullptr;
     std::uint32_t* kv_page_indices = nullptr;
@@ -111,6 +111,7 @@ struct FixedTokenDeviceBuffers {
     std::uint32_t* kv_last_page_lens = nullptr;
     std::uint8_t* row_valid = nullptr;
     std::uint32_t dummy_page = 0;
+    std::uint32_t page_size = 0;
 };
 
 class Dispatch {
@@ -236,19 +237,17 @@ class Dispatch {
         std::string* err,
         StagedLaunch& launch);
 
-    // Overlay device-carried token contents onto submission-fixed geometry.
-    // Invalid/not-ready lanes are converted to safe dummy rows and leave their
-    // pass commit predicate clear, so completion retries without mutating KV.
-    bool enqueue_fixed_tokens(
+    // Resolve device-carried decode values into a host-owned shape template.
+    bool enqueue_decode_envelopes(
         const pie_native::LaunchView& view,
         std::span<const std::uint32_t> program_token_starts,
         std::span<const std::uint32_t> program_request_starts,
-        const FixedTokenDeviceBuffers& buffers,
+        const DecodeEnvelopeDeviceBuffers& buffers,
         StagedLaunch& launch);
 
     bool supports_precomputed_argmax(
         const pie_native::LaunchView& view) const;
-    bool has_submission_fixed_tokens(
+    bool has_decode_envelopes(
         const pie_native::LaunchView& view) const;
 
     DispatchStats stats() const;

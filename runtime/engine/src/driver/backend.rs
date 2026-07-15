@@ -41,7 +41,7 @@ pub struct SchedulerLimits {
 pub struct DriverSpec {
     pub num_kv_pages: usize,
     pub limits: SchedulerLimits,
-    pub supports_fixed_device_tokens: bool,
+    pub device_geometry_port_mask: u32,
 }
 
 impl DriverSpec {

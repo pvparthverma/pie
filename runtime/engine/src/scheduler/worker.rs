@@ -2863,7 +2863,7 @@ mod tests {
             DriverSpec {
                 num_kv_pages: 16,
                 limits,
-                supports_fixed_device_tokens: false,
+                device_geometry_port_mask: 0,
             },
             DriverBackend::Dummy(crate::driver::DummyDriver::new(options)),
         );
@@ -4541,7 +4541,7 @@ mod tests {
                     max_forward_tokens: 64,
                     max_page_refs: 64,
                 },
-                supports_fixed_device_tokens: false,
+                device_geometry_port_mask: 0,
             },
             DriverBackend::Dummy(crate::driver::DummyDriver::new(
                 DummyDriverOptions::default(),

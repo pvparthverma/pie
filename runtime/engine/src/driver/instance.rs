@@ -263,7 +263,7 @@ mod tests {
     #[test]
     fn rejects_mismatched_geometry_ack() {
         let mut plan = binding_plan(0);
-        plan.geometry_class = GeometryClass::SubmissionFixedToken;
+        plan.geometry_class = GeometryClass::DecodeEnvelope;
         assert!(
             plan.validate_binding(&PieInstanceBinding {
                 instance_id: 9,

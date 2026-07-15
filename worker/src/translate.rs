@@ -100,7 +100,6 @@ fn build_model(
         .into_iter()
         .map(|g| {
             let backend_kind = g.backend.kind().to_string();
-            let supports_fixed_device_tokens = backend_kind == "cuda";
             pie_engine::bootstrap::DriverConfig {
                 total_pages: g.caps.total_pages as usize,
                 cpu_pages: g.caps.swap_pool_size as usize,
@@ -112,7 +111,7 @@ fn build_model(
                 has_mtp_logits: g.caps.has_mtp_logits,
                 has_mtp_drafts: g.caps.has_mtp_drafts,
                 has_value_head: g.caps.has_value_head,
-                supports_fixed_device_tokens,
+                device_geometry_port_mask: g.caps.device_geometry_port_mask,
                 limits: pie_engine::driver::SchedulerLimits {
                     max_forward_requests: g.caps.max_forward_requests as usize,
                     max_forward_tokens: g.caps.max_forward_tokens as usize,
@@ -163,6 +162,7 @@ mod tests {
             has_mtp_logits: true,
             has_mtp_drafts: false,
             has_value_head: false,
+            device_geometry_port_mask: pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS,
             kv_handle: None,
         }
     }
@@ -240,6 +240,10 @@ arch_name = "qwen3"
         assert_eq!(m.drivers[0].total_pages, 1024);
         assert_eq!(m.drivers[0].limits.max_page_refs, 262144);
         assert!(m.drivers[0].has_mtp_logits);
+        assert_eq!(
+            m.drivers[0].device_geometry_port_mask,
+            pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS
+        );
     }
 
     #[test]

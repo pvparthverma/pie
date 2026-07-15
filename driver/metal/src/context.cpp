@@ -320,6 +320,7 @@ std::string build_caps_json(const Config& cfg,
         {"rs_cache_required", rs_cache_required},
         {"rs_cache_slots", rs_cache_slots},
         {"rs_cache_slot_bytes", rs_cache_slot_bytes},
+        {"device_geometry_port_mask", 0},
         {"max_forward_tokens", max_forward_tokens},
         {"max_forward_requests", max_forward_requests},
         {"max_page_refs", rs_cache_required

@@ -149,7 +149,7 @@ pub struct DriverConfig {
     pub has_mtp_logits: bool,
     pub has_mtp_drafts: bool,
     pub has_value_head: bool,
-    pub supports_fixed_device_tokens: bool,
+    pub device_geometry_port_mask: u32,
     pub limits: crate::driver::SchedulerLimits,
     pub driver_backend: crate::driver::DriverBackend,
 }
@@ -291,8 +291,7 @@ async fn bootstrap_inner(config: Config) -> Result<BootstrapHandle> {
                 driver::DriverSpec {
                     num_kv_pages: d.total_pages,
                     limits: d.limits,
-                    supports_fixed_device_tokens:
-                        d.supports_fixed_device_tokens,
+                    device_geometry_port_mask: d.device_geometry_port_mask,
                 },
                 d.driver_backend,
             )

@@ -1354,14 +1354,14 @@ void handle_fire_batch(
             static_cast<std::size_t>(forward_N),
             cublas.stream()));
         if (composed_ready &&
-            engine.dispatch->has_submission_fixed_tokens(
+            engine.dispatch->has_decode_envelopes(
                 dispatch_view)) {
             if (engine.graph_pad_page < 0 ||
-                !engine.dispatch->enqueue_fixed_tokens(
+                !engine.dispatch->enqueue_decode_envelopes(
                 dispatch_view,
                 program_token_starts,
                 composed.prog_request_starts,
-                pipeline::FixedTokenDeviceBuffers{
+                pipeline::DecodeEnvelopeDeviceBuffers{
                     .token_ids = pi.tokens.data(),
                     .position_ids = pi.positions.data(),
                     .kv_page_indices = pi.kv_page_indices.data(),
@@ -1371,10 +1371,12 @@ void handle_fire_batch(
                     .row_valid = pi.row_valid.data(),
                     .dummy_page = static_cast<std::uint32_t>(
                         engine.graph_pad_page),
+                    .page_size = static_cast<std::uint32_t>(
+                        kv_cache.page_size()),
                 },
                 *staged_launch)) {
                 throw std::runtime_error(
-                    "submission-fixed token overlay is unavailable");
+                    "decode envelope composition is unavailable");
             }
         }
 

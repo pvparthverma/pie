@@ -22,7 +22,10 @@ pub use capabilities::{
     DeviceFacts, DriverCapabilities, KV_COPY_DEVICE_TO_DEVICE, KV_COPY_DEVICE_TO_HOST,
     KV_COPY_HOST_TO_DEVICE, KV_COPY_HOST_TO_HOST, ModelLoadDesc,
 };
-pub use geometry::GeometryClass;
+pub use geometry::{
+    CUDA_DECODE_ENVELOPE_PORTS, DEVICE_PORT_EMBED_TOKENS, DEVICE_PORT_KV_LEN,
+    DEVICE_PORT_POSITIONS, GeometryClass,
+};
 pub use local::*;
 pub use plan::{
     CHANNEL_TICKET_NONE, ChannelRegistrationPlan, EncodedMask, KvCopyPlan, LaunchPlan,

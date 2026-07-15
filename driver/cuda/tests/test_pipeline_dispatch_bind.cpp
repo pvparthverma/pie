@@ -156,7 +156,7 @@ int main() {
     if (!expect(dispatch.bind_instance(
                     /*instance_id=*/76,
                     program_hash,
-                    PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN,
+                    PIE_GEOMETRY_CLASS_DECODE_ENVELOPE,
                     /*pacing_wait_id=*/1234,
                     channel_ids,
                     {},

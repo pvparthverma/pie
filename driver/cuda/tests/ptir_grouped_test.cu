@@ -3822,7 +3822,7 @@ void dispatch_grouping(
         expect(
             dispatch.bind_instance(
                 instances[lane], hash,
-                PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN,
+                PIE_GEOMETRY_CLASS_DECODE_ENVELOPE,
                 900 + lane, channel_ids[lane],
                 std::vector<PieChannelValueDesc>(
                     std::begin(seeds), std::end(seeds)),

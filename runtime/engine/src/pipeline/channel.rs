@@ -934,7 +934,7 @@ mod tests {
                     max_forward_tokens: 64,
                     max_page_refs: 64,
                 },
-                supports_fixed_device_tokens: false,
+                device_geometry_port_mask: 0,
             },
             crate::driver::DriverBackend::Dummy(crate::driver::DummyDriver::new(
                 DummyDriverOptions {

@@ -1737,6 +1737,7 @@ mod tests {
             has_mtp_logits: true,
             has_mtp_drafts: true,
             has_value_head: true,
+            device_geometry_port_mask: 0,
             max_forward_tokens: 128,
             max_forward_requests: 8,
             max_page_refs: 128,
@@ -1827,7 +1828,7 @@ mod tests {
                     max_forward_tokens: 128,
                     max_page_refs: 128,
                 },
-                supports_fixed_device_tokens: false,
+                device_geometry_port_mask: 0,
             },
             crate::driver::DriverBackend::Remote(remote),
         );
@@ -1961,7 +1962,7 @@ mod tests {
                     max_forward_tokens: 128,
                     max_page_refs: 128,
                 },
-                supports_fixed_device_tokens: false,
+                device_geometry_port_mask: 0,
             },
             crate::driver::DriverBackend::Remote(remote),
         );

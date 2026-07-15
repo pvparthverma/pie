@@ -54,7 +54,9 @@ struct CPort {
     std::uint8_t  port = 0;         // PtirPort
     bool          is_const = false;
     std::uint32_t chan = 0;         // src == channel
-    // const payload (src == const) is skipped structurally (types via Option-B).
+    std::uint8_t  const_dtype = 0;
+    CShape        const_shape;
+    std::vector<std::uint8_t> const_data;
 };
 
 // A decoded op: its tag + the channel it touches (chan ops) + a compact operand
@@ -123,6 +125,12 @@ struct Cur {
     std::uint8_t u8() { if (!need(1)) return 0; return p[i++]; }
     std::uint16_t u16() { if (!need(2)) return 0; std::uint16_t v; std::memcpy(&v, p + i, 2); i += 2; return v; }
     std::uint32_t u32() { if (!need(4)) return 0; std::uint32_t v; std::memcpy(&v, p + i, 4); i += 4; return v; }
+    std::vector<std::uint8_t> bytes(std::size_t k) {
+        if (!need(k)) return {};
+        std::vector<std::uint8_t> out(p + i, p + i + k);
+        i += k;
+        return out;
+    }
     void skip(std::size_t k) { if (need(k)) i += k; }
     CShape shape() { CShape s; s.rank = u8(); if (s.rank > 4) { err = true; return s; } for (int d = 0; d < s.rank; ++d) s.dims[d] = u32(); return s; }
 };
@@ -234,12 +242,16 @@ inline bool decode(const std::uint8_t* data, std::size_t len, Container& out, De
         if (src == 0) { p.is_const = false; p.chan = c.u32(); }
         else {  // const: dtype, shape, data[numel*elem]
             p.is_const = true;
-            std::uint8_t dt = c.u8();
-            CShape s = c.shape();
-            std::uint64_t numel = s.rank == 0 ? 1 : 1;
-            for (int d = 0; d < s.rank; ++d) numel *= s.dims[d];
-            std::size_t elem = (dt == PTIR_DT_BOOL) ? 1 : 4;
-            c.skip(numel * elem);
+            p.const_dtype = c.u8();
+            p.const_shape = c.shape();
+            std::uint64_t numel =
+                p.const_shape.rank == 0 ? 1 : 1;
+            for (int d = 0; d < p.const_shape.rank; ++d) {
+                numel *= p.const_shape.dims[d];
+            }
+            const std::size_t elem =
+                p.const_dtype == PTIR_DT_BOOL ? 1 : 4;
+            p.const_data = c.bytes(numel * elem);
         }
         out.ports.push_back(p);
         if (c.err) return fail("port overrun");

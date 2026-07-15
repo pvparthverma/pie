@@ -226,6 +226,8 @@ struct PortBinding {
     std::uint8_t port = 0;      // PtirPort tag
     ChannelId    channel = 0;
     bool         is_const = false;   // const-folded port (no channel consumption)
+    TensorType   const_type;
+    std::vector<std::uint8_t> const_data;
 };
 
 // True if a port CONSUMES (takes) its channel at the descriptor phase (advances

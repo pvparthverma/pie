@@ -18,8 +18,8 @@ use crate::geometry::GeometryClass;
 
 /// Current direct local ABI version.
 ///
-/// v7: bind-time geometry classification with an echoed driver ACK.
-pub const PIE_DRIVER_ABI_VERSION: u32 = 7;
+/// v8: shape-derived decode envelopes and per-port device capabilities.
+pub const PIE_DRIVER_ABI_VERSION: u32 = 8;
 pub const PIE_MODEL_COMPONENT_FULL: u32 = 0;
 pub const PIE_MODEL_COMPONENT_TEXT: u32 = 1;
 pub const PIE_MODEL_COMPONENT_ENCODE: u32 = 2;
@@ -38,8 +38,7 @@ pub const PIE_STATUS_CLOSED: i32 = -4;
 pub const PIE_STATUS_DRIVER_ERROR: i32 = -5;
 
 pub const PIE_GEOMETRY_CLASS_HOST: u32 = GeometryClass::Host as u32;
-pub const PIE_GEOMETRY_CLASS_SUBMISSION_FIXED_TOKEN: u32 =
-    GeometryClass::SubmissionFixedToken as u32;
+pub const PIE_GEOMETRY_CLASS_DECODE_ENVELOPE: u32 = GeometryClass::DecodeEnvelope as u32;
 
 /// Reset the recurrent-state slot before executing the request.
 pub const PIE_RS_FLAG_RESET: u8 = 1;
@@ -463,10 +462,10 @@ impl Default for PieProgramDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieInstanceDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v7.
+    /// Must be zero in ABI v8.
     pub reserved0: u32,
     pub geometry_class: u32,
-    /// Must be zero in ABI v7.
+    /// Must be zero in ABI v8.
     pub reserved1: u32,
     pub program_id: u64,
     pub requested_instance_id: u64,
@@ -497,7 +496,7 @@ impl Default for PieInstanceDesc {
 pub struct PieInstanceBinding {
     pub instance_id: u64,
     pub geometry_class: u32,
-    /// Must be zero in ABI v7.
+    /// Must be zero in ABI v8.
     pub reserved0: u32,
 }
 

@@ -270,7 +270,7 @@ impl PartnerLinkManager {
                     max_forward_tokens: hello.capabilities.max_forward_tokens as usize,
                     max_page_refs: hello.capabilities.max_page_refs as usize,
                 },
-                supports_fixed_device_tokens: false,
+                device_geometry_port_mask: hello.capabilities.device_geometry_port_mask,
             },
             pie_engine::driver::DriverBackend::Remote(remote),
         );

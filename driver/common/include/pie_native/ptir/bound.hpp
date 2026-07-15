@@ -394,8 +394,20 @@ inline TranslateResult container_to_trace(const container::Container& c, const B
         out.extern_name = ch.extern_name;
         t.channels.push_back(out);
     }
-    for (const container::CPort& p : c.ports)
-        t.ports.push_back({p.port, p.chan, p.is_const});
+    for (const container::CPort& p : c.ports) {
+        PortBinding binding;
+        binding.port = p.port;
+        binding.channel = p.chan;
+        binding.is_const = p.is_const;
+        if (p.is_const) {
+            binding.const_type.dtype =
+                from_wire_dtype(p.const_dtype);
+            binding.const_type.shape =
+                from_cshape(p.const_shape);
+            binding.const_data = p.const_data;
+        }
+        t.ports.push_back(std::move(binding));
+    }
 
     std::uint32_t global_base = 0;
     for (std::size_t si = 0; si < c.stages.size(); ++si) {
