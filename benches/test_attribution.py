@@ -77,6 +77,7 @@ def measured_trace(hash_value: int) -> str:
             "wave_id": 100,
             "fire_count": 1,
             "membership_hash": hash_value,
+            "descriptor_resolve_us": 3,
             "host_total_us": 4,
         },
         {
@@ -107,6 +108,10 @@ class FireTimingTests(unittest.TestCase):
             summary = extract_fire_timing(log, artifact, expected_processes=1)
 
             self.assertEqual(summary["records"], 6)
+            self.assertEqual(
+                summary["stage_us"]["descriptor_resolve_us"]["median"],
+                3.0,
+            )
             self.assertEqual(summary["correlation"]["membership"]["mismatches"], 0)
             self.assertEqual(summary["ttft"]["processes"], 1)
             self.assertEqual(

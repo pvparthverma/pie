@@ -63,6 +63,7 @@ struct ResolvedPrograms {
     std::vector<FireGeometry>  per_program;
     std::vector<std::uint8_t>  is_device_geometry;
     std::size_t                device_count = 0;
+    bool                       device_composed = false;
 };
 
 inline bool validate_fire_geometry(const FireGeometry& geometry,

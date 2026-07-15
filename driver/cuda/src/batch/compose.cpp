@@ -575,7 +575,10 @@ void handle_fire_batch(
                 rpg,
                 &dg_err,
                 engine.forward_fn.supports_runtime_window,
-                staged_launch.get());
+                staged_launch.get(),
+                engine.graph_cache != nullptr &&
+                    engine.forward_fn.graph_safe &&
+                    engine.tp_comm == nullptr);
             if (!dg_resolved && !dg_err.empty()) {
                 throw std::runtime_error(dg_err);
             }
@@ -612,6 +615,22 @@ void handle_fire_batch(
                 prog_sample_csr[program + 1] =
                     prog_sample_csr[program] +
                     composed.prog_sample_counts[program];
+            }
+            if (rpg.device_composed) {
+                constexpr std::uint32_t unavailable =
+                    std::numeric_limits<std::uint32_t>::max();
+                std::fill(
+                    composed.prog_kv_lens.begin(),
+                    composed.prog_kv_lens.end(),
+                    unavailable);
+                std::fill(
+                    composed.prog_page_counts.begin(),
+                    composed.prog_page_counts.end(),
+                    unavailable);
+                std::fill(
+                    composed.prog_key_lens.begin(),
+                    composed.prog_key_lens.end(),
+                    unavailable);
             }
         }
         if (dbg_fire && dbg_ft.resolve_end == clock::time_point{}) {
@@ -908,12 +927,17 @@ void handle_fire_batch(
         // Refill persistent device buffers with this fire's wire inputs.
         // Same device addresses every fire — required for graph-replay
         // safety; cheap (single async memcpy each) on its own.
-        pi.tokens.copy_from_host(forward_inputs.tokens);
-        pi.positions.copy_from_host(forward_inputs.positions);
-        pi.qo_indptr.copy_from_host(forward_inputs.qo_indptr);
-        pi.kv_page_indices.copy_from_host(forward_inputs.kv_page_indices);
-        pi.kv_page_indptr.copy_from_host(forward_inputs.kv_page_indptr);
-        pi.kv_last_page_lens.copy_from_host(forward_inputs.kv_last_page_lens);
+        if (!rpg.device_composed) {
+            pi.tokens.copy_from_host(forward_inputs.tokens);
+            pi.positions.copy_from_host(forward_inputs.positions);
+            pi.qo_indptr.copy_from_host(forward_inputs.qo_indptr);
+            pi.kv_page_indices.copy_from_host(
+                forward_inputs.kv_page_indices);
+            pi.kv_page_indptr.copy_from_host(
+                forward_inputs.kv_page_indptr);
+            pi.kv_last_page_lens.copy_from_host(
+                forward_inputs.kv_last_page_lens);
+        }
 
         // BRLE attention masks. For any batch that isn't pure causal, decode +
         // upload a packed bitmap and route through the flashinfer kCustom path.
@@ -1139,10 +1163,12 @@ void handle_fire_batch(
                     "ptir: composed write descriptor exceeds persistent "
                     "input capacity");
             }
-            pi.w_page.copy_from_host(
-                std::span<const std::uint32_t>(composed.w_page));
-            pi.w_off.copy_from_host(
-                std::span<const std::uint32_t>(composed.w_off));
+            if (!rpg.device_composed) {
+                pi.w_page.copy_from_host(
+                    std::span<const std::uint32_t>(composed.w_page));
+                pi.w_off.copy_from_host(
+                    std::span<const std::uint32_t>(composed.w_off));
+            }
             has_write_desc = true;
         }
 
@@ -1230,7 +1256,7 @@ void handle_fire_batch(
         if (!rs_is_fold && N > tensor_rows(ws.logits)) {
             throw std::runtime_error("forward batch exceeds logits workspace");
         }
-        if (!sample_rows.empty()) {
+        if (!sample_rows.empty() && !rpg.device_composed) {
             pi.sample_idx.copy_from_host(
                 std::span<const std::int32_t>(sample_rows));
         }
@@ -1374,37 +1400,74 @@ void handle_fire_batch(
             }
         }
 
-        CUDA_CHECK(cudaMemsetAsync(
-            pi.row_valid.data(), 1,
-            static_cast<std::size_t>(forward_N),
-            cublas.stream()));
+        if (!rpg.device_composed) {
+            CUDA_CHECK(cudaMemsetAsync(
+                pi.row_valid.data(), 1,
+                static_cast<std::size_t>(forward_N),
+                cublas.stream()));
+        }
         const bool has_decode_envelopes = composed_ready &&
             engine.dispatch->has_decode_envelopes(dispatch_view);
         if (has_decode_envelopes) {
-            if (engine.graph_pad_page < 0 ||
-                !engine.dispatch->enqueue_decode_envelopes(
-                dispatch_view,
-                program_token_starts,
-                composed.prog_request_starts,
-                std::span<const std::uint32_t>(
-                    h_kvpp_forward,
-                    static_cast<std::size_t>(forward_R) + 1),
-                pipeline::DecodeEnvelopeDeviceBuffers{
-                    .token_ids = pi.tokens.data(),
-                    .position_ids = pi.positions.data(),
-                    .kv_page_indices = pi.kv_page_indices.data(),
-                    .kv_page_indptr = pi.kv_page_indptr.data(),
-                    .kv_last_page_lens =
-                        pi.kv_last_page_lens.data(),
-                    .row_valid = pi.row_valid.data(),
-                    .rs_slot_ids =
-                        use_slots ? pi.slot_ids.data() : nullptr,
-                    .dummy_page = static_cast<std::uint32_t>(
-                        engine.graph_pad_page),
-                    .page_size = static_cast<std::uint32_t>(
-                        kv_cache.page_size()),
-                },
-                *staged_launch)) {
+            bool enqueued = false;
+            if (engine.graph_pad_page >= 0 && rpg.device_composed) {
+                std::string fixed_error;
+                enqueued = engine.dispatch->enqueue_fixed_decode(
+                    dispatch_view,
+                    static_cast<std::uint32_t>(kv_cache.page_size()),
+                    static_cast<std::uint32_t>(kv_cache.num_pages()),
+                    pipeline::FixedDecodeDeviceBuffers{
+                        .token_ids = pi.tokens.data(),
+                        .position_ids = pi.positions.data(),
+                        .qo_indptr = pi.qo_indptr.data(),
+                        .kv_page_indices = pi.kv_page_indices.data(),
+                        .kv_page_indptr = pi.kv_page_indptr.data(),
+                        .kv_last_page_lens =
+                            pi.kv_last_page_lens.data(),
+                        .w_page = pi.w_page.data(),
+                        .w_off = pi.w_off.data(),
+                        .row_valid = pi.row_valid.data(),
+                        .rs_slot_ids =
+                            use_slots ? pi.slot_ids.data() : nullptr,
+                        .sample_indices = pi.sample_idx.data(),
+                        .token_capacity = pi.tokens.size(),
+                        .request_capacity =
+                            pi.kv_last_page_lens.size(),
+                        .page_capacity = pi.kv_page_indices.size(),
+                        .dummy_page = static_cast<std::uint32_t>(
+                            engine.graph_pad_page),
+                    },
+                    &fixed_error,
+                    *staged_launch);
+                if (!enqueued && !fixed_error.empty()) {
+                    throw std::runtime_error(fixed_error);
+                }
+            } else if (engine.graph_pad_page >= 0) {
+                enqueued = engine.dispatch->enqueue_decode_envelopes(
+                    dispatch_view,
+                    program_token_starts,
+                    composed.prog_request_starts,
+                    std::span<const std::uint32_t>(
+                        h_kvpp_forward,
+                        static_cast<std::size_t>(forward_R) + 1),
+                    pipeline::DecodeEnvelopeDeviceBuffers{
+                        .token_ids = pi.tokens.data(),
+                        .position_ids = pi.positions.data(),
+                        .kv_page_indices = pi.kv_page_indices.data(),
+                        .kv_page_indptr = pi.kv_page_indptr.data(),
+                        .kv_last_page_lens =
+                            pi.kv_last_page_lens.data(),
+                        .row_valid = pi.row_valid.data(),
+                        .rs_slot_ids =
+                            use_slots ? pi.slot_ids.data() : nullptr,
+                        .dummy_page = static_cast<std::uint32_t>(
+                            engine.graph_pad_page),
+                        .page_size = static_cast<std::uint32_t>(
+                            kv_cache.page_size()),
+                    },
+                    *staged_launch);
+            }
+            if (!enqueued) {
                 throw std::runtime_error(
                     "decode envelope composition is unavailable");
             }

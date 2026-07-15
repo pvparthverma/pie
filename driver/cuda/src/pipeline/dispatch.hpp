@@ -97,6 +97,8 @@ struct FixedDecodeDeviceBuffers {
     std::uint32_t* w_page = nullptr;
     std::uint32_t* w_off = nullptr;
     std::uint8_t* row_valid = nullptr;
+    std::int32_t* rs_slot_ids = nullptr;
+    std::int32_t* sample_indices = nullptr;
     std::size_t token_capacity = 0;
     std::size_t request_capacity = 0;
     std::size_t page_capacity = 0;
@@ -224,13 +226,16 @@ class Dispatch {
     // program was resolved; false with an empty `*err` if the batch carries
     // none, or false with a non-empty `*err` on failure (not-ready descriptor
     // channel (W1.6), bad geometry — the executor must fail the fire).
+    // When allowed, fixed one-token graph buckets return a shape-only template;
+    // `enqueue_fixed_decode` resolves their values entirely on device.
     bool resolve_descriptors(const pie_native::LaunchView& view,
                              std::uint32_t page_size,
                              std::uint32_t device_pages,
                              ResolvedPrograms& out,
                              std::string* err,
                              bool allow_structured_masks = false,
-                             StagedLaunch* launch = nullptr);
+                             StagedLaunch* launch = nullptr,
+                             bool allow_device_composed = false);
 
     // Enqueue the fixed-capacity single-token decode lowering directly into
     // stable model input buffers. Returns false with an empty error when the
