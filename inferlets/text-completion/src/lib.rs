@@ -5,6 +5,7 @@
 
 use inferlet::{Context, Result, chat, model::Model, runtime, sample::Sampler};
 use serde::Deserialize;
+use std::time;
 
 #[derive(Deserialize)]
 struct Input {
@@ -52,6 +53,9 @@ async fn main(input: Input) -> Result<String> {
 
     let mut chat = chat::Decoder::new(&model);
     let mut text = String::new();
+    let mut num_output_tokens = 0usize;
+
+    let start_time = time::Instant::now();
 
     let mut g = ctx
         .generate(Sampler::TopP {
@@ -66,6 +70,7 @@ async fn main(input: Input) -> Result<String> {
         if out.tokens.is_empty() {
             continue;
         }
+        num_output_tokens += out.tokens.len();
 
         match chat.feed(&out.tokens)? {
             chat::Event::Delta(s) => {
@@ -80,5 +85,18 @@ async fn main(input: Input) -> Result<String> {
         }
     }
 
-    Ok(text)
+    let duration = start_time.elapsed();
+
+    let tokens_per_sec = if duration.as_secs_f64() > 0.0 {
+        num_output_tokens as f64 / duration.as_secs_f64()
+    } else {
+        0.0
+    };
+
+    let stats = format!(
+        "\nGenerated {} tokens in {:?} ({:.2} tokens/sec)",
+        num_output_tokens, duration, tokens_per_sec
+    );
+
+    Ok(format!("{}\n{}", text, stats))
 }

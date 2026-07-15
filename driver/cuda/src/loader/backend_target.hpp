@@ -21,6 +21,11 @@ struct BackendTarget {
     // expert GEMM kernels; auto selects it only when `mxfp4_native_gemm` is
     // true for the current build and GPU.
     Mxfp4MoeLowering mxfp4_moe = Mxfp4MoeLowering::Bf16Dequant;
+
+    // SSD expert streaming: routed MoE expert weights are excluded from the
+    // compiled storage program (no VRAM allocation, no startup copies) and
+    // paged on demand into the driver's expert stream cache at forward time.
+    bool stream_routed_experts = false;
 };
 
 }  // namespace pie_cuda_driver

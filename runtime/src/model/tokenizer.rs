@@ -703,6 +703,17 @@ impl Tokenizer {
 
     /// Look up a token string → ID.
     pub fn token_to_id(&self, token: &str) -> Option<u32> {
+        // Added/special tokens first: their canonical spelling is the raw
+        // content string, while the base-vocab key for the same ID may be
+        // GPT-2 byte-remapped (e.g. DeepSeek's `<｜end▁of▁sentence｜>`),
+        // so the bytes lookup below would miss them.
+        if let Some(matcher) = &self.added_token_matcher {
+            if let Some(m) = matcher.find(token) {
+                if m.start() == 0 && m.end() == token.len() {
+                    return Some(self.added_token_ids[m.pattern().as_usize()]);
+                }
+            }
+        }
         self.bpe.bytes_to_id(token.as_bytes())
     }
 

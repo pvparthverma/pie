@@ -416,6 +416,9 @@ pub struct PieLoaderBackendTargetView {
     pub preferred_alignment: u32,
     pub mxfp4_moe: PieLoaderMxfp4MoePolicy,
     pub native_mxfp4_moe: bool,
+    /// SSD-streaming mode: exclude routed MoE expert weights from the
+    /// compiled storage program (the driver pages them on demand).
+    pub stream_routed_experts: bool,
 }
 
 impl Default for PieLoaderBackendTargetView {
@@ -428,6 +431,7 @@ impl Default for PieLoaderBackendTargetView {
             preferred_alignment: 0,
             mxfp4_moe: PieLoaderMxfp4MoePolicy::RoutedDecode,
             native_mxfp4_moe: false,
+            stream_routed_experts: false,
         }
     }
 }

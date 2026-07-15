@@ -306,6 +306,9 @@ struct PieLoaderBackendTargetView {
   uint32_t preferred_alignment;
   PieLoaderMxfp4MoePolicy mxfp4_moe;
   bool native_mxfp4_moe;
+  /// SSD-streaming mode: exclude routed MoE expert weights from the
+  /// compiled storage program (the driver pages them on demand).
+  bool stream_routed_experts;
 };
 
 struct PieLoaderCompileInput {

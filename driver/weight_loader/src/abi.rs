@@ -472,6 +472,10 @@ struct ArchProfile {
     /// llama-family rules; archs with a different expert/attention layout (e.g.
     /// DeepSeek-V4's native `.ffn.experts.w*`) register their own function.
     shard_axis_fn: fn(&str) -> Option<Axis>,
+    /// SSD expert streaming: matcher for routed-expert checkpoint tensors that
+    /// can be excluded from the storage program and paged in on demand by the
+    /// driver. `None` = arch does not support `stream_routed_experts`.
+    streamed_expert_tensor_fn: Option<fn(&str) -> bool>,
 }
 
 const GENERIC_ARCH: ArchProfile = ArchProfile {
@@ -487,6 +491,7 @@ const GENERIC_ARCH: ArchProfile = ArchProfile {
     skip_dense_qkv_fusion: false,
     stack_per_expert_moe: false,
     shard_axis_fn: llama_like_shard_axis,
+    streamed_expert_tensor_fn: None,
 };
 
 /// (matching model_type strings, profile). Matched case-insensitively. The
@@ -510,7 +515,11 @@ const ARCH_PROFILES: &[(&[&str], ArchProfile)] = &[
     (
         // Native `.ffn.experts.w*` naming + per-expert intermediate sharding.
         &["deepseek_v4"],
-        ArchProfile { shard_axis_fn: dsv4_shard_axis, ..GENERIC_ARCH },
+        ArchProfile {
+            shard_axis_fn: dsv4_shard_axis,
+            streamed_expert_tensor_fn: Some(is_dsv4_routed_expert_tensor),
+            ..GENERIC_ARCH
+        },
     ),
     (&["phi3"], ArchProfile { phi3_fused_splits: true, ..GENERIC_ARCH }),
     (
@@ -564,6 +573,7 @@ impl DefaultAbiBuilder<'_> {
 
     fn build(&mut self) -> Result<(), CompileError> {
         let runtime_quant = self.runtime_quant_scheme()?;
+        self.skip_streamed_routed_experts()?;
         self.add_phi3_fused_splits()?;
         self.add_gpt_oss_mxfp4_groups()?;
         self.add_fused_moe_gate_up_tp_slices()?;
@@ -585,6 +595,45 @@ impl DefaultAbiBuilder<'_> {
             } else {
                 self.push_direct(raw, self.output_name(&raw.name), self.shard_axis(&raw.name));
             }
+        }
+        Ok(())
+    }
+
+    /// SSD expert streaming: consume every routed-expert checkpoint tensor
+    /// before any contract-emitting pass runs, so the compiled program never
+    /// allocates or copies them. The driver records their file extents and
+    /// pages them into a bounded GPU cache on demand at forward time.
+    fn skip_streamed_routed_experts(&mut self) -> Result<(), CompileError> {
+        if !self.target.stream_routed_experts {
+            return Ok(());
+        }
+        let Some(is_streamed) = self.profile().streamed_expert_tensor_fn else {
+            return Err(CompileError::InvalidInput(format!(
+                "stream_routed_experts is not supported for model_type='{}' \
+                 (supported: deepseek_v4)",
+                self.cfg.model_type
+            )));
+        };
+        if self.target.tp_size > 1 {
+            return Err(CompileError::InvalidInput(
+                "stream_routed_experts requires tp_size=1 (per-expert TP shards \
+                 are strided file extents, which streaming does not support yet)"
+                    .to_string(),
+            ));
+        }
+        let mut skipped = 0usize;
+        for raw in &self.metadata.tensors {
+            if is_streamed(&raw.name) {
+                self.consumed.insert(raw.id);
+                skipped += 1;
+            }
+        }
+        if skipped == 0 {
+            return Err(CompileError::InvalidInput(
+                "stream_routed_experts is set but the checkpoint contains no \
+                 routed-expert tensors"
+                    .to_string(),
+            ));
         }
         Ok(())
     }
@@ -2063,6 +2112,25 @@ fn dsv4_shard_axis(name: &str) -> Option<Axis> {
     }
     // Everything else replicated (avoids TP communication in main path).
     None
+}
+
+/// DeepSeek-V4 routed-expert tensors: `…ffn.experts.{E}.{w1,w2,w3}.{weight,scale}`.
+/// Shared experts live under `.ffn.shared_experts.` and never match. Router
+/// tensors (`ffn.gate.*`) never match either — only per-expert weights and
+/// their MXFP4 block scales are streamable.
+fn is_dsv4_routed_expert_tensor(name: &str) -> bool {
+    name.contains(".ffn.experts.")
+        && ends_with_any(
+            name,
+            &[
+                ".w1.weight",
+                ".w1.scale",
+                ".w2.weight",
+                ".w2.scale",
+                ".w3.weight",
+                ".w3.scale",
+            ],
+        )
 }
 
 fn ends_with_any(value: &str, suffixes: &[&str]) -> bool {

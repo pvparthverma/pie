@@ -26,6 +26,10 @@ pub struct StorageTarget {
     pub preferred_alignment: u32,
     pub mxfp4_moe: Mxfp4MoePolicy,
     pub native_mxfp4_moe: bool,
+    /// SSD-streaming mode: routed MoE expert weights are excluded from the
+    /// storage program (no allocation, no copies) and are instead paged in
+    /// on demand by the driver's expert stream cache at forward time.
+    pub stream_routed_experts: bool,
 }
 
 impl Default for StorageTarget {
@@ -38,6 +42,7 @@ impl Default for StorageTarget {
             preferred_alignment: 1,
             mxfp4_moe: Mxfp4MoePolicy::RoutedDecode,
             native_mxfp4_moe: false,
+            stream_routed_experts: false,
         }
     }
 }
