@@ -429,7 +429,7 @@ void llama_like_forward_paged(
             decode_fused_post_enabled() &&
             is_pure_decode &&
             !has_custom_mask &&
-            !has_write_desc &&
+            (!has_write_desc || (w_page_d != nullptr && w_off_d != nullptr)) &&
             native_bf16_kv_cache &&
             !head_dim_padded &&
             !fwd_cfg.use_qkv_bias &&
@@ -458,6 +458,9 @@ void llama_like_forward_paged(
                     positions,
                     rope_table,
                     kv_page_indices, kv_page_indptr, kv_last_page_lens,
+                    has_write_desc ? w_page_d : nullptr,
+                    has_write_desc ? w_off_d : nullptr,
+                    row_valid_d,
                     R, num_q_heads_local, num_kv_heads_local, d,
                     cache.page_size(), cache.hnd_layout(),
                     cfg.rope_theta, eps, stream);

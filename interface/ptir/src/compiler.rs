@@ -831,6 +831,16 @@ fn simplify_alias(
     result_type: &SymbolicType,
     literals: &[Option<Literal>],
 ) -> Option<u32> {
+    if result_type
+        .dims
+        .iter()
+        .all(|dim| *dim == Dimension::Static(1))
+    {
+        match *op {
+            Op::CumSum(value) | Op::CumProd(value) => return Some(value),
+            _ => {}
+        }
+    }
     if result_type.dtype == DType::F32 {
         return None;
     }
@@ -2629,6 +2639,37 @@ mod tests {
         let mut profile = ModelProfile::dummy();
         profile.vocab = vocab;
         bind(container, profile).unwrap()
+    }
+
+    #[test]
+    fn singleton_scans_normalize_to_aliases() {
+        let bound = bind(
+            TraceContainer {
+                channels: vec![
+                    channel(Shape::vector(1), DType::F32, HostRole::None, true),
+                    channel(Shape::vector(1), DType::F32, HostRole::Reader, false),
+                ],
+                stages: vec![StageProgram {
+                    stage: Stage::Prologue,
+                    ops: vec![
+                        Op::ChanTake(0),
+                        Op::CumSum(0),
+                        Op::ChanPut { chan: 1, value: 1 },
+                    ],
+                }],
+                ..TraceContainer::default()
+            },
+            ModelProfile::dummy(),
+        )
+        .unwrap();
+        let compiled = compile_stage(&bound, Stage::Prologue).unwrap();
+        assert!(
+            !compiled
+                .normalized
+                .ops
+                .iter()
+                .any(|op| matches!(op, Op::CumSum(_) | Op::CumProd(_)))
+        );
     }
 
     #[derive(Clone, Copy)]
