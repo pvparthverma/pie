@@ -37,8 +37,14 @@ pub const PIE_STATUS_CLOSED: i32 = -4;
 /// The driver encountered an internal failure after accepting the call.
 pub const PIE_STATUS_DRIVER_ERROR: i32 = -5;
 
-pub const PIE_GEOMETRY_CLASS_HOST: u32 = GeometryClass::Host as u32;
-pub const PIE_GEOMETRY_CLASS_DECODE_ENVELOPE: u32 = GeometryClass::DecodeEnvelope as u32;
+// Literal values so cbindgen emits plain macros; the assert pins them to the
+// Rust enum.
+pub const PIE_GEOMETRY_CLASS_HOST: u32 = 0;
+pub const PIE_GEOMETRY_CLASS_DECODE_ENVELOPE: u32 = 1;
+const _: () = {
+    assert!(PIE_GEOMETRY_CLASS_HOST == GeometryClass::Host as u32);
+    assert!(PIE_GEOMETRY_CLASS_DECODE_ENVELOPE == GeometryClass::DecodeEnvelope as u32);
+};
 
 /// Reset the recurrent-state slot before executing the request.
 pub const PIE_RS_FLAG_RESET: u8 = 1;
@@ -169,7 +175,7 @@ pub const PIE_TERMINAL_OUTCOME_RETRY: PieTerminalOutcome = 3;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PieTerminalCell {
     pub outcome: PieTerminalOutcome,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
 }
 
@@ -190,7 +196,7 @@ pub struct PieTerminalCellPtrSlice {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieChannelDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     pub channel_id: u64,
     pub shape: PieU32Slice,
@@ -203,7 +209,7 @@ pub struct PieChannelDesc {
     /// One of `PIE_CHANNEL_EXTERN_*`.
     pub extern_dir: u8,
     pub capacity: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved1: u32,
     pub reader_wait_id: u64,
     pub writer_wait_id: u64,
@@ -342,7 +348,7 @@ pub struct PiePoolRangeSlice {
 #[derive(Debug, Clone, Copy)]
 pub struct PieRuntimeCallbacks {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     /// Opaque runtime-owned context pointer forwarded to [`PieRuntimeNotifyFn`].
     pub ctx: *mut c_void,
@@ -380,7 +386,7 @@ unsafe impl Sync for PieCompletion {}
 #[derive(Debug, Clone, Copy)]
 pub struct PieDriverCreateDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     pub config_bytes: PieBytes,
     pub runtime: PieRuntimeCallbacks,
@@ -437,7 +443,7 @@ impl Default for PieModelLoadDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieProgramDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     /// Stable C3 registration/cache key; canonical bytes are only needed on first registration.
     pub program_hash: u64,
@@ -462,10 +468,12 @@ impl Default for PieProgramDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieInstanceDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v8.
+    /// Reserved; must be zero.
     pub reserved0: u32,
+    /// Runtime-derived geometry class; the driver verifies this against the
+    /// registered trace and echoes it in `PieInstanceBinding`.
     pub geometry_class: u32,
-    /// Must be zero in ABI v8.
+    /// Reserved; must be zero.
     pub reserved1: u32,
     pub program_id: u64,
     pub requested_instance_id: u64,
@@ -496,7 +504,7 @@ impl Default for PieInstanceDesc {
 pub struct PieInstanceBinding {
     pub instance_id: u64,
     pub geometry_class: u32,
-    /// Must be zero in ABI v8.
+    /// Reserved; must be zero.
     pub reserved0: u32,
 }
 
@@ -505,7 +513,7 @@ pub struct PieInstanceBinding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieLaunchDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     /// Bound instance ids, one per fire/program in scheduler order.
     pub instance_ids: PieU64Slice,
@@ -535,7 +543,7 @@ pub struct PieLaunchDesc {
     pub single_token_mode: u8,
     /// Boolean `0`/`1`; any other value is invalid.
     pub has_user_mask: u8,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved_flags: [u8; 6],
     pub image_indptr: PieU32Slice,
     pub image_grids: PieU32Slice,
@@ -695,7 +703,7 @@ pub struct PieKvCopyDesc {
     pub src_device_ordinal: u32,
     pub dst_domain: PieMemoryDomain,
     pub dst_device_ordinal: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     pub src_page_ids: PieU32Slice,
     pub dst_page_ids: PieU32Slice,
@@ -723,7 +731,7 @@ impl Default for PieKvCopyDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PieStateCopyDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     pub slot_ranges: PieStateCopyRangeSlice,
 }
@@ -743,7 +751,7 @@ impl Default for PieStateCopyDesc {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PiePoolResizeDesc {
     pub abi_version: u32,
-    /// Must be zero in ABI v1.
+    /// Reserved; must be zero.
     pub reserved0: u32,
     pub pool_id: u64,
     pub target_pages: u64,

@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-pub const DEVICE_PORT_EMBED_TOKENS: u32 = 1 << 0;
-pub const DEVICE_PORT_POSITIONS: u32 = 1 << 2;
-pub const DEVICE_PORT_KV_LEN: u32 = 1 << 5;
+pub const PIE_DEVICE_PORT_EMBED_TOKENS: u32 = 1 << 0;
+pub const PIE_DEVICE_PORT_POSITIONS: u32 = 1 << 2;
+pub const PIE_DEVICE_PORT_KV_LEN: u32 = 1 << 5;
 
-pub const CUDA_DECODE_ENVELOPE_PORTS: u32 =
-    DEVICE_PORT_EMBED_TOKENS | DEVICE_PORT_POSITIONS | DEVICE_PORT_KV_LEN;
+/// Full device-resolved port mask of the `DecodeEnvelope` geometry class.
+/// Driver-neutral: any backend that executes the class resolves exactly these
+/// ports on device.
+pub const PIE_DECODE_ENVELOPE_PORTS: u32 =
+    PIE_DEVICE_PORT_EMBED_TOKENS | PIE_DEVICE_PORT_POSITIONS | PIE_DEVICE_PORT_KV_LEN;
 
 /// Runtime-derived execution-geometry contract acknowledged at instance bind.
 #[repr(u32)]

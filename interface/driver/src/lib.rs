@@ -23,8 +23,8 @@ pub use capabilities::{
     KV_COPY_HOST_TO_DEVICE, KV_COPY_HOST_TO_HOST, ModelLoadDesc,
 };
 pub use geometry::{
-    CUDA_DECODE_ENVELOPE_PORTS, DEVICE_PORT_EMBED_TOKENS, DEVICE_PORT_KV_LEN,
-    DEVICE_PORT_POSITIONS, GeometryClass,
+    PIE_DECODE_ENVELOPE_PORTS, PIE_DEVICE_PORT_EMBED_TOKENS, PIE_DEVICE_PORT_KV_LEN,
+    PIE_DEVICE_PORT_POSITIONS, GeometryClass,
 };
 pub use local::*;
 pub use plan::{

@@ -184,7 +184,7 @@ pub fn classify_decode_envelope(
         ));
     }
 
-    let required = pie_driver_abi::DEVICE_PORT_EMBED_TOKENS | pie_driver_abi::DEVICE_PORT_KV_LEN;
+    let required = pie_driver_abi::PIE_DEVICE_PORT_EMBED_TOKENS | pie_driver_abi::PIE_DEVICE_PORT_KV_LEN;
     if device_port_mask & required != required {
         return Err("bound driver cannot resolve loop-carried token/KV length".to_string());
     }
@@ -206,7 +206,7 @@ pub fn classify_decode_envelope(
                         u32::from_le_bytes(bytes.try_into().unwrap()) < token_count
                     }) => {}
             (Port::Positions, PortSource::Channel(channel)) => {
-                if device_port_mask & pie_driver_abi::DEVICE_PORT_POSITIONS == 0 {
+                if device_port_mask & pie_driver_abi::PIE_DEVICE_PORT_POSITIONS == 0 {
                     return Err("bound driver cannot resolve device-carried positions".to_string());
                 }
                 let declaration = container.channels.get(*channel as usize).ok_or_else(|| {
@@ -633,7 +633,7 @@ mod tests {
             Op::ChanPut { chan: 1, value: 1 },
         ];
         add_explicit_geometry(&mut container, 1, 1);
-        let capabilities = pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS;
+        let capabilities = pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS;
         let envelope = classify_decode_envelope(&container, capabilities)
             .unwrap()
             .expect("plain loop-carried decode");
@@ -663,7 +663,7 @@ mod tests {
         add_explicit_geometry(&mut container, 1, 1);
 
         let envelope =
-            classify_decode_envelope(&container, pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS)
+            classify_decode_envelope(&container, pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS)
                 .unwrap()
                 .expect("seeded prefill envelope");
         assert!(!envelope.loop_carried);
@@ -681,7 +681,7 @@ mod tests {
 
     #[test]
     fn decode_envelope_derives_multitoken_and_multilane_shapes() {
-        let capabilities = pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS;
+        let capabilities = pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS;
         let mut multi_token = section3_container();
         multi_token.channels[0].shape = Shape::vector(4);
         multi_token.ports[1] = const_port(Port::EmbedIndptr, &[0, 4]);

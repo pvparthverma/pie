@@ -1333,7 +1333,7 @@ int Context::Impl::load_model(
         {"has_mtp_logits", has_usable_mtp_logits},
         {"has_mtp_drafts", false},
         {"has_value_head", false},
-        {"device_geometry_port_mask", PIE_CUDA_DECODE_ENVELOPE_PORTS},
+        {"device_geometry_port_mask", PIE_DECODE_ENVELOPE_PORTS},
         {"max_forward_tokens", mem_plan.capacity.max_forward_tokens},
         {"max_forward_requests", max_forward_requests_caps},
         {"max_page_refs", mem_plan.capacity.max_page_refs},

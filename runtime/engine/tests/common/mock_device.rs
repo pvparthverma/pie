@@ -220,7 +220,7 @@ fn register_dummy_driver(
         DriverSpec {
             num_kv_pages,
             limits,
-            device_geometry_port_mask: pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS,
+            device_geometry_port_mask: pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS,
         },
         backend,
     );

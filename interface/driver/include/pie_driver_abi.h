@@ -13,10 +13,23 @@
 
 #define KV_COPY_HOST_TO_HOST (1 << 3)
 
+#define PIE_DEVICE_PORT_EMBED_TOKENS (1 << 0)
+
+#define PIE_DEVICE_PORT_POSITIONS (1 << 2)
+
+#define PIE_DEVICE_PORT_KV_LEN (1 << 5)
+
+/**
+ * Full device-resolved port mask of the `DecodeEnvelope` geometry class.
+ * Driver-neutral: any backend that executes the class resolves exactly these
+ * ports on device.
+ */
+#define PIE_DECODE_ENVELOPE_PORTS ((PIE_DEVICE_PORT_EMBED_TOKENS | PIE_DEVICE_PORT_POSITIONS) | PIE_DEVICE_PORT_KV_LEN)
+
 /**
  * Current direct local ABI version.
  *
- * v6: standalone image/audio encoding and precomputed embedding injection.
+ * v9: host-eager per-fire KV write containment bounds.
  */
 #define PIE_DRIVER_ABI_VERSION 9
 
@@ -57,14 +70,8 @@
 #define PIE_STATUS_DRIVER_ERROR -5
 
 #define PIE_GEOMETRY_CLASS_HOST 0
-#define PIE_GEOMETRY_CLASS_DECODE_ENVELOPE 1
 
-#define PIE_DEVICE_PORT_EMBED_TOKENS (1u << 0)
-#define PIE_DEVICE_PORT_POSITIONS (1u << 2)
-#define PIE_DEVICE_PORT_KV_LEN (1u << 5)
-#define PIE_CUDA_DECODE_ENVELOPE_PORTS \
-  (PIE_DEVICE_PORT_EMBED_TOKENS | PIE_DEVICE_PORT_POSITIONS | \
-   PIE_DEVICE_PORT_KV_LEN)
+#define PIE_GEOMETRY_CLASS_DECODE_ENVELOPE 1
 
 /**
  * Reset the recurrent-state slot before executing the request.
@@ -137,7 +144,7 @@
 
 #define RS_FLAG_FOLD 2
 
-#define REMOTE_WIRE_VERSION 5
+#define REMOTE_WIRE_VERSION 6
 
 /**
  * Opaque embedded-driver handle.
@@ -169,7 +176,7 @@ typedef void (*PieRuntimeNotifyFn)(void *ctx, uint64_t wait_id, uint64_t epoch);
 typedef struct PieRuntimeCallbacks {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   /**
@@ -188,7 +195,7 @@ typedef struct PieRuntimeCallbacks {
 typedef struct PieDriverCreateDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   struct PieBytes config_bytes;
@@ -232,7 +239,7 @@ typedef struct PieModelLoadDesc {
 typedef struct PieProgramDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   /**
@@ -259,7 +266,7 @@ typedef struct PieU32Slice {
 typedef struct PieChannelDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   uint64_t channel_id;
@@ -282,7 +289,7 @@ typedef struct PieChannelDesc {
   uint8_t extern_dir;
   uint32_t capacity;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved1;
   uint64_t reader_wait_id;
@@ -344,16 +351,12 @@ typedef struct PieChannelValueDescSlice {
 typedef struct PieInstanceDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v8.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
-  /**
-   * Runtime-derived geometry class; the driver verifies this against the
-   * registered trace and echoes it in `PieInstanceBinding`.
-   */
   uint32_t geometry_class;
   /**
-   * Must be zero in ABI v8.
+   * Reserved; must be zero.
    */
   uint32_t reserved1;
   uint64_t program_id;
@@ -370,7 +373,7 @@ typedef struct PieInstanceBinding {
   uint64_t instance_id;
   uint32_t geometry_class;
   /**
-   * Must be zero in ABI v8.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
 } PieInstanceBinding;
@@ -389,7 +392,7 @@ typedef uint32_t PieTerminalOutcome;
 typedef struct PieTerminalCell {
   PieTerminalOutcome outcome;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
 } PieTerminalCell;
@@ -434,7 +437,7 @@ typedef struct PieMaskWordsDesc {
 typedef struct PieLaunchDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   /**
@@ -482,7 +485,7 @@ typedef struct PieLaunchDesc {
    */
   uint8_t has_user_mask;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint8_t reserved_flags[6];
   struct PieU32Slice image_indptr;
@@ -622,7 +625,7 @@ typedef struct PieKvCopyDesc {
   PieMemoryDomain dst_domain;
   uint32_t dst_device_ordinal;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   struct PieU32Slice src_page_ids;
@@ -657,7 +660,7 @@ typedef struct PieStateCopyRangeSlice {
 typedef struct PieStateCopyDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   struct PieStateCopyRangeSlice slot_ranges;
@@ -687,7 +690,7 @@ typedef struct PiePoolRangeSlice {
 typedef struct PiePoolResizeDesc {
   uint32_t abi_version;
   /**
-   * Must be zero in ABI v1.
+   * Reserved; must be zero.
    */
   uint32_t reserved0;
   uint64_t pool_id;
