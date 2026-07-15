@@ -237,6 +237,9 @@ impl WaitAllPolicy {
     }
 
     pub fn participated_in_current_wave(&self, pid: ProcessId) -> bool {
+        if self.greedy {
+            return false;
+        }
         self.active
             .get(&pid)
             .is_some_and(|state| state.wave_participated)
@@ -520,7 +523,8 @@ mod tests {
     fn greedy_policy_keeps_one_bootstrap_gather() {
         let mut policy = WaitAllPolicy::with_greedy(64, None, true);
         let now = Instant::now();
-        policy.on_pipeline_request(Some(pid()), now);
+        let member = pid();
+        policy.on_pipeline_request(Some(member), now);
         assert_eq!(
             policy.decide_wave_at(1, now),
             WaveDecision::Wait(Duration::from_micros(COLD_HOLD_US))
@@ -531,6 +535,8 @@ mod tests {
                 missing: Vec::new(),
             }
         );
+        policy.on_wave_dispatched(&[Some(member)], now);
+        assert!(!policy.participated_in_current_wave(member));
     }
 
     #[test]
