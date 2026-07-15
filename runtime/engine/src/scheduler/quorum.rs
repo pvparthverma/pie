@@ -302,7 +302,7 @@ impl WaitAllPolicy {
         if current_batch_size == 0 {
             return WaveDecision::Wait(Duration::from_micros(QUORUM_POLL_US));
         }
-        if self.greedy {
+        if self.greedy && self.ever_fired {
             self.record_clause(FireClause::Quorum);
             self.record_wave(0);
             return WaveDecision::Fire {
@@ -514,6 +514,23 @@ mod tests {
         let epochs = policy.on_wave_dispatched(&participants, past_cold_hold);
         policy.on_wave_retired(&epochs);
         past_cold_hold
+    }
+
+    #[test]
+    fn greedy_policy_keeps_one_bootstrap_gather() {
+        let mut policy = WaitAllPolicy::with_greedy(64, None, true);
+        let now = Instant::now();
+        policy.on_pipeline_request(Some(pid()), now);
+        assert_eq!(
+            policy.decide_wave_at(1, now),
+            WaveDecision::Wait(Duration::from_micros(COLD_HOLD_US))
+        );
+        assert_eq!(
+            policy.decide_wave_at(1, now + Duration::from_micros(COLD_HOLD_US + 1)),
+            WaveDecision::Fire {
+                missing: Vec::new(),
+            }
+        );
     }
 
     #[test]
