@@ -1,8 +1,5 @@
-// PTIR tier-2 graph-key extension test. Pure-host unit
-// test for the program-set hash (contract C3) added to ForwardGraphKey: proves
-// (a) the non-PTIR path is unchanged (default 0), (b) different program sets key
-// to different graphs, (c) the fold is order-independent and preserves exact
-// stage multiplicity. No GPU.
+// Forward graph-key and PTIR program-set identity tests. Program variation is
+// device data or eager glue and must not expand the model graph cache key.
 
 #include <cstdio>
 #include <cstdint>
@@ -40,35 +37,22 @@ std::uint64_t program_set(
 }
 
 int main() {
-    std::printf("PTIR tier-2 graph-key (program-set hash / C3)\n");
+    std::printf("PTIR data-driven forward graph key\n");
     ForwardGraphKeyHash H;
 
-    // (a) backward-compat: 3-field aggregate init leaves program_set_hash = 0,
-    // identical to today's key.
-    ForwardGraphKey legacy{4, 4, 7};
-    ForwardGraphKey explicit0{4, 4, 7, 0};
-    expect(legacy == explicit0, "3-field init defaults program_set_hash to 0");
-    expect(legacy.program_set_hash == 0, "non-PTIR key has zero program-set hash");
-    expect(H(legacy) == H(explicit0), "hash agrees for the default");
+    ForwardGraphKey key{4, 4, 7};
+    expect(key == ForwardGraphKey{4, 4, 7}, "equal shape/model variants share");
+    expect(
+        !(key == ForwardGraphKey{8, 4, 7}) &&
+            !(key == ForwardGraphKey{4, 8, 7}) &&
+            !(key == ForwardGraphKey{4, 4, 8}),
+        "request, token, and model variants remain key dimensions");
 
-    // (b) same shape, different program set → distinct key + (very likely) hash.
     std::uint64_t setA = program_set({0x1111, 0x2222});
     std::uint64_t setB = program_set({0x1111, 0x3333});
-    ForwardGraphKey ka{4, 4, 7, setA};
-    ForwardGraphKey kb{4, 4, 7, setB};
-    expect(!(ka == kb), "different program sets → different keys");
-    expect(H(ka) != H(kb), "different program sets → different hashes");
-    expect(!(ka == legacy), "PTIR key != non-PTIR key of same shape");
-    ForwardGraphKey write_desc = ka;
-    write_desc.has_write_desc = true;
     expect(
-        !(write_desc == ka) && H(write_desc) != H(ka),
-        "explicit write descriptors select a distinct forward graph");
-    ForwardGraphKey windowed = ka;
-    windowed.structured_window_left = 127;
-    expect(
-        !(windowed == ka) && H(windowed) != H(ka),
-        "structured runtime windows select a distinct forward graph");
+        setA != setB && H(key) == H(ForwardGraphKey{4, 4, 7}),
+        "program-set identity does not affect the model graph key");
 
     // (c) order-independent, with exact lane/stage multiplicity.
     expect(program_set({0xAA, 0xBB, 0xCC}) ==
@@ -83,14 +67,14 @@ int main() {
            "adding a program changes the set identity");
 
     ForwardGraphCache cache;
-    expect(cache.get(ka) == nullptr, "graph cache records a miss");
+    expect(cache.get(key) == nullptr, "graph cache records a miss");
     cudaGraph_t graph = nullptr;
     cudaGraphExec_t exec = nullptr;
     cudaGraphCreate(&graph, 0);
     cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0);
     cudaGraphDestroy(graph);
-    cache.put(ka, exec);
-    expect(cache.get(ka) == exec, "captured PTIR graph is keyed by program identity");
+    cache.put(key, exec);
+    expect(cache.get(key) == exec, "captured graph is keyed by shape and model");
     const auto metrics = cache.metrics();
     expect(
         metrics.misses == 1 && metrics.hits == 1 &&

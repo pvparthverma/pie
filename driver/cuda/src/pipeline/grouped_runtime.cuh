@@ -22,6 +22,8 @@
 #include <vector>
 
 #include <cuda_runtime.h>
+#include <cub/block/block_reduce.cuh>
+#include <cub/block/block_scan.cuh>
 #include <cub/device/device_segmented_radix_sort.cuh>
 
 #include "cuda_check.hpp"
@@ -37,6 +39,8 @@ namespace pie_cuda_driver::pipeline {
 inline constexpr std::uint32_t kUnavailableGroupedExtent = UINT32_MAX;
 inline constexpr std::uint32_t kGroupedLaneFlagBf16Rows = 1u << 0;
 inline constexpr std::uint32_t kMaxExactNucleusLibraryVocab = 4096;
+inline constexpr std::uint32_t kFastNucleusThreads = 256;
+inline constexpr std::uint32_t kFastNucleusChunks = 4;
 
 struct GroupedLaneBinding {
     PtirInstance* instance = nullptr;
@@ -144,6 +148,8 @@ struct GroupedNucleusLaunch {
     std::uint32_t len = 0;
     std::uint32_t top_p_numel = 0;
     std::uint8_t logits_kind = 0;
+    std::uint32_t logit_scale = UINT32_MAX;
+    std::uint32_t logit_scale_numel = 0;
 };
 
 __device__ __forceinline__ std::uint32_t* grouped_commit(
@@ -216,6 +222,19 @@ __device__ __forceinline__ float grouped_direct_bf16_load(
         reinterpret_cast<const std::uint16_t*>(rows[row]);
     return __uint_as_float(
         static_cast<std::uint32_t>(source[column]) << 16);
+}
+
+__device__ __forceinline__ float grouped_nucleus_logit_scale(
+    const std::uint64_t* values,
+    std::uint32_t value_count,
+    std::uint32_t lane,
+    std::uint32_t row,
+    const GroupedNucleusLaunch& launch) {
+    if (launch.logit_scale == UINT32_MAX) return 1.0f;
+    const float divisor = grouped_value<float>(
+        values, value_count, lane, launch.logit_scale)[
+        launch.logit_scale_numel <= 1 ? 0 : row];
+    return 1.0f / divisor;
 }
 
 static __global__ void k_grouped_reset(
@@ -1840,6 +1859,7 @@ __device__ __forceinline__ void grouped_nucleus_reduce(
     RedKind kind,
     bool exponentials,
     float maximum,
+    float logit_scale,
     float levels[kCanonicalReduceLevels][kCanonicalReduceWidth],
     float tile[kCanonicalReduceWidth],
     std::uint32_t counts[kCanonicalReduceLevels],
@@ -1858,6 +1878,7 @@ __device__ __forceinline__ void grouped_nucleus_reduce(
                       lanes, mtp_rows, mtp_offsets, lane_index,
                       static_cast<std::uint64_t>(row_index) * len + index,
                       len, logits_kind);
+            value *= logit_scale;
             if (exponentials) value = expf(value - maximum);
         }
         tile[thread_lane] = value;
@@ -1922,7 +1943,8 @@ static __global__ void k_grouped_nucleus_probabilities(
     const std::uint64_t* values,
     std::uint32_t value_count,
     float* probabilities,
-    GroupedNucleusLaunch launch) {
+    GroupedNucleusLaunch launch,
+    float* top_p_values = nullptr) {
     __shared__ float levels[kCanonicalReduceLevels][kCanonicalReduceWidth];
     __shared__ float tile[kCanonicalReduceWidth];
     __shared__ std::uint32_t counts[kCanonicalReduceLevels];
@@ -1931,6 +1953,14 @@ static __global__ void k_grouped_nucleus_probabilities(
     const std::uint32_t segment = blockIdx.x;
     const std::uint32_t lane = segment / launch.rows;
     const std::uint32_t row = segment % launch.rows;
+    if (threadIdx.x == 0 && top_p_values != nullptr) {
+        top_p_values[segment] =
+            lane < header->lane_count
+            ? grouped_value<float>(
+                  values, value_count, lane, launch.top_p)[
+                  launch.top_p_numel <= 1 ? 0 : row]
+            : 1.0f;
+    }
     float* destination =
         probabilities + static_cast<std::uint64_t>(segment) * launch.len;
     if (lane >= header->lane_count ||
@@ -1940,6 +1970,7 @@ static __global__ void k_grouped_nucleus_probabilities(
              index += blockDim.x) {
             destination[index] = 0.0f;
         }
+
         return;
     }
     const float* logits = launch.logits_kind == 0
@@ -1947,23 +1978,362 @@ static __global__ void k_grouped_nucleus_probabilities(
               values, value_count, lane, launch.logits) +
               static_cast<std::uint64_t>(row) * launch.len
         : nullptr;
+    const float logit_scale = grouped_nucleus_logit_scale(
+        values, value_count, lane, row, launch);
     grouped_nucleus_reduce(
         lanes, mtp_rows, mtp_offsets, lane, row, logits, launch.len,
         launch.logits_kind, RedKind::Max, false, 0.0f,
+        logit_scale,
         levels, tile, counts, &maximum);
     grouped_nucleus_reduce(
         lanes, mtp_rows, mtp_offsets, lane, row, logits, launch.len,
         launch.logits_kind, RedKind::Sum, true, maximum,
+        logit_scale,
         levels, tile, counts, &sum);
     for (std::uint32_t index = threadIdx.x; index < launch.len;
          index += blockDim.x) {
-        const float logit = launch.logits_kind == 0
+        const float logit = (launch.logits_kind == 0
             ? logits[index]
             : grouped_direct_bf16_load(
                   lanes, mtp_rows, mtp_offsets, lane,
                   static_cast<std::uint64_t>(row) * launch.len + index,
-                  launch.len, launch.logits_kind);
+                  launch.len, launch.logits_kind)) * logit_scale;
         destination[index] = expf(logit - maximum) / sum;
+    }
+}
+
+struct NucleusFloatMax {
+    __device__ float operator()(float lhs, float rhs) const {
+        return fmaxf(lhs, rhs);
+    }
+};
+
+struct NucleusCandidate {
+    float score;
+    std::uint32_t token;
+    std::uint32_t have;
+};
+
+struct NucleusCandidateMax {
+    __device__ NucleusCandidate operator()(
+        const NucleusCandidate& lhs,
+        const NucleusCandidate& rhs) const {
+        if (lhs.have == 0) return rhs;
+        if (rhs.have == 0) return lhs;
+        if (rhs.score > lhs.score ||
+            (rhs.score == lhs.score && rhs.token < lhs.token)) {
+            return rhs;
+        }
+        return lhs;
+    }
+};
+
+static __global__ void k_grouped_nucleus_max_chunks(
+    const PtirLaneTableHeader* header,
+    const PtirLaneRecord* lanes,
+    const std::uint64_t* mtp_rows,
+    const std::uint32_t* mtp_offsets,
+    const std::uint64_t* values,
+    std::uint32_t value_count,
+    float* partial_maxima,
+    GroupedNucleusLaunch launch) {
+    using Reduce = cub::BlockReduce<float, kFastNucleusThreads>;
+    __shared__ typename Reduce::TempStorage reduce;
+    const std::uint32_t grouped_chunk = blockIdx.x;
+    const std::uint32_t segment =
+        grouped_chunk / kFastNucleusChunks;
+    const std::uint32_t chunk =
+        grouped_chunk % kFastNucleusChunks;
+    const std::uint32_t lane = segment / launch.rows;
+    const std::uint32_t row = segment % launch.rows;
+    if (lane >= header->lane_count ||
+        row >= lanes[lane].sampled_rows ||
+        *grouped_commit(lanes, lane) == 0) {
+        return;
+    }
+    const auto* logits = launch.logits_kind == 0
+        ? grouped_value<float>(
+              values, value_count, lane, launch.logits) +
+              static_cast<std::uint64_t>(row) * launch.len
+        : nullptr;
+    const float logit_scale = grouped_nucleus_logit_scale(
+        values, value_count, lane, row, launch);
+    float local_max = t0_neg_inf();
+    for (std::uint32_t index =
+             chunk * blockDim.x + threadIdx.x;
+         index < launch.len;
+         index += kFastNucleusChunks * blockDim.x) {
+        const float logit = (launch.logits_kind == 0
+            ? logits[index]
+            : grouped_direct_bf16_load(
+                  lanes, mtp_rows, mtp_offsets, lane,
+                  static_cast<std::uint64_t>(row) * launch.len + index,
+                  launch.len, launch.logits_kind)) * logit_scale;
+        local_max = fmaxf(local_max, logit);
+    }
+    const float maximum = Reduce(reduce).Reduce(
+        local_max, NucleusFloatMax{});
+    if (threadIdx.x == 0) {
+        partial_maxima[grouped_chunk] = maximum;
+    }
+}
+
+static __global__ void k_grouped_nucleus_weight_chunks(
+    const PtirLaneTableHeader* header,
+    const PtirLaneRecord* lanes,
+    const std::uint64_t* mtp_rows,
+    const std::uint32_t* mtp_offsets,
+    const std::uint64_t* values,
+    std::uint32_t value_count,
+    const float* partial_maxima,
+    float* weights,
+    float* thread_masses,
+    GroupedNucleusLaunch launch) {
+    const std::uint32_t grouped_chunk = blockIdx.x;
+    const std::uint32_t segment =
+        grouped_chunk / kFastNucleusChunks;
+    const std::uint32_t chunk =
+        grouped_chunk % kFastNucleusChunks;
+    const std::uint32_t lane = segment / launch.rows;
+    const std::uint32_t row = segment % launch.rows;
+    if (lane >= header->lane_count ||
+        row >= lanes[lane].sampled_rows ||
+        *grouped_commit(lanes, lane) == 0) {
+        return;
+    }
+    float maximum = t0_neg_inf();
+    for (std::uint32_t part = 0;
+         part < kFastNucleusChunks;
+         ++part) {
+        maximum = fmaxf(
+            maximum,
+            partial_maxima[
+                segment * kFastNucleusChunks + part]);
+    }
+    const auto* logits = launch.logits_kind == 0
+        ? grouped_value<float>(
+              values, value_count, lane, launch.logits) +
+              static_cast<std::uint64_t>(row) * launch.len
+        : nullptr;
+    const float logit_scale = grouped_nucleus_logit_scale(
+        values, value_count, lane, row, launch);
+    float* row_weights =
+        weights + static_cast<std::uint64_t>(segment) * launch.len;
+    float local_mass = 0.0f;
+    for (std::uint32_t index =
+             chunk * blockDim.x + threadIdx.x;
+         index < launch.len;
+         index += kFastNucleusChunks * blockDim.x) {
+        const float logit = (launch.logits_kind == 0
+            ? logits[index]
+            : grouped_direct_bf16_load(
+                  lanes, mtp_rows, mtp_offsets, lane,
+                  static_cast<std::uint64_t>(row) * launch.len + index,
+                  launch.len, launch.logits_kind)) * logit_scale;
+        const float weight = expf(logit - maximum);
+        row_weights[index] = weight;
+        local_mass += weight;
+    }
+    thread_masses[
+        static_cast<std::uint64_t>(grouped_chunk) * blockDim.x +
+        threadIdx.x] = local_mass;
+}
+
+static __global__ void k_grouped_nucleus_inverse_sample(
+    const PtirLaneTableHeader* header,
+    const PtirLaneRecord* lanes,
+    const PtirLaneChannelSlot* channels,
+    const std::uint64_t* values,
+    std::uint32_t value_count,
+    float* weights,
+    const float* thread_masses,
+    GroupedNucleusLaunch launch) {
+    using CandidateReduce =
+        cub::BlockReduce<NucleusCandidate, kFastNucleusThreads>;
+    using FloatReduce = cub::BlockReduce<float, kFastNucleusThreads>;
+    using FloatScan = cub::BlockScan<float, kFastNucleusThreads>;
+    __shared__ typename CandidateReduce::TempStorage candidate_reduce;
+    __shared__ typename FloatReduce::TempStorage float_reduce;
+    __shared__ typename FloatScan::TempStorage float_scan;
+    __shared__ float chunk_masses[kFastNucleusChunks];
+    __shared__ float total_mass;
+    __shared__ float candidate_probability;
+    __shared__ float chunk_target;
+    __shared__ float owner_target;
+    __shared__ std::uint32_t candidate_index;
+    __shared__ std::uint32_t owner_thread;
+    __shared__ std::uint32_t selected_chunk;
+    __shared__ std::uint32_t selected_token;
+    __shared__ std::uint8_t done;
+    const std::uint32_t segment = blockIdx.x;
+    const std::uint32_t lane = segment / launch.rows;
+    const std::uint32_t row = segment % launch.rows;
+    if (lane >= header->lane_count ||
+        row >= lanes[lane].sampled_rows ||
+        *grouped_commit(lanes, lane) == 0) {
+        return;
+    }
+    auto* row_weights =
+        weights +
+        static_cast<std::uint64_t>(segment) * launch.len;
+    const auto* state = grouped_value<std::uint32_t>(
+        values, value_count, lane, launch.rng_state);
+    const unsigned long long seed64 =
+        ptir_rng_keyed_seed(state[0], state[1]);
+    const float top_p = grouped_value<float>(
+        values, value_count, lane, launch.top_p)[
+        launch.top_p_numel <= 1 ? 0 : row];
+    for (std::uint32_t chunk = 0;
+         chunk < kFastNucleusChunks;
+         ++chunk) {
+        const float local_mass = thread_masses[
+            (static_cast<std::uint64_t>(segment) *
+                 kFastNucleusChunks +
+             chunk) *
+                blockDim.x +
+            threadIdx.x];
+        const float chunk_mass =
+            FloatReduce(float_reduce).Sum(local_mass);
+        if (threadIdx.x == 0) {
+            chunk_masses[chunk] = chunk_mass;
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        total_mass = 0.0f;
+        for (std::uint32_t chunk = 0;
+             chunk < kFastNucleusChunks;
+             ++chunk) {
+            total_mass += chunk_masses[chunk];
+        }
+        done = 0;
+        selected_token = 0;
+    }
+    __syncthreads();
+
+    constexpr std::uint32_t kMaxAttempts = 128;
+    for (std::uint32_t attempt = 0;
+         attempt < kMaxAttempts && done == 0;
+         ++attempt) {
+        if (threadIdx.x == 0) {
+            candidate_index = UINT32_MAX;
+            owner_thread = UINT32_MAX;
+            const float target = t0_hash_uniform(
+                seed64,
+                static_cast<int>(
+                    static_cast<std::uint64_t>(row) * kMaxAttempts +
+                    attempt)) * total_mass;
+            float chunk_begin = 0.0f;
+            selected_chunk = kFastNucleusChunks - 1;
+            chunk_target = CUDART_INF_F;
+            owner_target = CUDART_INF_F;
+            for (std::uint32_t chunk = 0;
+                 chunk < kFastNucleusChunks;
+                 ++chunk) {
+                const float chunk_end =
+                    chunk_begin + chunk_masses[chunk];
+                if (chunk_begin < target &&
+                    chunk_end >= target) {
+                    selected_chunk = chunk;
+                    chunk_target = target - chunk_begin;
+                    break;
+                }
+                chunk_begin = chunk_end;
+            }
+        }
+        __syncthreads();
+        const float thread_mass = thread_masses[
+            (static_cast<std::uint64_t>(segment) *
+                 kFastNucleusChunks +
+             selected_chunk) *
+                blockDim.x +
+            threadIdx.x];
+        float inclusive_mass = 0.0f;
+        FloatScan(float_scan).InclusiveSum(
+            thread_mass, inclusive_mass);
+        const float thread_begin = inclusive_mass - thread_mass;
+        if (thread_begin < chunk_target &&
+            inclusive_mass >= chunk_target) {
+            owner_thread = threadIdx.x;
+            owner_target = chunk_target - thread_begin;
+        }
+        __syncthreads();
+        if (threadIdx.x == 0 && owner_thread == UINT32_MAX) {
+            owner_thread = blockDim.x - 1;
+            owner_target = CUDART_INF_F;
+        }
+        __syncthreads();
+        if (threadIdx.x == owner_thread) {
+            float cumulative = 0.0f;
+            for (std::uint32_t index =
+                     selected_chunk * blockDim.x + threadIdx.x;
+                 index < launch.len;
+                 index += kFastNucleusChunks * blockDim.x) {
+                cumulative += row_weights[index];
+                if (cumulative >= owner_target) {
+                    candidate_index = index;
+                    break;
+                }
+            }
+        }
+        __syncthreads();
+        if (threadIdx.x == 0) {
+            if (candidate_index == UINT32_MAX) {
+                candidate_index = launch.len - 1;
+            }
+            candidate_probability =
+                row_weights[candidate_index];
+        }
+        __syncthreads();
+        float local_exclusive = 0.0f;
+        for (std::uint32_t index = threadIdx.x;
+             index < launch.len;
+             index += blockDim.x) {
+            const float probability = row_weights[index];
+            if (probability > candidate_probability ||
+                (probability == candidate_probability &&
+                 index < candidate_index)) {
+                local_exclusive += probability;
+            }
+        }
+        const float exclusive =
+            FloatReduce(float_reduce).Sum(local_exclusive);
+        if (threadIdx.x == 0 &&
+            exclusive < top_p * total_mass) {
+            selected_token = candidate_index;
+            done = 1;
+        }
+        __syncthreads();
+    }
+    if (done == 0) {
+        NucleusCandidate best{t0_neg_inf(), 0, 0};
+        for (std::uint32_t index = threadIdx.x; index < launch.len;
+             index += blockDim.x) {
+            const float probability = row_weights[index];
+            if (!isnan(probability) &&
+                (best.have == 0 || probability > best.score ||
+                 (probability == best.score && index < best.token))) {
+                best = {probability, index, 1};
+            }
+        }
+        const NucleusCandidate winner =
+            CandidateReduce(candidate_reduce).Reduce(
+                best, NucleusCandidateMax{});
+        if (threadIdx.x == 0) {
+            selected_token = winner.have != 0 ? winner.token : 0;
+        }
+    }
+    if (threadIdx.x == 0) {
+        grouped_value<std::uint32_t>(
+            values, value_count, lane, launch.output)[row] =
+            selected_token;
+        if (launch.output_channel != UINT32_MAX) {
+            auto* pending = reinterpret_cast<std::uint32_t*>(
+                channels[
+                    lanes[lane].channel_slot_offset + launch.output_channel]
+                    .pending_cell);
+            pending[row] = selected_token;
+        }
     }
 }
 
@@ -2173,6 +2543,8 @@ static __global__ void k_grouped_nucleus_sorted_finish(
               values, value_count, lane, launch.logits) +
               static_cast<std::uint64_t>(row) * launch.len
         : nullptr;
+    const float logit_scale = grouped_nucleus_logit_scale(
+        values, value_count, lane, row, launch);
     probabilities += static_cast<std::uint64_t>(segment) * launch.len;
     const float p = grouped_value<float>(
         values, value_count, lane, launch.top_p)[
@@ -2201,12 +2573,12 @@ static __global__ void k_grouped_nucleus_sorted_finish(
             seed64,
             static_cast<int>(
                 static_cast<std::uint64_t>(row) * launch.len + index));
-        const float logit = launch.logits_kind == 0
+        const float logit = (launch.logits_kind == 0
             ? logits[index]
             : grouped_direct_bf16_load(
                   lanes, mtp_rows, mtp_offsets, lane,
                   static_cast<std::uint64_t>(row) * launch.len + index,
-                  launch.len, launch.logits_kind);
+                  launch.len, launch.logits_kind)) * logit_scale;
         const float score = logit - logf(-logf(uniform));
         if (!isnan(score) &&
             (!have || score > best ||
@@ -2272,13 +2644,17 @@ static __global__ void k_grouped_nucleus_sample(
         ? grouped_value<float>(values, value_count, lane, launch.logits) +
               static_cast<std::uint64_t>(row) * launch.len
         : nullptr;
+    const float logit_scale = grouped_nucleus_logit_scale(
+        values, value_count, lane, row, launch);
     grouped_nucleus_reduce(
         lanes, mtp_rows, mtp_offsets, lane, row, logits, launch.len,
         launch.logits_kind, RedKind::Max, false, 0.0f,
+        logit_scale,
         levels, tile, counts, &maximum);
     grouped_nucleus_reduce(
         lanes, mtp_rows, mtp_offsets, lane, row, logits, launch.len,
         launch.logits_kind, RedKind::Sum, true, maximum,
+        logit_scale,
         levels, tile, counts, &sum);
 
     const float p = grouped_value<float>(
@@ -2301,12 +2677,12 @@ static __global__ void k_grouped_nucleus_sample(
         bool best_nan = false;
         for (std::uint32_t index = threadIdx.x; index < launch.len;
              index += kCanonicalReduceWidth) {
-            const float logit = launch.logits_kind == 0
+            const float logit = (launch.logits_kind == 0
                 ? logits[index]
                 : grouped_direct_bf16_load(
                       lanes, mtp_rows, mtp_offsets, lane,
                       static_cast<std::uint64_t>(row) * launch.len + index,
-                      launch.len, launch.logits_kind);
+                      launch.len, launch.logits_kind)) * logit_scale;
             const float probability = expf(logit - maximum) / sum;
             const bool probability_nan = isnan(probability);
             if (selected_any != 0 &&
@@ -2374,12 +2750,12 @@ static __global__ void k_grouped_nucleus_sample(
     bool have = false;
     for (std::uint32_t index = threadIdx.x; index < launch.len;
          index += kCanonicalReduceWidth) {
-        const float logit = launch.logits_kind == 0
+        const float logit = (launch.logits_kind == 0
             ? logits[index]
             : grouped_direct_bf16_load(
                   lanes, mtp_rows, mtp_offsets, lane,
                   static_cast<std::uint64_t>(row) * launch.len + index,
-                  launch.len, launch.logits_kind);
+                  launch.len, launch.logits_kind)) * logit_scale;
         const float probability = expf(logit - maximum) / sum;
         const bool probability_nan = isnan(probability);
         const bool selected =
@@ -4101,15 +4477,16 @@ inline bool grouped_nucleus_region_supported(
     const plan::Region& region) {
     if (!region.library ||
         region.library_op != PTIR_LIBRARY_NUCLEUS_SAMPLE ||
+        (region.inputs.size() != 3 && region.inputs.size() != 5) ||
         region.nodes.size() != 13 ||
-        region.inputs.size() != 3 ||
         region.outputs.size() != 1 ||
         !region.sinks.empty()) {
         return false;
     }
+    const bool scaled = region.inputs.size() == 5;
     const auto logits = region.inputs[0];
-    const auto top_p = region.inputs[1];
-    const auto rng_state = region.inputs[2];
+    const auto top_p = region.inputs[scaled ? 3 : 1];
+    const auto rng_state = region.inputs[scaled ? 4 : 2];
     const auto token = region.outputs[0];
     if (logits >= stage.value_types.size() ||
         top_p >= stage.value_types.size() ||
@@ -4117,10 +4494,22 @@ inline bool grouped_nucleus_region_supported(
         token >= stage.value_types.size()) {
         return false;
     }
-    const auto& logits_type = stage.value_types[logits];
-    return logits_type.dtype == PTIR_DT_F32 &&
+    const auto& raw_logits_type = stage.value_types[logits];
+    const auto& logits_type = stage.value_types[
+        region.inputs[scaled ? 2 : 0]];
+    return raw_logits_type.dtype == PTIR_DT_F32 &&
+        logits_type.dtype == PTIR_DT_F32 &&
+        !raw_logits_type.dims.empty() &&
         !logits_type.dims.empty() &&
         !logits_type.dims.back().symbolic &&
+        raw_logits_type.dims.back().symbolic ==
+            logits_type.dims.back().symbolic &&
+        raw_logits_type.dims.back().value ==
+            logits_type.dims.back().value &&
+        (!scaled ||
+         stage.value_types[region.inputs[1]].dtype == PTIR_DT_F32) &&
+        (!scaled ||
+         stage.value_types[region.inputs[2]].dtype == PTIR_DT_F32) &&
         stage.value_types[top_p].dtype == PTIR_DT_F32 &&
         stage.value_types[rng_state].dtype == PTIR_DT_U32 &&
         (stage.value_types[token].dtype == PTIR_DT_I32 ||
@@ -4131,7 +4520,9 @@ inline bool grouped_nucleus_library_supported(
     const plan::StagePlan& stage,
     const plan::Region& region) {
     return grouped_nucleus_region_supported(stage, region) &&
-        stage.value_types[region.inputs[0]].dims.back().value <=
+        stage.value_types[
+            region.inputs[region.inputs.size() == 5 ? 2 : 0]]
+            .dims.back().value <=
             kMaxExactNucleusLibraryVocab;
 }
 
@@ -4954,6 +5345,20 @@ class GroupedTier0Executor {
                 }
                 nucleus_nodes[node] = 1;
             }
+            if (nucleus_region->inputs.size() == 5) {
+                const std::uint32_t scaled_value =
+                    nucleus_region->inputs[2];
+                for (std::size_t node = 0;
+                     node < stage.ops.size();
+                     ++node) {
+                    const auto& op = stage.ops[node].op;
+                    if (scaled_value >= bases[node] &&
+                        scaled_value < bases[node] + op.results) {
+                        nucleus_nodes[node] = 1;
+                        break;
+                    }
+                }
+            }
         }
         std::vector<std::size_t> fixed_value_bytes(value_count, 0);
         for (std::size_t node = 0; node < stage.ops.size(); ++node) {
@@ -4983,6 +5388,12 @@ class GroupedTier0Executor {
                 continue;
             }
             if (op.results == 0) continue;
+            if (use_nucleus_library &&
+                nucleus_nodes[node] != 0 &&
+                (nucleus_output < base ||
+                 nucleus_output >= base + op.results)) {
+                continue;
+            }
             if (op.tag == PTIR_OP_RESHAPE) {
                 if (fixed_value_bytes[base] != 0) {
                     const auto shape = grouped_dynamic_shape(
@@ -5266,19 +5677,16 @@ class GroupedTier0Executor {
 
         GroupedNucleusLaunch nucleus_launch{};
         float* nucleus_probabilities = nullptr;
-        std::uint64_t* nucleus_keys_in = nullptr;
-        std::uint64_t* nucleus_keys_out = nullptr;
-        std::uint32_t* nucleus_indices_in = nullptr;
-        std::uint32_t* nucleus_indices_out = nullptr;
-        std::uint32_t* nucleus_offsets = nullptr;
-        void* nucleus_sort_temp = nullptr;
-        std::size_t nucleus_sort_temp_bytes = 0;
-        std::size_t nucleus_items = 0;
+        float* nucleus_partial_maxima = nullptr;
+        float* nucleus_thread_masses = nullptr;
         std::uint32_t nucleus_segments = 0;
         if (use_nucleus_library) {
+            const bool scaled = nucleus_region->inputs.size() == 5;
             const std::uint32_t logits = nucleus_region->inputs[0];
-            const std::uint32_t top_p = nucleus_region->inputs[1];
-            const std::uint32_t rng_state = nucleus_region->inputs[2];
+            const std::uint32_t top_p =
+                nucleus_region->inputs[scaled ? 3 : 1];
+            const std::uint32_t rng_state =
+                nucleus_region->inputs[scaled ? 4 : 2];
             const auto& logits_type = stage.value_types[logits];
             const std::uint32_t rows =
                 grouped_rows(logits_type, launch_shape);
@@ -5296,68 +5704,31 @@ class GroupedTier0Executor {
                     stage.value_types[top_p], launch_shape)),
                 raw_direct_bf16_values[logits],
             };
+            if (scaled) {
+                nucleus_launch.logit_scale =
+                    nucleus_region->inputs[1];
+                nucleus_launch.logit_scale_numel =
+                    static_cast<std::uint32_t>(grouped_numel(
+                        stage.value_types[nucleus_launch.logit_scale],
+                        launch_shape));
+            }
             if (scalable_nucleus) {
                 nucleus_segments = lane_count * rows;
-                nucleus_items =
+                const std::size_t nucleus_items =
                     static_cast<std::size_t>(nucleus_segments) * vocab;
                 allocate(
                     reinterpret_cast<void**>(&nucleus_probabilities),
                     nucleus_items * sizeof(float));
                 allocate(
-                    reinterpret_cast<void**>(&nucleus_keys_in),
-                    nucleus_items * sizeof(std::uint64_t));
-                allocate(
-                    reinterpret_cast<void**>(&nucleus_keys_out),
-                    nucleus_items * sizeof(std::uint64_t));
-                allocate(
-                    reinterpret_cast<void**>(&nucleus_indices_in),
-                    nucleus_items * sizeof(std::uint32_t));
-                allocate(
-                    reinterpret_cast<void**>(&nucleus_indices_out),
-                    nucleus_items * sizeof(std::uint32_t));
-                allocate(
-                    reinterpret_cast<void**>(&nucleus_offsets),
-                    (static_cast<std::size_t>(nucleus_segments) + 1) *
-                        sizeof(std::uint32_t));
-                std::vector<std::uint32_t> host_offsets(
-                    nucleus_segments + 1);
-                for (std::uint32_t segment = 0;
-                     segment <= nucleus_segments;
-                     ++segment) {
-                    host_offsets[segment] = segment * vocab;
-                }
-                upload(
-                    nucleus_offsets,
-                    host_offsets.data(),
-                    host_offsets.size() * sizeof(std::uint32_t));
-                CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortPairs(
-                    nullptr,
-                    nucleus_sort_temp_bytes,
-                    nucleus_keys_in,
-                    nucleus_keys_out,
-                    nucleus_indices_in,
-                    nucleus_indices_out,
-                    static_cast<int>(nucleus_items),
-                    static_cast<int>(nucleus_segments),
-                    nucleus_offsets,
-                    nucleus_offsets + 1,
-                    0,
-                    64,
-                    stream));
-                allocate(
-                    &nucleus_sort_temp,
-                    std::max<std::size_t>(nucleus_sort_temp_bytes, 1));
-                scratch.insert(
-                    scratch.end(),
-                    {
-                        nucleus_probabilities,
-                        nucleus_keys_in,
-                        nucleus_keys_out,
-                        nucleus_indices_in,
-                        nucleus_indices_out,
-                        nucleus_offsets,
-                        nucleus_sort_temp,
-                    });
+                    reinterpret_cast<void**>(&nucleus_partial_maxima),
+                    nucleus_segments * kFastNucleusChunks *
+                        (1 + kFastNucleusThreads) *
+                        sizeof(float));
+                nucleus_thread_masses =
+                    nucleus_partial_maxima +
+                    nucleus_segments * kFastNucleusChunks;
+                scratch.push_back(nucleus_probabilities);
+                scratch.push_back(nucleus_partial_maxima);
             }
         }
 
@@ -5491,9 +5862,9 @@ class GroupedTier0Executor {
                 continue;
             }
             if (node == nucleus_launch_node && scalable_nucleus) {
-                k_grouped_nucleus_probabilities<<<
-                    nucleus_segments,
-                    kCanonicalReduceWidth,
+                k_grouped_nucleus_max_chunks<<<
+                    nucleus_segments * kFastNucleusChunks,
+                    kFastNucleusThreads,
                     0,
                     stream>>>(
                     device_header,
@@ -5502,50 +5873,37 @@ class GroupedTier0Executor {
                     device_mtp_bf16_offsets,
                     device_values,
                     value_count,
-                    nucleus_probabilities,
+                    nucleus_partial_maxima,
                     nucleus_launch);
                 CUDA_CHECK(cudaGetLastError());
-                k_grouped_nucleus_sort_keys<<<
-                    grouped_grid(nucleus_items),
-                    kTier0Block,
+                k_grouped_nucleus_weight_chunks<<<
+                    nucleus_segments * kFastNucleusChunks,
+                    kFastNucleusThreads,
                     0,
                     stream>>>(
                     device_header,
                     device_lanes,
+                    device_mtp_bf16_rows,
+                    device_mtp_bf16_offsets,
+                    device_values,
+                    value_count,
+                    nucleus_partial_maxima,
                     nucleus_probabilities,
-                    nucleus_keys_in,
-                    nucleus_indices_in,
-                    nucleus_launch.rows,
-                    nucleus_launch.len);
+                    nucleus_thread_masses,
+                    nucleus_launch);
                 CUDA_CHECK(cudaGetLastError());
-                CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortPairs(
-                    nucleus_sort_temp,
-                    nucleus_sort_temp_bytes,
-                    nucleus_keys_in,
-                    nucleus_keys_out,
-                    nucleus_indices_in,
-                    nucleus_indices_out,
-                    static_cast<int>(nucleus_items),
-                    static_cast<int>(nucleus_segments),
-                    nucleus_offsets,
-                    nucleus_offsets + 1,
-                    0,
-                    64,
-                    stream));
-                k_grouped_nucleus_sorted_finish<<<
-                    (nucleus_segments + 127) / 128,
-                    128,
+                k_grouped_nucleus_inverse_sample<<<
+                    nucleus_segments,
+                    kFastNucleusThreads,
                     0,
                     stream>>>(
                     device_header,
                     device_lanes,
                     device_channels,
-                    device_mtp_bf16_rows,
-                    device_mtp_bf16_offsets,
                     device_values,
                     value_count,
                     nucleus_probabilities,
-                    nucleus_indices_out,
+                    nucleus_thread_masses,
                     nucleus_launch);
                 CUDA_CHECK(cudaGetLastError());
                 result.used_nucleus_library = true;

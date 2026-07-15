@@ -2233,39 +2233,29 @@ bool Dispatch::launch_has_attention_stages(
     return false;
 }
 
-bool Dispatch::supports_precomputed_argmax(
+bool Dispatch::has_precomputed_argmax_consumers(
     const pie_native::LaunchView& view) const {
-    const std::size_t programs = view.ptir_program_hashes.size();
-    if (programs == 0 ||
-        view.ptir_program_instances.size() != programs) {
-        return false;
-    }
-    for (std::size_t program = 0; program < programs; ++program) {
-        const std::uint64_t instance_id =
-            view.ptir_program_instances.data()[program];
-        const auto instance = impl_->instances.find(instance_id);
-        if (instance == impl_->instances.end() ||
-            instance->second.geometry_class !=
-                PIE_GEOMETRY_CLASS_DECODE_ENVELOPE) {
-            return false;
-        }
+    for (std::size_t program = 0;
+         program < view.ptir_program_hashes.size();
+         ++program) {
         const auto* plans =
             impl_->cache.plans(
                 view.ptir_program_hashes.data()[program]);
-        if (plans == nullptr) return false;
-        bool found_epilogue = false;
+        if (plans == nullptr) continue;
+        const plan::StagePlan* epilogue = nullptr;
+        std::size_t epilogue_count = 0;
         for (const plan::StagePlan& stage : *plans) {
             if (stage.stage != PTIR_STAGE_EPILOGUE) continue;
-            if (found_epilogue ||
-                !generated::generated_stage_accepts_precomputed_argmax(
-                    stage)) {
-                return false;
-            }
-            found_epilogue = true;
+            ++epilogue_count;
+            epilogue = &stage;
         }
-        if (!found_epilogue) return false;
+        if (epilogue_count == 1 &&
+            generated::generated_stage_accepts_precomputed_argmax(
+                *epilogue)) {
+            return true;
+        }
     }
-    return true;
+    return false;
 }
 
 bool Dispatch::has_decode_envelopes(
@@ -3097,7 +3087,14 @@ bool Dispatch::finish(
         lane.row_valid = row_valid;
         lane.row_valid_offset =
             row_valid == nullptr ? 0 : row_valid_offsets[program];
+        const auto& epilogues =
+            (*lane.phase_plans)[PTIR_STAGE_EPILOGUE];
+        const bool accepts_precomputed_argmax =
+            epilogues.size() == 1 &&
+            generated::generated_stage_accepts_precomputed_argmax(
+                *epilogues.front());
         if (precomputed_argmax != nullptr &&
+            accepts_precomputed_argmax &&
             lane.sampled_rows == 1 &&
             lane.logical_vocab == vocab) {
             const std::uint32_t source =

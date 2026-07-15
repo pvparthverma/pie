@@ -141,7 +141,8 @@ inline bool nucleus_library_region_valid(
     if (!region.library ||
         region.library_op != PTIR_LIBRARY_NUCLEUS_SAMPLE ||
         region.schedule != PTIR_SCHEDULE_LIBRARY ||
-        region.nodes.size() != 13 || region.inputs.size() != 3 ||
+        (region.inputs.size() != 3 && region.inputs.size() != 5) ||
+        region.nodes.size() != 13 ||
         region.outputs.size() != 1 || !region.sinks.empty() ||
         std::any_of(
             region.inputs.begin(),
@@ -152,9 +153,17 @@ inline bool nucleus_library_region_valid(
         region.outputs[0] >= stage.value_types.size()) {
         return false;
     }
-    const auto& logits_type = stage.value_types[region.inputs[0]];
-    const auto& top_p_type = stage.value_types[region.inputs[1]];
-    const auto& state_type = stage.value_types[region.inputs[2]];
+    const bool scaled = region.inputs.size() == 5;
+    const auto& raw_logits_type =
+        stage.value_types[region.inputs[0]];
+    const auto& logits_type = stage.value_types[
+        region.inputs[scaled ? 2 : 0]];
+    const auto& scale_type = stage.value_types[
+        region.inputs[scaled ? 1 : 0]];
+    const auto& top_p_type = stage.value_types[
+        region.inputs[scaled ? 3 : 1]];
+    const auto& state_type = stage.value_types[
+        region.inputs[scaled ? 4 : 2]];
     const auto& output_type = stage.value_types[region.outputs[0]];
     auto same_dims = [](const auto& left, const auto& right) {
         return left.size() == right.size() &&
@@ -171,11 +180,23 @@ inline bool nucleus_library_region_valid(
         logits_type.dims.empty() || logits_type.dims.size() > 2) {
         return false;
     }
+    if (raw_logits_type.dtype != PTIR_DT_F32 ||
+        raw_logits_type.dims.empty() ||
+        raw_logits_type.dims.back().symbolic !=
+            logits_type.dims.back().symbolic ||
+        raw_logits_type.dims.back().value !=
+            logits_type.dims.back().value) {
+        return false;
+    }
     const std::vector<pie_native::ptir::plan::Dimension> row_dims(
         logits_type.dims.begin(), logits_type.dims.end() - 1);
     return top_p_type.dtype == PTIR_DT_F32 &&
         (top_p_type.dims.empty() ||
          same_dims(top_p_type.dims, row_dims)) &&
+        (!scaled ||
+         (scale_type.dtype == PTIR_DT_F32 &&
+          (scale_type.dims.empty() ||
+           same_dims(scale_type.dims, row_dims)))) &&
         state_type.dtype == PTIR_DT_U32 &&
         state_type.dims.size() == 1 &&
         !state_type.dims[0].symbolic &&

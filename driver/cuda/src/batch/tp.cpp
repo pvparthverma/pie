@@ -685,6 +685,8 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
             && engine.forward_fn.graph_safe &&
             rs_mode != RsExecutionMode::BufferWrite &&
             rs_mode != RsExecutionMode::BufferFold &&
+            has_write_desc &&
+            structured_window_left == -2 &&
             graph_replay_has_no_host_resets(
                 have_slot_ids,
                 h_is_fresh.data(),
@@ -696,9 +698,7 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
                                /*fwd_handles=*/false, /*small_spec=*/false,
                                /*rs_verify=*/false, graph_layout);
         if (try_graphs) {
-            const ForwardGraphKey key{
-                R, N, graph_variant, hdr.program_set_hash,
-                has_write_desc, structured_window_left};
+            const ForwardGraphKey key{R, N, graph_variant};
             cudaGraphExec_t exec = engine.graph_cache->get(key);
             if (exec == nullptr) {
                 exec = capture_forward_graph_exec(

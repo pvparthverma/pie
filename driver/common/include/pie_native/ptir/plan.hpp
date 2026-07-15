@@ -425,7 +425,8 @@ inline bool read_partition(
         }
         if (region.library &&
             region.library_op == PTIR_LIBRARY_NUCLEUS_SAMPLE &&
-            (node_count != 13 || input_count != 3 ||
+            (node_count != 13 ||
+             (input_count != 3 && input_count != 5) ||
              output_count != 1 || sink_count != 0)) {
             return false;
         }

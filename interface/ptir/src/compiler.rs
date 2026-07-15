@@ -1437,13 +1437,37 @@ fn match_nucleus_add_order(
         final_node,
     ];
     let mut ordered_nodes = nodes.map(|node| node as u32).to_vec();
+    let mut library_inputs = vec![logits, top_p, rng_state];
+    let mut scaled_input = None;
+    if let Some(&scale_node) = producer.get(logits as usize)
+        && let Some(Op::Div(raw_logits, divisor)) = stage.ops.get(scale_node)
+    {
+        let mut actual = consumers.get(logits as usize)?.clone();
+        actual.sort_unstable();
+        let mut expected = vec![
+            maximum_node as u32,
+            centered_node as u32,
+            select_node as u32,
+        ];
+        expected.sort_unstable();
+        if actual == expected {
+            let mut library_logits = *raw_logits;
+            if let Some(&reshape_node) = producer.get(*raw_logits as usize)
+                && let Some(Op::Reshape { value, .. }) = stage.ops.get(reshape_node)
+            {
+                library_logits = *value;
+            }
+            library_inputs = vec![library_logits, *divisor, logits, top_p, rng_state];
+            scaled_input = Some((library_logits, *divisor));
+        }
+    }
     ordered_nodes.sort_unstable();
     ordered_nodes.dedup();
     if ordered_nodes.len() != nodes.len() {
         return None;
     }
     let node_set: BTreeSet<u32> = ordered_nodes.iter().copied().collect();
-    if [logits, top_p, rng_state].into_iter().any(|input| {
+    if library_inputs.iter().copied().any(|input| {
         producer
             .get(input as usize)
             .is_some_and(|node| node_set.contains(&(*node as u32)))
@@ -1493,6 +1517,21 @@ fn match_nucleus_add_order(
         return None;
     }
     let row_dims = &logits_type.dims[..logits_type.dims.len() - 1];
+    if let Some((raw_logits, divisor)) = scaled_input {
+        let raw_type = value_type(raw_logits)?;
+        if raw_type.dtype != DType::F32
+            || !(1..=2).contains(&raw_type.rank())
+            || raw_type.dims.last() != logits_type.dims.last()
+        {
+            return None;
+        }
+        let divisor_type = value_type(divisor)?;
+        if divisor_type.dtype != DType::F32
+            || (!divisor_type.is_scalar() && divisor_type.dims.as_slice() != row_dims)
+        {
+            return None;
+        }
+    }
     let top_p_type = value_type(top_p)?;
     if top_p_type.dtype != DType::F32
         || (!top_p_type.is_scalar()
@@ -1550,7 +1589,7 @@ fn match_nucleus_add_order(
     Some(LibraryMatch {
         library: LibraryOp::NucleusSample,
         nodes: ordered_nodes,
-        inputs: vec![logits, top_p, rng_state],
+        inputs: library_inputs,
         outputs: vec![token],
     })
 }
@@ -2699,6 +2738,56 @@ mod tests {
         bind(container, ModelProfile::dummy()).unwrap()
     }
 
+    fn scaled_nucleus_program() -> BoundTrace {
+        let shape = Shape::matrix(2, 8);
+        let container = TraceContainer {
+            channels: vec![
+                channel(Shape::vector(2), DType::U32, HostRole::None, true),
+                channel(Shape::vector(2), DType::F32, HostRole::None, true),
+                channel(shape, DType::F32, HostRole::None, true),
+                channel(Shape::vector(2), DType::I32, HostRole::Reader, false),
+            ],
+            stages: vec![StageProgram {
+                stage: Stage::Epilogue,
+                ops: vec![
+                    Op::ChanRead(0),
+                    Op::ChanRead(1),
+                    Op::ChanTake(2),
+                    Op::Reshape { value: 2, shape },
+                    Op::Const(Literal::F32(0.8)),
+                    Op::Div(3, 4),
+                    Op::ReduceMax(5),
+                    Op::Broadcast { value: 6, shape },
+                    Op::Sub(5, 7),
+                    Op::Exp(8),
+                    Op::ReduceSum(9),
+                    Op::Broadcast { value: 10, shape },
+                    Op::Div(9, 11),
+                    Op::PivotThreshold {
+                        input: 12,
+                        predicate: Predicate::CummassLe(1),
+                    },
+                    Op::Const(Literal::F32(f32::NEG_INFINITY)),
+                    Op::Select {
+                        cond: 13,
+                        a: 5,
+                        b: 14,
+                    },
+                    Op::RngKeyed {
+                        state: 0,
+                        shape,
+                        kind: RngKind::Gumbel,
+                    },
+                    Op::Add(15, 16),
+                    Op::ReduceArgmax(17),
+                    Op::ChanPut { chan: 3, value: 18 },
+                ],
+            }],
+            ..TraceContainer::default()
+        };
+        bind(container, ModelProfile::dummy()).unwrap()
+    }
+
     fn interleaved_nucleus_program() -> BoundTrace {
         let shape = Shape::matrix(2, 8);
         bind(
@@ -2803,6 +2892,20 @@ mod tests {
                 .iter()
                 .any(|region| { region.kind == RegionKind::Library(LibraryOp::NucleusSample) })
         );
+    }
+
+    #[test]
+    fn scaled_nucleus_absorbs_temperature_and_peels_reshape() {
+        let compiled = compile_stage(&scaled_nucleus_program(), Stage::Epilogue).unwrap();
+        let nucleus = compiled
+            .fused
+            .regions
+            .iter()
+            .find(|region| region.kind == RegionKind::Library(LibraryOp::NucleusSample))
+            .expect("scaled nucleus library region");
+        assert_eq!(nucleus.nodes, (6..=18).collect::<Vec<_>>());
+        assert_eq!(nucleus.inputs, vec![2, 4, 5, 1, 0]);
+        assert_eq!(nucleus.outputs, vec![18]);
     }
 
     #[test]

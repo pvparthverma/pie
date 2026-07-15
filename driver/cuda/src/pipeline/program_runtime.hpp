@@ -103,9 +103,13 @@ inline bool validate_plan_structure(
         std::uint32_t previous_node = 0;
         bool have_previous = false;
         for (const auto& region : partition.regions) {
-            if (region.nodes.empty()) return false;
+            if (region.nodes.empty() ||
+                !std::is_sorted(
+                    region.nodes.begin(), region.nodes.end())) {
+                return false;
+            }
             if (have_previous &&
-                region.nodes.front() <= previous_node) {
+                region.nodes.back() <= previous_node) {
                 return false;
             }
             for (const auto node : region.nodes) {
@@ -124,15 +128,16 @@ inline bool validate_plan_structure(
                 return false;
             }
             if (region.library_op == PTIR_LIBRARY_NUCLEUS_SAMPLE) {
+                const bool scaled = region.inputs.size() == 5;
                 if (region.nodes.size() != 13 ||
-                    region.inputs.size() != 3 ||
+                    (!scaled && region.inputs.size() != 3) ||
                     region.outputs.size() != 1 ||
                     !region.sinks.empty()) {
                     return false;
                 }
                 const auto logits = region.inputs[0];
-                const auto top_p = region.inputs[1];
-                const auto rng_state = region.inputs[2];
+                const auto top_p = region.inputs[scaled ? 3 : 1];
+                const auto rng_state = region.inputs[scaled ? 4 : 2];
                 const auto token = region.outputs[0];
                 if (logits >= stage.value_types.size() ||
                     top_p >= stage.value_types.size() ||
@@ -140,6 +145,12 @@ inline bool validate_plan_structure(
                     token >= stage.value_types.size() ||
                     stage.value_types[logits].dtype != PTIR_DT_F32 ||
                     stage.value_types[logits].dims.empty() ||
+                    (scaled &&
+                     stage.value_types[region.inputs[1]].dtype !=
+                         PTIR_DT_F32) ||
+                    (scaled &&
+                     stage.value_types[region.inputs[2]].dtype !=
+                         PTIR_DT_F32) ||
                     stage.value_types[top_p].dtype != PTIR_DT_F32 ||
                     stage.value_types[rng_state].dtype != PTIR_DT_U32 ||
                     (stage.value_types[token].dtype != PTIR_DT_I32 &&
@@ -169,9 +180,11 @@ inline bool validate_plan_structure(
             covered.begin(), covered.end(),
             [](std::uint8_t value) { return value != 0; });
     };
-    if (!validate_partition(stage.singleton) ||
-        !validate_partition(stage.fused)) {
-        return fail("region plan partition/opcode mismatch");
+    if (!validate_partition(stage.singleton)) {
+        return fail("singleton region plan partition/opcode mismatch");
+    }
+    if (!validate_partition(stage.fused)) {
+        return fail("fused region plan partition/opcode mismatch");
     }
     return true;
 }

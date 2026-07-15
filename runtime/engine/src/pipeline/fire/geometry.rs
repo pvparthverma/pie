@@ -113,6 +113,17 @@ pub fn classify_decode_envelope(
         })
     };
     let loop_carried = puts_channel(token_channel);
+    let token = container
+        .channels
+        .get(token_channel)
+        .ok_or_else(|| "decode envelope token channel is out of range".to_string())?;
+    let kv_len = container
+        .channels
+        .get(kv_len_channel)
+        .ok_or_else(|| "decode envelope KV-length channel is out of range".to_string())?;
+    if (!token.seeded && !loop_carried) || !puts_channel(kv_len_channel) {
+        return Ok(None);
+    }
     for port in [
         Port::Positions,
         Port::Pages,
@@ -125,17 +136,6 @@ pub fn classify_decode_envelope(
                 "decode envelope requires explicit {port:?} geometry"
             ));
         }
-    }
-    let token = container
-        .channels
-        .get(token_channel)
-        .ok_or_else(|| "decode envelope token channel is out of range".to_string())?;
-    let kv_len = container
-        .channels
-        .get(kv_len_channel)
-        .ok_or_else(|| "decode envelope KV-length channel is out of range".to_string())?;
-    if (!token.seeded && !loop_carried) || !puts_channel(kv_len_channel) {
-        return Ok(None);
     }
     let token_dims = token.shape.dims();
     if token_dims.len() != 1

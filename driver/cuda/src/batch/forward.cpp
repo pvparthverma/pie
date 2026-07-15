@@ -544,6 +544,8 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
         !in.have_custom_mask &&
         !in.rs_buffer_write &&
         !in.rs_buffer_fold &&
+        in.has_write_desc &&
+        in.structured_window_left == -2 &&
         graph_replay_has_no_host_resets(
             in.use_slots,
             in.is_fresh_h_data,
@@ -566,12 +568,6 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
             in.forward_R,
             in.forward_N,
             graph_variant,
-            // PTIR phases execute outside the captured model body whenever
-            // stage_hooks is null, so their program identity cannot affect
-            // graph topology.
-            0,
-            in.has_write_desc,
-            in.structured_window_left,
         };
         cudaGraphExec_t exec = engine.graph_cache->get(key);
         if (exec == nullptr) {

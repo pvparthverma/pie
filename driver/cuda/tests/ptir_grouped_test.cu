@@ -1644,37 +1644,17 @@ void scalable_nucleus_batch_measurements() {
             values_host.size() * sizeof(std::uint64_t),
             cudaMemcpyHostToDevice);
 
-        const std::size_t items =
-            static_cast<std::size_t>(lane_count) * vocab;
-        std::uint64_t* keys_in = nullptr;
-        std::uint64_t* keys_out = nullptr;
-        std::uint32_t* indices_in = nullptr;
-        std::uint32_t* indices_out = nullptr;
-        std::uint32_t* offsets = nullptr;
-        cudaMalloc(&keys_in, items * sizeof(std::uint64_t));
-        cudaMalloc(&keys_out, items * sizeof(std::uint64_t));
-        cudaMalloc(&indices_in, items * sizeof(std::uint32_t));
-        cudaMalloc(&indices_out, items * sizeof(std::uint32_t));
+        float* partial_maxima = nullptr;
+        float* thread_masses = nullptr;
         cudaMalloc(
-            &offsets,
-            (static_cast<std::size_t>(lane_count) + 1) *
-                sizeof(std::uint32_t));
-        std::vector<std::uint32_t> offsets_host(lane_count + 1);
-        for (std::uint32_t lane = 0; lane <= lane_count; ++lane) {
-            offsets_host[lane] = lane * vocab;
-        }
-        cudaMemcpy(
-            offsets, offsets_host.data(),
-            offsets_host.size() * sizeof(std::uint32_t),
-            cudaMemcpyHostToDevice);
-        std::size_t temp_bytes = 0;
-        cub::DeviceSegmentedRadixSort::SortPairs(
-            nullptr, temp_bytes,
-            keys_in, keys_out, indices_in, indices_out,
-            static_cast<int>(items), static_cast<int>(lane_count),
-            offsets, offsets + 1);
-        void* temp = nullptr;
-        cudaMalloc(&temp, temp_bytes);
+            &partial_maxima,
+            static_cast<std::size_t>(lane_count) *
+                kFastNucleusChunks * sizeof(float));
+        cudaMalloc(
+            &thread_masses,
+            static_cast<std::size_t>(lane_count) *
+                kFastNucleusChunks * kFastNucleusThreads *
+                sizeof(float));
         GroupedNucleusLaunch launch{
             0, 1, 2, 3, UINT32_MAX, 1, vocab, 1, 1};
         cudaEvent_t start = nullptr;
@@ -1682,41 +1662,39 @@ void scalable_nucleus_batch_measurements() {
         cudaEventCreate(&start);
         cudaEventCreate(&stop);
         cudaEventRecord(start);
-        k_grouped_nucleus_probabilities<<<
-            lane_count, kCanonicalReduceWidth>>>(
+        k_grouped_nucleus_max_chunks<<<
+            lane_count * kFastNucleusChunks,
+            kFastNucleusThreads>>>(
             header_device,
             lanes_device,
             nullptr,
             nullptr,
             values_device,
             value_count,
-            probabilities_device,
+            partial_maxima,
             launch);
-        k_grouped_nucleus_sort_keys<<<
-            grouped_grid(items), kTier0Block>>>(
+        k_grouped_nucleus_weight_chunks<<<
+            lane_count * kFastNucleusChunks,
+            kFastNucleusThreads>>>(
             header_device,
             lanes_device,
-            probabilities_device,
-            keys_in,
-            indices_in,
-            1,
-            vocab);
-        cub::DeviceSegmentedRadixSort::SortPairs(
-            temp, temp_bytes,
-            keys_in, keys_out, indices_in, indices_out,
-            static_cast<int>(items), static_cast<int>(lane_count),
-            offsets, offsets + 1);
-        k_grouped_nucleus_sorted_finish<<<
-            (lane_count + 127) / 128, 128>>>(
-            header_device,
-            lanes_device,
-            nullptr,
             nullptr,
             nullptr,
             values_device,
             value_count,
+            partial_maxima,
             probabilities_device,
-            indices_out,
+            thread_masses,
+            launch);
+        k_grouped_nucleus_inverse_sample<<<
+            lane_count, kFastNucleusThreads>>>(
+            header_device,
+            lanes_device,
+            nullptr,
+            values_device,
+            value_count,
+            probabilities_device,
+            thread_masses,
             launch);
         cudaEventRecord(stop);
         cudaEventSynchronize(stop);
@@ -1742,12 +1720,8 @@ void scalable_nucleus_batch_measurements() {
 
         cudaEventDestroy(stop);
         cudaEventDestroy(start);
-        cudaFree(temp);
-        cudaFree(offsets);
-        cudaFree(indices_out);
-        cudaFree(indices_in);
-        cudaFree(keys_out);
-        cudaFree(keys_in);
+        cudaFree(thread_masses);
+        cudaFree(partial_maxima);
         cudaFree(values_device);
         cudaFree(lanes_device);
         cudaFree(header_device);

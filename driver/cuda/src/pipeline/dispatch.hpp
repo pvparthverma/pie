@@ -184,6 +184,9 @@ class Dispatch {
 
     bool launch_has_attention_stages(
         const pie_native::LaunchView& view) const;
+
+    bool has_precomputed_argmax_consumers(
+        const pie_native::LaunchView& view) const;
     void set_attention_hook_coverage(
         bool supported,
         std::uint32_t model_layers = 0);
@@ -249,8 +252,6 @@ class Dispatch {
         const DecodeEnvelopeDeviceBuffers& buffers,
         StagedLaunch& launch);
 
-    bool supports_precomputed_argmax(
-        const pie_native::LaunchView& view) const;
     bool has_decode_envelopes(
         const pie_native::LaunchView& view) const;
 

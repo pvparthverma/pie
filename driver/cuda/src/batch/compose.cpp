@@ -423,6 +423,9 @@ void handle_fire_batch(
         view.logical_fire_ids.as<std::uint64_t>();
     struct FireTimer {
         fire_timing::Clock::time_point t0;
+        fire_timing::Clock::time_point begin_end{};
+        fire_timing::Clock::time_point resolve_end{};
+        fire_timing::Clock::time_point compose_end{};
         fire_timing::Clock::time_point wire_parse_end{};
         fire_timing::Clock::time_point plan_end{};
         fire_timing::Clock::time_point h2d_end{};
@@ -459,6 +462,28 @@ void handle_fire_batch(
                 if (wire_parse_end != fire_timing::Clock::time_point{}) {
                     output << R"(,"wire_compose_us":)"
                            << fire_timing::duration_us(t0, wire_parse_end);
+                }
+                if (begin_end != fire_timing::Clock::time_point{}) {
+                    output << R"(,"begin_us":)"
+                           << fire_timing::duration_us(t0, begin_end);
+                }
+                if (begin_end != fire_timing::Clock::time_point{} &&
+                    resolve_end != fire_timing::Clock::time_point{}) {
+                    output << R"(,"descriptor_resolve_us":)"
+                           << fire_timing::duration_us(
+                                  begin_end, resolve_end);
+                }
+                if (resolve_end != fire_timing::Clock::time_point{} &&
+                    compose_end != fire_timing::Clock::time_point{}) {
+                    output << R"(,"geometry_compose_us":)"
+                           << fire_timing::duration_us(
+                                  resolve_end, compose_end);
+                }
+                if (compose_end != fire_timing::Clock::time_point{} &&
+                    wire_parse_end != fire_timing::Clock::time_point{}) {
+                    output << R"(,"wire_finalize_us":)"
+                           << fire_timing::duration_us(
+                                  compose_end, wire_parse_end);
                 }
                 if (wire_parse_end != fire_timing::Clock::time_point{} &&
                     plan_end != fire_timing::Clock::time_point{}) {
@@ -520,6 +545,7 @@ void handle_fire_batch(
         const auto sptr_view_orig  = view.sampling_indptr.as<std::uint32_t>();
 
         staged_launch = engine.dispatch->begin(view, cublas.stream());
+        if (dbg_fire) dbg_ft.begin_end = clock::now();
 
         // ── W1.1: pre-forward device-geometry descriptor resolution ──────
         // EVERY device-geometry PTIR program in the batch (WSlot/WOff write
@@ -568,6 +594,7 @@ void handle_fire_batch(
                     }
                 }
             }
+            if (dbg_fire) dbg_ft.resolve_end = clock::now();
             std::string compose_err;
             if (!pipeline::compose_forward_batch(
                     view, rpg,
@@ -576,6 +603,7 @@ void handle_fire_batch(
                 throw std::runtime_error(compose_err);
             }
             composed_ready = true;
+            if (dbg_fire) dbg_ft.compose_end = clock::now();
             prog_sample_csr.assign(
                 composed.prog_sample_counts.size() + 1, 0);
             for (std::size_t program = 0;
@@ -585,6 +613,10 @@ void handle_fire_batch(
                     prog_sample_csr[program] +
                     composed.prog_sample_counts[program];
             }
+        }
+        if (dbg_fire && dbg_ft.resolve_end == clock::time_point{}) {
+            dbg_ft.resolve_end = clock::now();
+            dbg_ft.compose_end = dbg_ft.resolve_end;
         }
         // Only the SOLO device-geometry fire may carry a dense device mask;
         // its resolved geometry equals the composed batch.
@@ -1202,18 +1234,11 @@ void handle_fire_batch(
             pi.sample_idx.copy_from_host(
                 std::span<const std::int32_t>(sample_rows));
         }
-        bool precompute_greedy_argmax =
+        const bool precompute_greedy_argmax =
             is_pure_decode &&
-            sample_rows.size() == static_cast<std::size_t>(N) &&
-            engine.dispatch->supports_precomputed_argmax(
+            !sample_rows.empty() &&
+            engine.dispatch->has_precomputed_argmax_consumers(
                 dispatch_view);
-        for (std::size_t row = 0;
-             precompute_greedy_argmax && row < sample_rows.size();
-             ++row) {
-            if (sample_rows[row] != static_cast<std::int32_t>(row)) {
-                precompute_greedy_argmax = false;
-            }
-        }
         const MtpDraftPlan mtp_draft_plan =
             preflight_mtp_draft_logits(
                 engine, composed, sample_rows, mtp_draft_counts);

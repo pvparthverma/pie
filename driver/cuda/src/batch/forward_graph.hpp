@@ -44,31 +44,17 @@ namespace pie_cuda_driver {
 // positions, KV page indices) flow through persistent buffers and don't
 // affect graph topology.
 //
-// PTIR: `program_set_hash` is the batching identity (contract C3)
-// of the stage programs captured in-graph — an order-independent fold of
-// registration-time stage/region identities, runtime row buckets, and exact
-// multiplicity (`pipeline/program_identity.hpp`).
-// It is 0 for a pure-trunk / non-PTIR fire, so today's decode path is
-// bit-identical (the field defaults to 0 and the 3-field aggregate inits at the
-// executor capture sites keep compiling unchanged). When tier-1 glue kernels are
-// captured in-graph, two fires that agree on {num_requests, num_tokens, variant}
-// but run different program sets emit different kernel sequences, so they MUST
-// NOT share a graph — this field keeps them distinct.
+// PTIR program identity and per-fire geometry remain device data or execute
+// outside this graph. They therefore cannot expand the forward cache key.
 struct ForwardGraphKey {
     int num_requests;
     int num_tokens;
     std::uint32_t variant = 0;
-    std::uint64_t program_set_hash = 0;   // C3 batching identity (0 = no PTIR)
-    bool has_write_desc = false;
-    int structured_window_left = -2;
 
     bool operator==(const ForwardGraphKey& o) const noexcept {
         return num_requests == o.num_requests &&
                num_tokens == o.num_tokens &&
-               variant == o.variant &&
-               program_set_hash == o.program_set_hash &&
-               has_write_desc == o.has_write_desc &&
-               structured_window_left == o.structured_window_left;
+               variant == o.variant;
     }
 };
 
@@ -109,18 +95,10 @@ static_assert(forward_graph_request_bucket(129, 130) == 130);
 
 struct ForwardGraphKeyHash {
     std::size_t operator()(const ForwardGraphKey& k) const noexcept {
-        std::size_t h = static_cast<std::size_t>(k.num_requests) ^
+        return static_cast<std::size_t>(k.num_requests) ^
                (static_cast<std::size_t>(k.num_tokens) << 12) ^
                (static_cast<std::size_t>(k.variant) << 24) ^
                (static_cast<std::size_t>(k.variant) >> 8);
-        // Mix the C3 program-set hash (0 for non-PTIR fires → unchanged).
-        h ^= static_cast<std::size_t>(k.program_set_hash) +
-             0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
-        h ^= static_cast<std::size_t>(k.has_write_desc) << 7;
-        h ^= static_cast<std::size_t>(
-                 static_cast<std::uint32_t>(k.structured_window_left)) +
-             0x517cc1b727220a95ULL + (h << 6) + (h >> 2);
-        return h;
     }
 };
 

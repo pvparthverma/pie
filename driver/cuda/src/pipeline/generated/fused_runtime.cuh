@@ -492,7 +492,7 @@ class GeneratedRuntimeContext {
   private:
     static constexpr std::size_t kMaximumEntries = 1024;
     static constexpr std::size_t kMaximumRetainedDeviceBytes =
-        256ull * 1024ull * 1024ull;
+        512ull * 1024ull * 1024ull;
 
     struct Key {
         std::uint64_t runtime_id = 0;
@@ -1014,8 +1014,76 @@ inline GroupedLaunchResult run_generated_stage(
             "generated fused value layout mismatch");
     }
     std::vector<std::uint8_t> temporary_elided(value_count, 0);
+    std::vector<std::uint8_t> absorbed_scale_nodes(
+        stage.ops.size(), 0);
     for (const auto& region : stage.fused.regions) {
-        if (region.library) continue;
+        if (!region.library ||
+            region.library_op != PTIR_LIBRARY_NUCLEUS_SAMPLE ||
+            region.inputs.size() != 5) {
+            continue;
+        }
+        const bool direct_logits = std::all_of(
+                lanes.begin(), lanes.end(),
+                [](const auto& lane) {
+                    return lane.logits_bf16_rows != nullptr;
+                });
+        if (direct_logits) {
+            maximum_value_bytes[region.inputs[0]] = 4;
+            temporary_elided[region.inputs[0]] = 1;
+        }
+        const std::uint32_t scaled_value = region.inputs[2];
+        for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+            const auto& op = stage.ops[node].op;
+            if (scaled_value < bases[node] ||
+                scaled_value >= bases[node] + op.results) {
+                continue;
+            }
+            absorbed_scale_nodes[node] = 1;
+            maximum_value_bytes[scaled_value] = 4;
+            temporary_elided[scaled_value] = 1;
+            if (op.tag == PTIR_OP_DIV && !op.args.empty()) {
+                const std::uint32_t reshape_value = op.args[0];
+                maximum_value_bytes[reshape_value] = 4;
+                temporary_elided[reshape_value] = 1;
+                for (std::size_t producer = 0;
+                     producer < stage.ops.size();
+                     ++producer) {
+                    const auto& source_op = stage.ops[producer].op;
+                    if (reshape_value < bases[producer] ||
+                        reshape_value >=
+                            bases[producer] + source_op.results) {
+                        continue;
+                    }
+                    if (source_op.tag == PTIR_OP_RESHAPE) {
+                        absorbed_scale_nodes[producer] = 1;
+                    }
+                    break;
+                }
+            }
+            break;
+        }
+    }
+    for (const auto& region : stage.fused.regions) {
+        if (region.library) {
+            if (region.library_op == PTIR_LIBRARY_NUCLEUS_SAMPLE) {
+                for (const std::uint32_t node : region.nodes) {
+                    const auto& op = stage.ops[node].op;
+                    for (std::uint32_t result = 0;
+                         result < op.results;
+                         ++result) {
+                        const std::uint32_t value = bases[node] + result;
+                        if (std::find(
+                                region.outputs.begin(),
+                                region.outputs.end(),
+                                value) == region.outputs.end()) {
+                            maximum_value_bytes[value] = 4;
+                            temporary_elided[value] = 1;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         const DirectArgmaxAnalysis direct =
             analyze_direct_argmax(stage, region, bases);
         for (const std::uint32_t node : region.nodes) {
@@ -1051,6 +1119,24 @@ inline GroupedLaunchResult run_generated_stage(
                     temporary_elided[bases[node] + result] = 1;
                 }
             }
+        }
+    }
+    std::size_t maximum_nucleus_value_length = 0;
+    for (const auto& region : stage.fused.regions) {
+        if (!region.library ||
+            region.library_op != PTIR_LIBRARY_NUCLEUS_SAMPLE ||
+            region.inputs.empty()) {
+            continue;
+        }
+        const std::uint32_t logits = region.inputs[0];
+        for (std::uint32_t lane = 0; lane < lane_count; ++lane) {
+            maximum_nucleus_value_length =
+                std::max<std::size_t>(
+                    maximum_nucleus_value_length,
+                    host_descriptors[
+                        static_cast<std::size_t>(lane) * value_count +
+                        logits]
+                        .len);
         }
     }
     maximum_value_length = 1;
@@ -1195,6 +1281,13 @@ inline GroupedLaunchResult run_generated_stage(
             device_mtp_rows, host_mtp_rows, stream);
     }
     for (std::uint32_t lane = 0; lane < lane_count; ++lane) {
+        if (bf16_row_offsets[lane] != UINT32_MAX) {
+            host_lanes[lane].logits_base =
+                reinterpret_cast<std::uint64_t>(
+                    device_bf16_rows + bf16_row_offsets[lane]);
+        }
+    }
+    for (std::uint32_t lane = 0; lane < lane_count; ++lane) {
         for (std::size_t node = 0; node < stage.ops.size(); ++node) {
             const auto& op = stage.ops[node].op;
             if (op.tag != PTIR_OP_INTRINSIC_VAL) continue;
@@ -1326,11 +1419,35 @@ inline GroupedLaunchResult run_generated_stage(
     const Segment intrinsic_offsets_segment =
         reserve_segment(
             host_intrinsic_offsets.size(), sizeof(std::uint32_t));
+    const bool scalable_nucleus_stage = std::any_of(
+        stage.fused.regions.begin(),
+        stage.fused.regions.end(),
+        [&](const plan::Region& region) {
+            return region.library &&
+                region.library_op == PTIR_LIBRARY_NUCLEUS_SAMPLE &&
+                !grouped_nucleus_library_supported(stage, region);
+        });
+    const std::size_t base_scratch_bytes =
+        scratch_stride * lane_count;
+    const std::size_t nucleus_workspace_offset =
+        detail::align_generated(base_scratch_bytes);
+    const std::size_t nucleus_workspace_bytes =
+        scalable_nucleus_stage
+            ? maximum_nucleus_value_length * lane_count * sizeof(float)
+            : 0;
+    if (nucleus_workspace_bytes >
+        std::numeric_limits<std::size_t>::max() -
+            nucleus_workspace_offset) {
+        throw std::runtime_error(
+            "generated nucleus workspace overflows size_t");
+    }
+    const std::size_t total_scratch_bytes =
+        nucleus_workspace_offset + nucleus_workspace_bytes;
     auto device_workspace = runtime.acquire_device_workspace(
         executable.runtime_id,
         stream,
         metadata_bytes,
-        scratch_stride * lane_count);
+        total_scratch_bytes);
     std::uint8_t* device_metadata = nullptr;
     if (device_workspace.has_value()) {
         device_metadata = device_workspace->metadata();
@@ -1340,7 +1457,7 @@ inline GroupedLaunchResult run_generated_stage(
             allocations.allocate<std::uint8_t>(metadata_bytes);
         device_scratch =
             allocations.allocate<std::uint8_t>(
-                scratch_stride * lane_count);
+                total_scratch_bytes);
     }
     for (std::uint32_t lane = 0; lane < lane_count; ++lane) {
         for (std::uint32_t value = 0; value < value_count; ++value) {
@@ -1456,11 +1573,54 @@ inline GroupedLaunchResult run_generated_stage(
     std::uint32_t mutable_scratch_stride =
         static_cast<std::uint32_t>(scratch_stride);
     std::uint32_t mutable_temporary_offset = temporary_offset;
+    const auto direct_logits_kind = [&](std::uint32_t value) {
+        for (std::size_t depth = 0; depth < 2; ++depth) {
+            bool found = false;
+            for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+                const auto& op = stage.ops[node].op;
+                if (value < bases[node] ||
+                    value >= bases[node] + op.results) {
+                    continue;
+                }
+                found = true;
+                if (op.tag == PTIR_OP_INTRINSIC_VAL) {
+                    if (op.intr == PTIR_INTR_LOGITS &&
+                        std::all_of(
+                            lanes.begin(), lanes.end(),
+                            [](const auto& lane) {
+                                return lane.logits_bf16_rows != nullptr;
+                            })) {
+                        return std::uint8_t{1};
+                    }
+                    if (op.intr == PTIR_INTR_MTP_LOGITS &&
+                        std::all_of(
+                            lanes.begin(), lanes.end(),
+                            [](const auto& lane) {
+                                return lane.mtp_logits_bf16_rows != nullptr;
+                            })) {
+                        return std::uint8_t{2};
+                    }
+                }
+                if (op.tag == PTIR_OP_RESHAPE && !op.args.empty()) {
+                    value = op.args[0];
+                    break;
+                }
+                return std::uint8_t{0};
+            }
+            if (!found) break;
+        }
+        return std::uint8_t{0};
+    };
     for (std::size_t region_index = 0;
          region_index < executable.regions.size();
          ++region_index) {
         const auto& planned_region =
             stage.fused.regions[region_index];
+        if (!planned_region.library &&
+            planned_region.nodes.size() == 1 &&
+            absorbed_scale_nodes[planned_region.nodes[0]] != 0) {
+            continue;
+        }
         if (planned_region.library) {
             GroupedLaneBinding launch_shape = lanes.front();
             for (const auto& lane : lanes) {
@@ -1484,12 +1644,14 @@ inline GroupedLaunchResult run_generated_stage(
             }
             if (planned_region.library_op ==
                 PTIR_LIBRARY_NUCLEUS_SAMPLE) {
+                const bool scaled =
+                    planned_region.inputs.size() == 5;
                 const std::uint32_t logits =
                     planned_region.inputs[0];
                 const std::uint32_t top_p =
-                    planned_region.inputs[1];
+                    planned_region.inputs[scaled ? 3 : 1];
                 const std::uint32_t rng_state =
-                    planned_region.inputs[2];
+                    planned_region.inputs[scaled ? 4 : 2];
                 const std::uint32_t output =
                     planned_region.outputs[0];
                 const auto& logits_type = stage.value_types[logits];
@@ -1509,8 +1671,16 @@ inline GroupedLaunchResult run_generated_stage(
                     length,
                     static_cast<std::uint32_t>(grouped_numel(
                         stage.value_types[top_p], launch_shape)),
-                    0,
+                    direct_logits_kind(logits),
                 };
+                if (scaled) {
+                    launch.logit_scale =
+                        planned_region.inputs[1];
+                    launch.logit_scale_numel =
+                        static_cast<std::uint32_t>(grouped_numel(
+                            stage.value_types[launch.logit_scale],
+                            launch_shape));
+                }
                 if (grouped_nucleus_library_supported(
                         stage, planned_region)) {
                     k_grouped_nucleus_sample<<<
@@ -1533,52 +1703,27 @@ inline GroupedLaunchResult run_generated_stage(
                         lane_count * rows;
                     const std::size_t items =
                         static_cast<std::size_t>(segments) * length;
-                    float* probabilities =
-                        allocations.allocate<float>(items);
-                    std::uint64_t* keys_in =
-                        allocations.allocate<std::uint64_t>(items);
-                    std::uint64_t* keys_out =
-                        allocations.allocate<std::uint64_t>(items);
-                    std::uint32_t* indices_in =
-                        allocations.allocate<std::uint32_t>(items);
-                    std::uint32_t* indices_out =
-                        allocations.allocate<std::uint32_t>(items);
-                    std::uint32_t* segment_offsets =
-                        allocations.allocate<std::uint32_t>(
-                            static_cast<std::size_t>(segments) + 1);
-                    std::vector<std::uint32_t> host_segment_offsets(
-                        static_cast<std::size_t>(segments) + 1);
-                    for (std::uint32_t segment = 0;
-                         segment <= segments;
-                         ++segment) {
-                        host_segment_offsets[segment] =
-                            segment * length;
+                    if (items >
+                        nucleus_workspace_bytes / sizeof(float)) {
+                        throw std::runtime_error(
+                            "generated nucleus workspace is undersized");
                     }
-                    detail::upload_generated(
-                        segment_offsets,
-                        host_segment_offsets,
-                        stream);
-                    std::size_t sort_temp_bytes = 0;
-                    CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortPairs(
-                        nullptr,
-                        sort_temp_bytes,
-                        keys_in,
-                        keys_out,
-                        indices_in,
-                        indices_out,
-                        static_cast<int>(items),
-                        static_cast<int>(segments),
-                        segment_offsets,
-                        segment_offsets + 1,
-                        0,
-                        64,
-                        stream));
-                    void* sort_temp =
-                        allocations.allocate<std::uint8_t>(
-                            std::max<std::size_t>(sort_temp_bytes, 1));
-                    k_grouped_nucleus_probabilities<<<
-                        segments,
-                        kCanonicalReduceWidth,
+                    float* probabilities =
+                        reinterpret_cast<float*>(
+                            device_scratch +
+                            nucleus_workspace_offset);
+                    const std::size_t chunk_count =
+                        static_cast<std::size_t>(segments) *
+                        kFastNucleusChunks;
+                    float* partial_maxima =
+                        allocations.allocate<float>(
+                            chunk_count *
+                            (1 + kFastNucleusThreads));
+                    float* thread_masses =
+                        partial_maxima + chunk_count;
+                    k_grouped_nucleus_max_chunks<<<
+                        segments * kFastNucleusChunks,
+                        kFastNucleusThreads,
                         0,
                         stream>>>(
                         device_header,
@@ -1587,50 +1732,37 @@ inline GroupedLaunchResult run_generated_stage(
                         nullptr,
                         device_value_pointers,
                         value_count,
-                        probabilities,
+                        partial_maxima,
                         launch);
                     CUDA_CHECK(cudaGetLastError());
-                    k_grouped_nucleus_sort_keys<<<
-                        grouped_grid(items),
-                        kTier0Block,
+                    k_grouped_nucleus_weight_chunks<<<
+                        segments * kFastNucleusChunks,
+                        kFastNucleusThreads,
                         0,
                         stream>>>(
                         device_header,
                         device_lanes,
+                        nullptr,
+                        nullptr,
+                        device_value_pointers,
+                        value_count,
+                        partial_maxima,
                         probabilities,
-                        keys_in,
-                        indices_in,
-                        rows,
-                        length);
+                        thread_masses,
+                        launch);
                     CUDA_CHECK(cudaGetLastError());
-                    CUDA_CHECK(cub::DeviceSegmentedRadixSort::SortPairs(
-                        sort_temp,
-                        sort_temp_bytes,
-                        keys_in,
-                        keys_out,
-                        indices_in,
-                        indices_out,
-                        static_cast<int>(items),
-                        static_cast<int>(segments),
-                        segment_offsets,
-                        segment_offsets + 1,
-                        0,
-                        64,
-                        stream));
-                    k_grouped_nucleus_sorted_finish<<<
-                        (segments + 127) / 128,
-                        128,
+                    k_grouped_nucleus_inverse_sample<<<
+                        segments,
+                        kFastNucleusThreads,
                         0,
                         stream>>>(
                         device_header,
                         device_lanes,
                         device_channels,
-                        nullptr,
-                        nullptr,
                         device_value_pointers,
                         value_count,
                         probabilities,
-                        indices_out,
+                        thread_masses,
                         launch);
                     CUDA_CHECK(cudaGetLastError());
                     result.body_op_launches += 3;

@@ -12,7 +12,7 @@
 
 namespace pie_cuda_driver::pipeline::generated {
 
-inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 15;
+inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 17;
 
 inline bool validate_generated_region(
     const pie_native::ptir::plan::StagePlan& stage,
@@ -206,7 +206,37 @@ inline GeneratedKernelSource emit_fused_region_cuda(
     const DirectArgmaxAnalysis direct_argmax =
         analyze_direct_argmax(stage, region, bases);
     const auto& direct_argmax_intrinsic = direct_argmax.intrinsic;
-    const auto& direct_argmax_skipped = direct_argmax.skipped;
+    auto direct_argmax_skipped = direct_argmax.skipped;
+    for (const auto& candidate : stage.fused.regions) {
+        if (!candidate.library ||
+            candidate.library_op != PTIR_LIBRARY_NUCLEUS_SAMPLE ||
+            candidate.inputs.size() != 5) {
+            continue;
+        }
+        for (std::uint32_t value :
+             {candidate.inputs[0], candidate.inputs[2]}) {
+            for (std::size_t depth = 0; depth < 2; ++depth) {
+                bool found = false;
+                for (const std::uint32_t node : region.nodes) {
+                    const auto& op = stage.ops[node].op;
+                    if (value < bases[node] ||
+                        value >= bases[node] + op.results) {
+                        continue;
+                    }
+                    found = true;
+                    direct_argmax_skipped[node] = 1;
+                    if (op.tag == PTIR_OP_RESHAPE &&
+                        !op.args.empty()) {
+                        value = op.args[0];
+                    } else {
+                        depth = 2;
+                    }
+                    break;
+                }
+                if (!found) break;
+            }
+        }
+    }
     std::ostringstream source;
     source << singleton_runtime_cuda_source() << R"PTIR_CUDA(
 
