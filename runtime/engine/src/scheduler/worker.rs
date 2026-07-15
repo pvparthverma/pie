@@ -104,6 +104,10 @@ pub(crate) struct PendingRequest {
     /// Stable logical-fire retry state. The request payload and completion are
     /// retained across attempts; only the native terminal cell is reset.
     pub(crate) retry_count: u32,
+    /// Earliest instant the next attempt may dispatch. Peek and dispatch skip
+    /// a not-yet-due retry, so retry pacing is the backoff itself — never the
+    /// peers' cadence (a single-pipeline fleet must not spin hot — RV-20).
+    pub(crate) retry_after: Option<Instant>,
     pub(crate) prelaunch_copy: Option<crate::driver::KvCopyPlan>,
     pub(crate) prelaunch_state_copy: Option<StateCopyPlan>,
     pub(crate) preparation: Option<LaunchPreparation>,
@@ -181,6 +185,7 @@ impl PendingRequest {
             preparation_order_key,
             prebuilt,
             retry_count: 0,
+            retry_after: None,
             prelaunch_copy,
             prelaunch_state_copy,
             preparation,
@@ -825,6 +830,11 @@ impl BatchScheduler {
         let mut pending = VecDeque::new();
         let mut blocked_preparations = VecDeque::new();
         let mut frozen_pipelines = HashSet::new();
+        // Pipelines that LEFT the fleet (terminate / preempt) with work still
+        // in flight. A protected straggler resolving later must ride the wave
+        // untracked instead of re-arming the barrier on a ghost (RV-20); the
+        // pipeline's own next request is its implicit rejoin.
+        let mut departed_pipelines: HashSet<ProcessId> = HashSet::new();
         let mut in_flight_launches = VecDeque::new();
         let mut in_flight_control = None;
         let mut active_preparations = HashSet::new();
@@ -847,7 +857,12 @@ impl BatchScheduler {
                 stopping,
             );
             progress |=
-                Self::retire_ready_control(&mut in_flight_control, &mut pending, &mut policy);
+                Self::retire_ready_control(
+                &mut in_flight_control,
+                &mut pending,
+                &mut policy,
+                &departed_pipelines,
+            );
             let (dispatched, wait_hint) = Self::dispatch_ready_items(
                 &mut driver,
                 &mut instances,
@@ -882,6 +897,7 @@ impl BatchScheduler {
                     &mut pending,
                     &mut blocked_preparations,
                     &mut frozen_pipelines,
+                    &mut departed_pipelines,
                     &mut in_flight_control,
                     &mut active_preparations,
                     &instances,
@@ -970,6 +986,7 @@ impl BatchScheduler {
                     &mut pending,
                     &mut blocked_preparations,
                     &mut frozen_pipelines,
+                    &mut departed_pipelines,
                     &mut in_flight_control,
                     &mut active_preparations,
                     &instances,
@@ -993,6 +1010,7 @@ impl BatchScheduler {
         pending: &mut VecDeque<QueuedItem>,
         blocked_preparations: &mut VecDeque<PendingRequest>,
         frozen_pipelines: &mut HashSet<ProcessId>,
+        departed_pipelines: &mut HashSet<ProcessId>,
         in_flight_control: &mut Option<PendingControl>,
         active_preparations: &mut HashSet<PreparationLane>,
         instances: &HashMap<u64, TrackedInstance>,
@@ -1053,6 +1071,15 @@ impl BatchScheduler {
                             if !Self::request_needs_prelaunch(&request) {
                                 policy.on_pipeline_join(request.pipeline_id);
                                 policy.on_pipeline_request(request.pipeline_id, Instant::now());
+                                // A straggler of a departed pipeline must not
+                                // re-arm the barrier on a ghost: drop it back
+                                // out so its credit rides untracked (RV-20).
+                                if let Some(pid) = request
+                                    .pipeline_id
+                                    .filter(|pid| departed_pipelines.contains(pid))
+                                {
+                                    policy.on_pipeline_leave(pid);
+                                }
                                 if let Some(timing) = request.timing.as_mut() {
                                     timing.ready_us = Some(super::fire_timing_now_us());
                                 }
@@ -1095,6 +1122,7 @@ impl BatchScheduler {
             // control ops or launches.
             SchedulerItem::PipelineLeave(pid, kind) => {
                 policy.on_pipeline_leave(pid);
+                departed_pipelines.insert(pid);
                 if kind == LeaveKind::Terminate {
                     frozen_pipelines.remove(&pid);
                     let protected = in_flight_control
@@ -1143,12 +1171,18 @@ impl BatchScheduler {
                 {
                     blocked_preparations.push_back(launch);
                 } else if launch.preparation.is_some() {
+                    if let Some(pid) = launch.pipeline_id {
+                        departed_pipelines.remove(&pid);
+                    }
                     pending.push_back(QueuedItem::Prepare(launch));
                 } else {
                     // The wave gather starts at acceptance, not dispatch:
                     // this request now counts toward `decide_wave_at`'s
                     // wait-set/untracked-ready even while it sits in
                     // `pending` behind an in-flight-depth or quorum hold.
+                    if let Some(pid) = launch.pipeline_id {
+                        departed_pipelines.remove(&pid);
+                    }
                     policy.on_pipeline_join(launch.pipeline_id);
                     if !Self::request_needs_prelaunch(&launch) {
                         policy.on_pipeline_request(launch.pipeline_id, Instant::now());
@@ -1196,6 +1230,14 @@ impl BatchScheduler {
                 pending.push_back(QueuedItem::CloseChannel { id, response });
             }
         }
+    }
+
+    /// Exponential retry pacing, 20us doubling to a 1ms cap: enough to stop
+    /// a lone pipeline from hammering a transient device condition, far below
+    /// wave cadence, and small enough that the full retry budget
+    /// (`PIE_FIRE_RETRY_MAX`, default 1024) exhausts in about a second.
+    fn retry_backoff(retry_count: u32) -> Duration {
+        Duration::from_micros((20u64 << retry_count.min(6)).min(1_000))
     }
 
     fn reject_pipeline_queued(
@@ -1458,6 +1500,16 @@ impl BatchScheduler {
                 break;
             };
             if !instances.contains_key(&next.instance_id) {
+                continue;
+            }
+            // Mirror dispatch's drops exactly: a settled or cancelled request
+            // never reaches the batch, so counting it here would let the
+            // quorum decision see a bigger candidate wave than dispatch can
+            // build (transient barrier violation — RV-20).
+            if next.completion.is_settled() || next.completion.cancel_requested() {
+                continue;
+            }
+            if next.retry_after.is_some_and(|due| due > Instant::now()) {
                 continue;
             }
             if next
@@ -2013,6 +2065,10 @@ impl BatchScheduler {
                 rejected_stale = true;
                 continue;
             }
+            if next.retry_after.is_some_and(|due| due > Instant::now()) {
+                deferred.push_back(pending.pop_front().expect("backoff launch front"));
+                continue;
+            }
             if next
                 .pipeline_id
                 .is_some_and(|pid| policy.participated_in_current_wave(pid))
@@ -2313,6 +2369,10 @@ impl BatchScheduler {
                                             timing.ready_us = Some(super::fire_timing_now_us());
                                         }
                                     }
+                                    request.retry_after = Some(
+                                        Instant::now()
+                                            + Self::retry_backoff(request.retry_count),
+                                    );
                                     retries.push(request);
                                 }
                             }
@@ -2489,6 +2549,7 @@ impl BatchScheduler {
         in_flight_control: &mut Option<PendingControl>,
         pending: &mut VecDeque<QueuedItem>,
         policy: &mut quorum::WaitAllPolicy,
+        departed_pipelines: &HashSet<ProcessId>,
     ) -> bool {
         let operation = in_flight_control
             .as_ref()
@@ -2516,6 +2577,14 @@ impl BatchScheduler {
                 .and_then(|pending| pending.pipeline_id);
             policy.on_pipeline_join(pipeline_id);
             policy.on_pipeline_request(pipeline_id, Instant::now());
+            // A protected control retiring after its pipeline left must not
+            // re-arm the barrier on a ghost; its launch rides untracked
+            // (RV-20).
+            if let Some(pid) =
+                pipeline_id.filter(|pid| departed_pipelines.contains(pid))
+            {
+                policy.on_pipeline_leave(pid);
+            }
             if let Some(completion) = in_flight_control
                 .as_ref()
                 .and_then(|control| control.logical_completion.as_ref())
@@ -3793,6 +3862,7 @@ mod tests {
         };
         let mut blocked_preparations = VecDeque::new();
         let mut frozen_pipelines = HashSet::new();
+        let mut departed_pipelines = HashSet::new();
         let mut in_flight_control = None;
         let instances = HashMap::new();
         let mut stopping = false;
@@ -3801,6 +3871,7 @@ mod tests {
             &mut pending,
             &mut blocked_preparations,
             &mut frozen_pipelines,
+            &mut departed_pipelines,
             &mut in_flight_control,
             &mut active_preparations,
             &instances,

@@ -68,6 +68,18 @@ impl BatchAccumulator {
                 usage.page_refs, self.limits.max_page_refs
             ));
         }
+        // Malformed shapes reject the FIRE at admission; batch build treats
+        // them as invariants (a panic there would take down the scheduler
+        // thread — RV-20).
+        if req.request.kv_write_lower_bounds.len() > 1
+            || req.request.kv_write_upper_bounds.len() > 1
+            || req.request.kv_write_lower_bounds.len()
+                != req.request.kv_write_upper_bounds.len()
+        {
+            return Some(
+                "per-fire KV containment bounds must be empty or scalar".to_string(),
+            );
+        }
         None
     }
 
@@ -198,6 +210,7 @@ mod tests {
             preparation_order_key: None,
             prebuilt,
             retry_count: 0,
+            retry_after: None,
             prelaunch_copy: None,
             prelaunch_state_copy: None,
             preparation: None,
