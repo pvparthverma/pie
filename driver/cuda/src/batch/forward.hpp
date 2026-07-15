@@ -429,10 +429,13 @@ cudaGraphExec_t capture_forward_graph_exec(
     int num_logit_rows,
     bool single_gpu_greedy_argmax,
     bool tp_greedy_argmax,
-    const std::uint32_t* w_page_d = nullptr,
-    const std::uint32_t* w_off_d = nullptr,
-    bool has_write_desc = false,
-    int runtime_window_left = -2);
+    // Write descriptor: bound UNCONDITIONALLY in every capture (RV-8). The
+    // graph key is {R, N, variant}; a capture without the explicit-write
+    // kernel would silently collide with write-desc fires at replay.
+    const std::uint32_t* w_page_d,
+    const std::uint32_t* w_off_d,
+    bool has_write_desc,
+    int runtime_window_left);
 
 // Env-gated (`PIE_STEP_PROFILE`) forward-body wall-clock timer. Declared here
 // (not private to batch/forward.cpp) because `handle_fire_batch` in

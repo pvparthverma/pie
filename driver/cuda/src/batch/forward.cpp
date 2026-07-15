@@ -480,7 +480,10 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
             engine.rs_cache != nullptr ? pi.slot_ids.data() : nullptr,
             /*logit_row_indices_d=*/nullptr,
             /*num_logit_rows=*/0, single_gpu_graph_argmax,
-            tp_greedy_argmax);
+            tp_greedy_argmax,
+            pi.w_page.data(), pi.w_off.data(),
+            /*has_write_desc=*/true,
+            /*runtime_window_left=*/-2);
         if (fwd_handles_argmax_precapture) {
             engine.forward_fn.invoke_set_fused_argmax_output(nullptr);
         }
@@ -587,9 +590,9 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
                 0,
                 in.precompute_greedy_argmax,
                 false,
-                in.has_write_desc ? pi.w_page.data() : nullptr,
-                in.has_write_desc ? pi.w_off.data() : nullptr,
-                in.has_write_desc,
+                pi.w_page.data(),
+                pi.w_off.data(),
+                /*has_write_desc=*/true,
                 in.structured_window_left);
             engine.graph_cache->put(key, exec);
         }

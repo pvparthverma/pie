@@ -709,9 +709,9 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
                     logit_rows,
                     /*single_gpu_greedy_argmax=*/false,
                     tp_greedy_argmax,
-                    has_write_desc ? pi.w_page.data() : nullptr,
-                    has_write_desc ? pi.w_off.data() : nullptr,
-                    has_write_desc,
+                    pi.w_page.data(),
+                    pi.w_off.data(),
+                    /*has_write_desc=*/true,
                     structured_window_left);
                 engine.graph_cache->put(key, exec);
             }
