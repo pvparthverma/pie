@@ -103,6 +103,42 @@ pub struct Channel {
 /// Default number of decode fires kept submitted ahead of host consumption.
 pub const DEFAULT_RUNAHEAD_DEPTH: usize = 2;
 
+/// In-band validity sentinel: a token slot holding `-1` does not exist —
+/// it embeds nothing, appends no KV, and advances no position. Envelope
+/// shapes stay fixed while `-1` decides which slots are real (shape decides
+/// slots, `-1` decides existence, loop-carry decides position).
+pub const TOKEN_PAD: i32 = -1;
+
+/// Pad a token window to its fixed envelope with [`TOKEN_PAD`] sentinels.
+///
+/// Every fire of an envelope-shaped pass must supply exactly the envelope's
+/// slot count; the sentinel slots ride along as non-existent. Panics if the
+/// window is larger than the envelope — that is a programming error, not a
+/// runtime condition.
+pub fn pad_tokens(tokens: &[u32], envelope: usize) -> Vec<i32> {
+    assert!(
+        tokens.len() <= envelope,
+        "window of {} tokens exceeds its envelope of {envelope}",
+        tokens.len(),
+    );
+    tokens
+        .iter()
+        .map(|&token| token as i32)
+        .chain(std::iter::repeat(TOKEN_PAD))
+        .take(envelope)
+        .collect()
+}
+
+/// Recover the live tokens from an envelope read back from the device,
+/// dropping every [`TOKEN_PAD`] slot (interior or trailing).
+pub fn unpad_tokens(window: &[i32]) -> Vec<u32> {
+    window
+        .iter()
+        .filter(|&&token| token != TOKEN_PAD)
+        .map(|&token| token as u32)
+        .collect()
+}
+
 impl Channel {
     /// `Channel::new([shape], dtype)` at capacity 1 (overview §1).
     pub fn new(shape: impl IntoShape, dtype: DType) -> Channel {
@@ -1074,7 +1110,8 @@ impl AttnWsArgs for (&Channel, Tensor, &Channel, &Channel, &Channel) {
 /// four author-facing wrapper types.
 pub mod prelude {
     pub use super::{
-        Channel, DEFAULT_RUNAHEAD_DEPTH, ForwardPass, PageGrant, Pipeline, RsWorkingSet, WorkingSet,
+        Channel, DEFAULT_RUNAHEAD_DEPTH, ForwardPass, PageGrant, Pipeline, RsWorkingSet, TOKEN_PAD,
+        WorkingSet, pad_tokens, unpad_tokens,
     };
     pub use ptir_dsl::dtype;
     pub use ptir_dsl::intrinsics;
