@@ -216,6 +216,10 @@ impl Session {
                         serde_json::Value::from(inf.fire.quorum.cold_hold_us_sum),
                     );
                     stats.insert(
+                        format!("{}.fire.quorum.straggler_fires", model_name),
+                        serde_json::Value::from(inf.fire.quorum.straggler_fires),
+                    );
+                    stats.insert(
                         format!("{}.fire.quorum.readiness_miss", model_name),
                         serde_json::Value::from(inf.fire.quorum.readiness_miss),
                     );

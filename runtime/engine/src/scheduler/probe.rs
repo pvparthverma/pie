@@ -43,6 +43,7 @@
 //! ├── escape_fires           count of F2 idle-escape fires (ready subset fired on device-idle+empty-queue)
 //! ├── cold_hold_us           time spent in the F3 cold-hold window (nothing in flight)
 //! ├── cold_hold_fires        count of fires that went through the F3 cold-hold path
+//! ├── straggler_fires        count of narrow fires after the wave window expired (straggler demotion)
 //! └── readiness_miss         count of dummy-runs: a pass launched structurally-ready whose late edge missed (M3 gate: rate < 1%)
 //! ```
 
@@ -134,6 +135,11 @@ pub struct QuorumProbes {
     /// Count of fires that went through the cold-hold path (F3), the
     /// denominator for cold-hold occupancy (`cold_hold_us / cold_hold_fires`).
     pub cold_hold_fires: AtomicU64,
+
+    /// Count of straggler-demotion fires: the wave window expired and the
+    /// wave fired narrow, demoting the absentees. Divide by `total_batches`
+    /// for the demotion rate — near-zero on homogeneous decode fleets.
+    pub straggler_fires: AtomicU64,
 
     /// Dummy-run / readiness-miss count: a pass launched as structurally
     /// ready (F5) whose genuinely-late host edge (grammar mask) had not

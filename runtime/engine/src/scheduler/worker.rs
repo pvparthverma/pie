@@ -22,6 +22,8 @@ use super::{ControlCompletion, LaunchPreparation, LaunchPreparationError, RetryC
 pub(crate) enum FireClause {
     Quorum,
     ColdHold,
+    /// The wave window expired: fired narrow, demoting the absentees.
+    Straggler,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

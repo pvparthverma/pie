@@ -234,13 +234,16 @@ pub struct QuorumStats {
     pub cold_hold_us_sum: u64,
     /// Count of fires through the cold-hold path (F3).
     pub cold_hold_fires: u64,
+    /// Count of straggler-demotion fires (wave window expired, fired narrow).
+    pub straggler_fires: u64,
     /// Dummy-run / readiness-miss count (M3 gate: rate < 1%).
     pub readiness_miss: u64,
     /// Wait-for-all wave (M-AB): mean active_pipelines (wait-set size) sampled
     /// at each WaitAll fire. ≈ fleet width ⇒ persistent wait-set (waves should
     /// be dense); ≈1 ⇒ transient/singleton. 0 if no WaitAll fire.
     pub avg_active_pipelines_at_fire: u64,
-    /// Compatibility field; pure wait-all never fires without stragglers.
+    /// Mean absentees per wave fire. Non-zero only through straggler
+    /// demotion (narrow fires after the wave window expires).
     pub avg_missing_at_fire: u64,
     /// Cumulative numerator for `avg_active_pipelines_at_fire`.
     pub wave_active_sum: u64,
@@ -312,6 +315,7 @@ pub(crate) fn aggregate(scheduler_stats: &[Arc<SchedulerStats>]) -> AggregateSta
     let mut q_submit_ahead_fires = 0u64;
     let mut q_cold_hold = 0u64;
     let mut q_cold_hold_fires = 0u64;
+    let mut q_straggler_fires = 0u64;
     let mut q_readiness_miss = 0u64;
     let mut q_wave_active_sum = 0u64;
     let mut q_wave_missing_sum = 0u64;
@@ -344,6 +348,7 @@ pub(crate) fn aggregate(scheduler_stats: &[Arc<SchedulerStats>]) -> AggregateSta
         q_submit_ahead_fires += f.quorum.submit_ahead_fires.load(Relaxed);
         q_cold_hold += f.quorum.cold_hold_us.load(Relaxed);
         q_cold_hold_fires += f.quorum.cold_hold_fires.load(Relaxed);
+        q_straggler_fires += f.quorum.straggler_fires.load(Relaxed);
         q_readiness_miss += f.quorum.readiness_miss.load(Relaxed);
         q_wave_active_sum += f.quorum.wave_active_sum.load(Relaxed);
         q_wave_missing_sum += f.quorum.wave_missing_sum.load(Relaxed);
@@ -422,6 +427,7 @@ pub(crate) fn aggregate(scheduler_stats: &[Arc<SchedulerStats>]) -> AggregateSta
                 },
                 cold_hold_us_sum: q_cold_hold,
                 cold_hold_fires: q_cold_hold_fires,
+                straggler_fires: q_straggler_fires,
                 readiness_miss: q_readiness_miss,
                 avg_active_pipelines_at_fire: if q_wave_fires > 0 {
                     q_wave_active_sum / q_wave_fires

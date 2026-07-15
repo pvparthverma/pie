@@ -2,8 +2,12 @@
 //! quorum rule ([`WaitAllPolicy`], overview §7.2 / thrust-2 F1–F6) — the single
 //! scheduling algorithm. Wait until every active pipeline's next pass is ready,
 //! then enqueue the dense wave behind the in-flight batch (depth-`max_in_flight`
-//! multi-inflight run-ahead, zero bubble). There is no steady-state timeout:
-//! active pipelines leave explicitly rather than being skipped by a deadline.
+//! multi-inflight run-ahead, zero bubble). A gathering wave holds the barrier
+//! for at most the wave window: a pipeline that misses a full window demotes —
+//! the wave fires narrower without it and the barrier stops awaiting it until
+//! it next participates (straggler demotion, runahead plan rev 2). Pipelines
+//! still leave the wait-set only explicitly; demotion never removes membership,
+//! it only stops a straggler from holding everyone else's barrier.
 //!
 //! ## Pie batching model
 //!
@@ -41,6 +45,23 @@ fn cold_hold() -> Duration {
     })
 }
 
+/// Steady-state straggler window: how long a gathering wave may hold the
+/// barrier for awaited absentees before demoting them and firing narrow.
+const WAVE_WINDOW_US: u64 = 2_000;
+
+fn wave_window() -> Duration {
+    static WINDOW: OnceLock<Duration> = OnceLock::new();
+    *WINDOW.get_or_init(|| {
+        Duration::from_micros(
+            std::env::var("PIE_SCHED_WAVE_WINDOW_US")
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .unwrap_or(WAVE_WINDOW_US)
+                .max(1),
+        )
+    })
+}
+
 /// Reads the requested run-ahead depth once. Dispatch-time preparation is the
 /// allocation-credit gate: physical pool allocation is atomic, and an
 /// exhausted request remains a retrying preparation rather than overcommitting.
@@ -63,8 +84,8 @@ pub(super) fn configured_max_in_flight() -> usize {
 /// this only bounds the worst-case re-evaluation cadence (a hang backstop).
 pub(super) const QUORUM_POLL_US: u64 = 200;
 
-/// The wave-level fire decision. Pure quorum fires always carry an empty
-/// `missing` set.
+/// The wave-level fire decision. Dense quorum fires carry an empty `missing`
+/// set; a straggler demotion fires narrow and names the absentees.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WaveDecision {
     Fire { missing: Vec<ProcessId> },
@@ -81,6 +102,10 @@ struct PipelineWaveState {
     /// wave. Its next run-ahead credit must wait until every eligible peer has
     /// participated once.
     wave_participated: bool,
+    /// The barrier stopped awaiting this pipeline: it missed a full wave
+    /// window while the fleet was ready. It still rides any wave it shows
+    /// up for, and participation re-promotes it immediately.
+    demoted: bool,
     in_flight: usize,
     generation: u64,
 }
@@ -146,8 +171,12 @@ impl WaitAllPolicy {
         for (pid, state) in &self.active {
             let _ = write!(
                 out,
-                "\n  pipeline {pid}: wave_ready={} participated={} in_flight={} generation={}",
-                state.wave_ready, state.wave_participated, state.in_flight, state.generation,
+                "\n  pipeline {pid}: wave_ready={} participated={} demoted={} in_flight={} generation={}",
+                state.wave_ready,
+                state.wave_participated,
+                state.demoted,
+                state.in_flight,
+                state.generation,
             );
         }
         out
@@ -241,7 +270,12 @@ impl WaitAllPolicy {
         let mut at_depth = 0;
         let mut missing = 0;
         for (pid, state) in &self.active {
-            if state.wave_participated || state.in_flight >= configured_max_in_flight() {
+            // `at_depth` counts everyone the wave is not waiting on
+            // (participated / depth-capped / demoted stragglers).
+            if state.wave_participated
+                || state.demoted
+                || state.in_flight >= configured_max_in_flight()
+            {
                 at_depth += 1;
             } else if candidate_pipelines.contains(pid) {
                 present += 1;
@@ -325,6 +359,7 @@ impl WaitAllPolicy {
             .iter()
             .filter(|(pid, state)| {
                 !state.wave_participated
+                    && !state.demoted
                     && state.in_flight < configured_max_in_flight()
                     && candidate_pipelines
                         .map(|pipelines| !pipelines.contains(pid))
@@ -366,16 +401,33 @@ impl WaitAllPolicy {
             }
         }
 
-        // Pure quorum: an eligible active pipeline cannot be skipped. New
-        // arrivals and completion notifications preempt this bounded poll.
-        let _ = missing;
-        WaveDecision::Wait(Duration::from_micros(QUORUM_POLL_US))
+        // Straggler demotion (runahead plan rev 2): the barrier holds for the
+        // wave window — new arrivals and completion notifications preempt the
+        // bounded poll — then fires the narrower wave that actually gathered
+        // and stops awaiting the absentees until they participate again.
+        let age = self
+            .wave_started
+            .map(|started| now.saturating_duration_since(started))
+            .unwrap_or_default();
+        let window = wave_window();
+        if age < window {
+            let remaining = window - age;
+            return WaveDecision::Wait(remaining.min(Duration::from_micros(QUORUM_POLL_US)));
+        }
+        for pid in &missing {
+            if let Some(state) = self.active.get_mut(pid) {
+                state.demoted = true;
+            }
+        }
+        self.record_clause(FireClause::Straggler);
+        self.record_wave(missing.len());
+        WaveDecision::Fire { missing }
     }
 
     /// A wave was dispatched: consume exactly one readiness credit for each
     /// submitted row and retain credits for requests already queued behind
-    /// this wave. Participation resets the straggler count for whoever rode
-    /// this wave; absentees keep theirs.
+    /// this wave. Participation re-promotes a demoted straggler; absentees
+    /// stay demoted.
     pub fn on_wave_dispatched(
         &mut self,
         participants: &[Option<ProcessId>],
@@ -395,6 +447,7 @@ impl WaitAllPolicy {
                         );
                         state.wave_ready = state.wave_ready.saturating_sub(1);
                         state.wave_participated = true;
+                        state.demoted = false;
                         state.in_flight += 1;
                         epochs.push(Some(PipelineEpoch {
                             pid: *pid,
@@ -434,9 +487,13 @@ impl WaitAllPolicy {
     }
 
     fn finish_logical_wave_if_complete(&mut self) {
+        // A demoted straggler counts as satisfied: it must not hold the
+        // fairness partition hostage any more than it holds the barrier.
         if !self.active.is_empty()
             && self.active.values().all(|state| {
-                state.wave_participated || state.in_flight >= configured_max_in_flight()
+                state.wave_participated
+                    || state.demoted
+                    || state.in_flight >= configured_max_in_flight()
             })
         {
             for state in self.active.values_mut() {
@@ -450,10 +507,14 @@ impl WaitAllPolicy {
         if let Some(stats) = &self.stats {
             use std::sync::atomic::Ordering::Relaxed;
             match clause {
-                // Bootstrap gathers are recorded separately; dense/capacity
-                // waves are the ordinary quorum path.
+                // Bootstrap gathers and straggler demotions are recorded
+                // separately; dense/capacity waves are the ordinary quorum
+                // path.
                 FireClause::ColdHold => {
                     stats.fire.quorum.cold_hold_fires.fetch_add(1, Relaxed);
+                }
+                FireClause::Straggler => {
+                    stats.fire.quorum.straggler_fires.fetch_add(1, Relaxed);
                 }
                 _ => {}
             }
@@ -579,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_pipeline_waits_without_a_deadline_escape() {
+    fn straggler_demotes_to_a_narrower_wave_after_the_window() {
         let mut policy = WaitAllPolicy::new(4, None);
         let (a, b) = (pid(), pid());
         let t0 = Instant::now();
@@ -589,13 +650,48 @@ mod tests {
 
         // Wave 2: only `a` resubmits.
         policy.on_pipeline_request(Some(a), past_cold_hold);
-        // The wave holds for `b`.
+        // Within the wave window the barrier holds for `b`.
         match policy.decide_wave_at(1, past_cold_hold + Duration::from_micros(250)) {
             WaveDecision::Wait(_) => {}
-            other => panic!("expected a straggler wait, got {other:?}"),
+            other => panic!("expected a straggler hold, got {other:?}"),
         }
+        // Past the window the wave fires narrow, naming and demoting `b`.
+        let t_narrow = past_cold_hold + wave_window() + Duration::from_micros(100);
+        match policy.decide_wave_at(1, t_narrow) {
+            WaveDecision::Fire { missing } => assert_eq!(missing, vec![b]),
+            other => panic!("expected a narrow straggler fire, got {other:?}"),
+        }
+        let epochs = policy.on_wave_dispatched(&[Some(a)], t_narrow);
+        policy.on_wave_retired(&epochs);
+
+        // Wave 3: the demoted `b` no longer holds the barrier at all.
+        policy.on_pipeline_request(Some(a), t_narrow);
+        match policy.decide_wave_at(1, t_narrow) {
+            WaveDecision::Fire { missing } => {
+                assert!(missing.is_empty(), "demoted straggler must not be awaited")
+            }
+            other => panic!("expected an immediate dense fire, got {other:?}"),
+        }
+        let epochs = policy.on_wave_dispatched(&[Some(a)], t_narrow);
+        policy.on_wave_retired(&epochs);
+
+        // Wave 4: `b` shows up and rides — participation re-promotes it.
+        policy.on_pipeline_request(Some(a), t_narrow);
+        policy.on_pipeline_request(Some(b), t_narrow);
+        assert_eq!(
+            policy.decide_wave_at(2, t_narrow),
+            WaveDecision::Fire {
+                missing: Vec::new()
+            }
+        );
+        let epochs = policy.on_wave_dispatched(&[Some(a), Some(b)], t_narrow);
+        policy.on_wave_retired(&epochs);
+
+        // Wave 5: `a` alone again — the re-promoted `b` holds the barrier
+        // within the window, exactly like before its demotion.
+        policy.on_pipeline_request(Some(a), t_narrow);
         assert!(matches!(
-            policy.decide_wave_at(1, past_cold_hold + Duration::from_secs(60)),
+            policy.decide_wave_at(1, t_narrow + Duration::from_micros(250)),
             WaveDecision::Wait(_)
         ));
     }
@@ -764,10 +860,12 @@ mod tests {
         policy.on_pipeline_request(Some(b), t0);
         let t = bootstrap_fire(&mut policy, 2, t0);
         policy.on_pipeline_request(Some(a), t);
-        assert!(matches!(
-            policy.decide_wave_at(1, t + Duration::from_secs(60)),
-            WaveDecision::Wait(_)
-        ));
+        // Way past the window the wave demotes `b` and fires narrow — but
+        // only an explicit leave removes membership; time never does.
+        match policy.decide_wave_at(1, t + Duration::from_secs(60)) {
+            WaveDecision::Fire { missing } => assert_eq!(missing, vec![b]),
+            other => panic!("expected a narrow straggler fire, got {other:?}"),
+        }
         assert!(policy.is_active(b));
     }
 
