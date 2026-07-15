@@ -19,11 +19,12 @@ use super::stats::SchedulerStats;
 use super::worker::FireClause;
 use crate::scheduler::ProcessId;
 
-/// Default run-ahead depth: one batch computing plus one prefetched.
-/// `PIE_SCHED_MAX_IN_FLIGHT` may reduce this to one; depth above two is
-/// intentionally capped to match the driver's double-buffered upload staging.
-const DEFAULT_MAX_IN_FLIGHT: usize = 2;
-const MAX_IN_FLIGHT: usize = 2;
+/// Default run-ahead depth: one batch computing plus two prefetched.
+/// `PIE_SCHED_MAX_IN_FLIGHT` may reduce this; depth above three is
+/// intentionally capped to match the CUDA driver's upload staging slots
+/// (`kUploadStagingDepth` in dispatch.cu).
+const DEFAULT_MAX_IN_FLIGHT: usize = 3;
+const MAX_IN_FLIGHT: usize = 3;
 
 const COLD_HOLD_US: u64 = 2_000;
 
@@ -645,7 +646,7 @@ mod tests {
                 policy.decide_wave_at(1, past_cold_hold + Duration::from_micros(250)),
                 WaveDecision::Wait(_)
             ),
-            "b has only one in-flight request and must still fill depth two"
+            "b has spare run-ahead depth and must still be awaited"
         );
     }
 

@@ -500,6 +500,12 @@ __global__ void compose_fixed_decode(
     }
 }
 
+// Pinned host staging slots per upload arena. Matches the engine
+// scheduler's maximum run-ahead depth (`MAX_IN_FLIGHT` in quorum.rs): one
+// wave computing plus two staged, each holding its slot until its H2D copy
+// retires.
+constexpr std::size_t kUploadStagingDepth = 3;
+
 class FixedDecodeUploadArena {
   public:
     FixedDecodeUploadArena() {
@@ -692,7 +698,7 @@ class FixedDecodeUploadArena {
         static_cast<void>(stream);
     }
 
-    std::array<HostSlot, 2> host_slots_{};
+    std::array<HostSlot, kUploadStagingDepth> host_slots_{};
     FixedDecodeLane* device_lanes_ = nullptr;
     std::uint32_t* device_translation_ = nullptr;
     cudaEvent_t device_done_ = nullptr;
@@ -936,7 +942,7 @@ class DecodeEnvelopeUploadArena {
         }
         DecodeEnvelopeLane* replacement_device = nullptr;
         std::uint32_t* replacement_pages = nullptr;
-        std::array<HostSlot, 2> replacement_slots{};
+        std::array<HostSlot, kUploadStagingDepth> replacement_slots{};
         auto release_replacements = [&] {
             if (replacement_device != nullptr) {
                 cudaFree(replacement_device);
@@ -995,7 +1001,7 @@ class DecodeEnvelopeUploadArena {
         next_slot_ = 0;
     }
 
-    std::array<HostSlot, 2> host_slots_{};
+    std::array<HostSlot, kUploadStagingDepth> host_slots_{};
     DecodeEnvelopeLane* device_ = nullptr;
     std::uint32_t* pages_device_ = nullptr;
     cudaEvent_t device_done_ = nullptr;

@@ -101,7 +101,9 @@ pub struct Channel {
 }
 
 /// Default number of decode fires kept submitted ahead of host consumption.
-pub const DEFAULT_RUNAHEAD_DEPTH: usize = 2;
+/// Matches the engine scheduler's run-ahead depth (`MAX_IN_FLIGHT` in
+/// quorum.rs) so a single pipeline can keep every scheduler wave slot fed.
+pub const DEFAULT_RUNAHEAD_DEPTH: usize = 3;
 
 /// In-band validity sentinel: a token slot holding `-1` does not exist —
 /// it embeds nothing, appends no KV, and advances no position. Envelope
