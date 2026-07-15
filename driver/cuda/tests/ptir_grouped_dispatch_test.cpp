@@ -341,19 +341,6 @@ std::uint64_t run_case(
     expect(
         dispatch.validate_launch(view, &error) == PIE_STATUS_OK,
         "validate grouped launch: " + error);
-    const auto graph_hash = dispatch.compiled_program_set_hash(view);
-    auto wider_sampling = sampling_indptr;
-    for (std::size_t index = 0; index < wider_sampling.size(); ++index) {
-        wider_sampling[index] =
-            static_cast<std::uint32_t>(index * 2);
-    }
-    auto wider_view = view;
-    wider_view.sampling_indptr = pie_native::slice_from_u32(
-        wider_sampling.data(), wider_sampling.size());
-    expect(
-        graph_hash != 0 &&
-            graph_hash != dispatch.compiled_program_set_hash(wider_view),
-        "compiled graph key includes stage sequence and row buckets");
     cudaStream_t stream = nullptr;
     cudaStreamCreate(&stream);
     cudaEvent_t benchmark_start = nullptr;

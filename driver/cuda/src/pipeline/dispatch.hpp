@@ -261,8 +261,6 @@ class Dispatch {
         const pie_native::LaunchView& view) const;
 
     DispatchStats stats() const;
-    std::uint64_t compiled_program_set_hash(
-        const pie_native::LaunchView& view) const;
 
     struct Impl;
 

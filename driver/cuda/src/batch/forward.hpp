@@ -521,7 +521,6 @@ struct ForwardDispatchInputs {
     bool have_custom_mask = false;
     bool precompute_greedy_argmax = false;
     int structured_window_left = -2;
-    std::uint64_t program_set_hash = 0;
     // Explicit KV-write descriptor present (device-geometry WSlot/WOff, B2).
     // When set, the forward routes the per-layer KV append through the explicit
     // (physical page, offset) kernel from pi.w_page/pi.w_off.

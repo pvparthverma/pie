@@ -753,8 +753,6 @@ void handle_fire_batch(
         }
         engine.dispatch->update_launch_geometry(
             *staged_launch, dispatch_view, program_token_starts);
-        const std::uint64_t ptir_program_set_hash =
-            engine.dispatch->compiled_program_set_hash(dispatch_view);
         const std::vector<std::uint32_t> mtp_draft_counts =
             engine.dispatch->mtp_draft_rows(dispatch_view);
 
@@ -1492,7 +1490,6 @@ void handle_fire_batch(
                                 /*tp_greedy_argmax=*/false,
                                 /*logit_rows=*/0,
                                 structured_window_left,
-                                ptir_program_set_hash,
                                 rs_plan.mode,
                                 static_cast<int>(rs_fold_len_view.size()),
                                 static_cast<int>(rs_buf_id_view.size()),
@@ -1608,7 +1605,6 @@ void handle_fire_batch(
                 .precompute_greedy_argmax =
                     precompute_greedy_argmax,
                 .structured_window_left = structured_window_left,
-                .program_set_hash = ptir_program_set_hash,
                 .has_write_desc = has_write_desc,
                 .use_slots = use_slots,
                 .h_qo_forward = h_qo_forward,

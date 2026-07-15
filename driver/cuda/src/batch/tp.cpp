@@ -96,7 +96,6 @@ struct TpFireHeader {
     std::int32_t rs_mode;
     std::int32_t rs_fold_lens_count;
     std::int32_t rs_buffer_ids_count;
-    std::uint64_t program_set_hash;
 };
 static_assert(std::is_trivially_copyable_v<TpFireHeader>);
 constexpr std::int32_t TP_FIRE_MAGIC = 0x55504954;  // 'TPIU' tag
@@ -125,7 +124,6 @@ void tp_broadcast_inputs(NcclComm& comm, PersistentInputs& pi,
                          bool tp_greedy_argmax,
                          int logit_rows,
                          int structured_window_left,
-                         std::uint64_t program_set_hash,
                          RsExecutionMode rs_mode,
                          int rs_fold_lens_count,
                          int rs_buffer_ids_count,
@@ -143,7 +141,6 @@ void tp_broadcast_inputs(NcclComm& comm, PersistentInputs& pi,
         static_cast<std::int32_t>(rs_mode),
         rs_fold_lens_count,
         rs_buffer_ids_count,
-        program_set_hash,
     };
     // Header goes first (synchronous from the followers' POV — they need
     // to parse sizes before posting matching payload broadcasts).

@@ -1747,33 +1747,6 @@ std::vector<std::uint32_t> Dispatch::mtp_draft_rows(
     return rows;
 }
 
-std::uint64_t Dispatch::compiled_program_set_hash(
-    const pie_native::LaunchView& view) const {
-    if (view.ptir_program_hashes.empty()) return 0;
-    ProgramSetIdentityFold fold;
-    for (std::size_t program = 0;
-         program < view.ptir_program_hashes.size();
-         ++program) {
-        const auto* identities = impl_->cache.graph_stage_identities(
-            view.ptir_program_hashes.data()[program]);
-        if (identities == nullptr) return 0;
-        const std::uint32_t rows =
-            view.ptir_sample_counts.size() ==
-                    view.ptir_program_hashes.size()
-                ? view.ptir_sample_counts.data()[program]
-                : view.sampling_indptr.size() ==
-                    view.ptir_program_hashes.size() + 1
-                ? view.sampling_indptr.data()[program + 1] -
-                    view.sampling_indptr.data()[program]
-                : 0;
-        const std::uint8_t row_bucket = program_extent_bucket(rows);
-        for (const std::uint64_t identity : *identities) {
-            fold.add(identity, row_bucket);
-        }
-    }
-    return fold.finish();
-}
-
 Dispatch::~Dispatch() {
     if (!impl_) return;
     impl_->shutting_down.store(true, std::memory_order_release);
