@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow, bail, ensure};
 use pie_driver_abi::{
     DeviceFacts, DriverCapabilities, ModelLoadDesc, PIE_CHANNEL_DTYPE_ACT, PIE_CHANNEL_DTYPE_BOOL,
     PIE_CHANNEL_DTYPE_F32, PIE_CHANNEL_DTYPE_I32, PIE_CHANNEL_DTYPE_U32, PIE_CHANNEL_EXTERN_NONE,
-    PIE_GEOMETRY_CLASS_DECODE_ENVELOPE, PIE_GEOMETRY_CLASS_HOST, PIE_TERMINAL_OUTCOME_FAILED,
+    PIE_GEOMETRY_CLASS_DECODE_ENVELOPE, PIE_GEOMETRY_CLASS_DEVICE_GEOMETRY, PIE_GEOMETRY_CLASS_HOST, PIE_TERMINAL_OUTCOME_FAILED,
     PIE_TERMINAL_OUTCOME_RETRY, PIE_TERMINAL_OUTCOME_SUCCESS, PieBytes, PieChannelDesc,
     PieChannelEndpointBinding, PieChannelValueDescSlice, PieCompletion, PieEncodeDesc,
     PieInstanceBinding, PieInstanceDesc, PieKvCopyDesc, PieLaunchDesc, PiePoolResizeDesc,
@@ -291,7 +291,7 @@ impl DummyDriver {
                 has_mtp_logits: options.has_mtp_logits,
                 has_mtp_drafts: options.has_mtp_drafts,
                 has_value_head: options.has_value_head,
-                device_geometry_port_mask: pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS,
+                device_geometry_port_mask: pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS,
                 max_forward_tokens: options.max_forward_tokens,
                 max_forward_requests: options.max_forward_requests,
                 max_page_refs: options.max_page_refs,
@@ -527,7 +527,9 @@ impl DummyDriver {
         ensure!(
             matches!(
                 desc.geometry_class,
-                PIE_GEOMETRY_CLASS_HOST | PIE_GEOMETRY_CLASS_DECODE_ENVELOPE
+                PIE_GEOMETRY_CLASS_HOST
+                    | PIE_GEOMETRY_CLASS_DECODE_ENVELOPE
+                    | PIE_GEOMETRY_CLASS_DEVICE_GEOMETRY
             ),
             "dummy driver does not support geometry class {}",
             desc.geometry_class

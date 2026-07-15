@@ -162,7 +162,7 @@ mod tests {
             has_mtp_logits: true,
             has_mtp_drafts: false,
             has_value_head: false,
-            device_geometry_port_mask: pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS,
+            device_geometry_port_mask: pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS,
             kv_handle: None,
         }
     }
@@ -242,7 +242,7 @@ arch_name = "qwen3"
         assert!(m.drivers[0].has_mtp_logits);
         assert_eq!(
             m.drivers[0].device_geometry_port_mask,
-            pie_driver_abi::PIE_DECODE_ENVELOPE_PORTS
+            pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS
         );
     }
 

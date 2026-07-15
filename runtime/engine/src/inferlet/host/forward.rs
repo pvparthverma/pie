@@ -319,8 +319,56 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             // the first value the host truly cannot know.
             let device_port_mask =
                 crate::driver::get_spec(bound_ws.driver as usize)?.device_geometry_port_mask;
+
+            // Device-geometry pass (Track B): the program traces its COMPLETE
+            // explicit geometry in-graph (loop-carried pages/write
+            // descriptors); the runtime only leases physical pages. A real
+            // wire class, capability-gated like every device-resolved family
+            // — never a driver-side trace sniff (RV-6).
+            let devgeo_capable = device_port_mask & pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS
+                == pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS;
+            let devgeo = match crate::pipeline::fire::lease::detect_device_geometry(
+                &prog.bound.container,
+            ) {
+                Some(_) if !devgeo_capable => {
+                    tracing::info!(
+                        "device-geometry program on a driver without device geometry ports \
+                         (mask {device_port_mask:#x}): falling back to host-evaluated \
+                         serialized execution"
+                    );
+                    None
+                }
+                Some((b, fresh_dense, w_cont_dense)) => {
+                    // Seed the physical-page lease with `B` fire-0 pages (one
+                    // live page per lane) drawn from the guest's working set.
+                    let stores =
+                        crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
+                    let reserved = stores.kv.lock().unwrap().reserve(bound_ws.id, b as u64);
+                    let seed_pages: Vec<u32> = match reserved {
+                        Ok(range) => (range.start as u32..range.end as u32).collect(),
+                        Err(e) => {
+                            return Ok(Err(format!("pipeline: device-geometry seed alloc: {e}")));
+                        }
+                    };
+                    let mut lease = crate::pipeline::fire::lease::PageLease::new(b);
+                    lease.seed(seed_pages);
+                    let has_mask = prog.bound.container.ports.iter().any(|p| {
+                        matches!(p.port, pie_ptir::registry::Port::AttnMask)
+                            && matches!(p.source, pie_ptir::container::PortSource::Channel(_))
+                    });
+                    Some(DevGeo {
+                        lease,
+                        b,
+                        fresh_dense,
+                        w_cont_dense,
+                        has_mask,
+                    })
+                }
+                None => None,
+            };
+
             let taint = pie_ptir::pareval::geometry_taint(&prog.bound);
-            let decode_envelope = if taint.host_derivable() {
+            let decode_envelope = if devgeo.is_some() || taint.host_derivable() {
                 None
             } else {
                 match crate::pipeline::fire::geometry::classify_decode_envelope(
@@ -351,50 +399,14 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     }
                 }
             };
-            let geometry_class = if decode_envelope.is_some() {
+            let geometry_class = if devgeo.is_some() {
+                pie_driver_abi::GeometryClass::DeviceGeometry
+            } else if decode_envelope.is_some() {
                 pie_driver_abi::GeometryClass::DecodeEnvelope
             } else {
                 pie_driver_abi::GeometryClass::Host
             };
             let rs_reps = rs_working_sets.iter().map(Resource::rep).collect();
-
-            // Device-geometry pass (Track B): seed the physical-page lease with
-            // `B` fire-0 pages (one live page per lane) drawn from the guest's
-            // working set. The [B,P] geometry is device-produced (the program
-            // traces `page_indptr = CumSum(np)` + packed pages in-graph); the
-            // runtime no longer replays the epilogue arithmetic nor eagerly
-            // reserves B*P slots. A normal program's ws starts as the guest left
-            // it — `pipeline::fire::kv::prepare` grows it per fire.
-            let devgeo =
-                match crate::pipeline::fire::lease::detect_device_geometry(&prog.bound.container) {
-                    Some((b, fresh_dense, w_cont_dense)) => {
-                        let stores =
-                            crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
-                        let reserved = stores.kv.lock().unwrap().reserve(bound_ws.id, b as u64);
-                        let seed_pages: Vec<u32> = match reserved {
-                            Ok(range) => (range.start as u32..range.end as u32).collect(),
-                            Err(e) => {
-                                return Ok(Err(format!(
-                                    "pipeline: device-geometry seed alloc: {e}"
-                                )));
-                            }
-                        };
-                        let mut lease = crate::pipeline::fire::lease::PageLease::new(b);
-                        lease.seed(seed_pages);
-                        let has_mask = prog.bound.container.ports.iter().any(|p| {
-                            matches!(p.port, pie_ptir::registry::Port::AttnMask)
-                                && matches!(p.source, pie_ptir::container::PortSource::Channel(_))
-                        });
-                        Some(DevGeo {
-                            lease,
-                            b,
-                            fresh_dense,
-                            w_cont_dense,
-                            has_mask,
-                        })
-                    }
-                    None => None,
-                };
 
             let instance_id = crate::pipeline::instance::next_instance_id();
             for (dense, cell) in cells.iter().enumerate() {

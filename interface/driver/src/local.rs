@@ -41,9 +41,11 @@ pub const PIE_STATUS_DRIVER_ERROR: i32 = -5;
 // Rust enum.
 pub const PIE_GEOMETRY_CLASS_HOST: u32 = 0;
 pub const PIE_GEOMETRY_CLASS_DECODE_ENVELOPE: u32 = 1;
+pub const PIE_GEOMETRY_CLASS_DEVICE_GEOMETRY: u32 = 2;
 const _: () = {
     assert!(PIE_GEOMETRY_CLASS_HOST == GeometryClass::Host as u32);
     assert!(PIE_GEOMETRY_CLASS_DECODE_ENVELOPE == GeometryClass::DecodeEnvelope as u32);
+    assert!(PIE_GEOMETRY_CLASS_DEVICE_GEOMETRY == GeometryClass::DeviceGeometry as u32);
 };
 
 /// Reset the recurrent-state slot before executing the request.

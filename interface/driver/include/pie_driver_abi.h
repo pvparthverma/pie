@@ -15,9 +15,17 @@
 
 #define PIE_DEVICE_PORT_EMBED_TOKENS (1 << 0)
 
+#define PIE_DEVICE_PORT_PAGES (1 << 1)
+
 #define PIE_DEVICE_PORT_POSITIONS (1 << 2)
 
+#define PIE_DEVICE_PORT_PAGE_INDPTR (1 << 3)
+
+#define PIE_DEVICE_PORT_W_SLOT (1 << 4)
+
 #define PIE_DEVICE_PORT_KV_LEN (1 << 5)
+
+#define PIE_DEVICE_PORT_W_OFF (1 << 6)
 
 /**
  * Full device-resolved port mask of the `DecodeEnvelope` geometry class.
@@ -25,6 +33,13 @@
  * ports on device.
  */
 #define PIE_DECODE_ENVELOPE_PORTS ((PIE_DEVICE_PORT_EMBED_TOKENS | PIE_DEVICE_PORT_POSITIONS) | PIE_DEVICE_PORT_KV_LEN)
+
+/**
+ * Full device-resolved port mask of the `DeviceGeometry` geometry class:
+ * the program traces its complete explicit geometry in-graph and the driver
+ * resolves every descriptor port from device channel cells pre-forward.
+ */
+#define PIE_DEVICE_GEOMETRY_PORTS ((((((PIE_DEVICE_PORT_EMBED_TOKENS | PIE_DEVICE_PORT_PAGES) | PIE_DEVICE_PORT_POSITIONS) | PIE_DEVICE_PORT_PAGE_INDPTR) | PIE_DEVICE_PORT_W_SLOT) | PIE_DEVICE_PORT_KV_LEN) | PIE_DEVICE_PORT_W_OFF)
 
 /**
  * Current direct local ABI version.
@@ -72,6 +87,8 @@
 #define PIE_GEOMETRY_CLASS_HOST 0
 
 #define PIE_GEOMETRY_CLASS_DECODE_ENVELOPE 1
+
+#define PIE_GEOMETRY_CLASS_DEVICE_GEOMETRY 2
 
 /**
  * Reset the recurrent-state slot before executing the request.
@@ -354,6 +371,10 @@ typedef struct PieInstanceDesc {
    * Reserved; must be zero.
    */
   uint32_t reserved0;
+  /**
+   * Runtime-derived geometry class; the driver verifies this against the
+   * registered trace and echoes it in `PieInstanceBinding`.
+   */
   uint32_t geometry_class;
   /**
    * Reserved; must be zero.

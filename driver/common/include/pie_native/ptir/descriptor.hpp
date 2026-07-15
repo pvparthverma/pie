@@ -105,9 +105,12 @@ inline bool is_loop_carried_explicit_geometry_trace(const Trace& trace) {
     return true;
 }
 
-// Bind-time verifier for a shape-derived envelope. Tokens are either seeded
-// for a one-shot prefill or loop-carried by the program; the remaining
-// explicit geometry is produced in-graph.
+// Bind-time verifier for the DecodeEnvelope class: EXECUTION invariants
+// only — the channel bindings, shapes, and dtypes the envelope compose
+// kernels dereference. Classification (derivability, seededness, value
+// semantics) is the runtime's job, done once; the driver only checks that
+// it can run the claimed class safely. The golden trace parity corpus pins
+// the two sides together.
 inline bool is_decode_envelope_trace(const Trace& trace) {
     const PortBinding* token = nullptr;
     const PortBinding* kv_len = nullptr;
@@ -145,9 +148,9 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
                 positions = &binding;
                 break;
             case kPortReadout:
-                if (readout != nullptr || !const_u32_port(binding)) {
-                    return false;
-                }
+                // Read-out shapes sampling on the RUNTIME side; execution
+                // never dereferences the port. Only reject duplicates.
+                if (readout != nullptr) return false;
                 readout = &binding;
                 break;
             case kPortPages:
@@ -155,7 +158,12 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
                 pages = &binding;
                 break;
             case kPortPageIndptr:
-                if (binding.is_const || page_indptr != nullptr) return false;
+                // A trace-const lane CSR executes from the wire template;
+                // channel-fed CSRs resolve device cells.
+                if (page_indptr != nullptr ||
+                    (binding.is_const && !const_u32_port(binding))) {
+                    return false;
+                }
                 page_indptr = &binding;
                 break;
             case kPortWSlot:
@@ -182,10 +190,7 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
     if ((token_type.dtype != DType::I32 &&
          token_type.dtype != DType::U32) ||
         token_type.shape.dims.size() != 1 ||
-        token_type.shape.dims[0] == 0 ||
-        (!trace.channels[token->channel].has_seed &&
-         !stage_puts_channel(trace, token->channel)) ||
-        !stage_puts_channel(trace, kv_len->channel)) {
+        token_type.shape.dims[0] == 0) {
         return false;
     }
     const std::uint32_t token_count = token_type.shape.dims[0];
@@ -232,9 +237,14 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
             position_type.shape.dims[0] != token_count) {
             return false;
         }
+    }
+    // Executable geometry shapes — the compose kernels' dereference
+    // assumptions — hold for EVERY envelope, independent of how positions
+    // are sourced.
+    {
         auto channel_type = [&](const PortBinding* binding)
             -> const TensorType* {
-            return binding != nullptr &&
+            return binding != nullptr && !binding->is_const &&
                     binding->channel < trace.channels.size()
                 ? &trace.channels[binding->channel].type
                 : nullptr;
@@ -243,15 +253,12 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
         const TensorType* page_indptr_type = channel_type(page_indptr);
         const TensorType* w_slot_type = channel_type(w_slot);
         const TensorType* w_off_type = channel_type(w_off);
-        if (pages_type == nullptr || page_indptr_type == nullptr ||
+        if (pages_type == nullptr ||
             w_slot_type == nullptr || w_off_type == nullptr ||
             pages_type->dtype != DType::U32 ||
             pages_type->shape.dims.size() != 2 ||
             pages_type->shape.dims[0] != lane_count ||
             pages_type->shape.dims[1] == 0 ||
-            page_indptr_type->dtype != DType::U32 ||
-            page_indptr_type->shape.dims !=
-                std::vector<std::uint32_t>{lane_count + 1} ||
             w_slot_type->dtype != DType::U32 ||
             w_slot_type->shape.dims !=
                 std::vector<std::uint32_t>{token_count} ||
@@ -260,25 +267,18 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
                 std::vector<std::uint32_t>{token_count}) {
             return false;
         }
-    }
-    for (const PortBinding* binding : {positions, readout}) {
-        if (binding == nullptr || !binding->is_const) continue;
-        if (binding->const_type.shape.dims.size() != 1) return false;
-        const std::uint32_t count =
-            binding->const_type.shape.dims[0];
-        if (binding == positions && count != token_count) return false;
-        if (binding == readout) {
-            for (std::size_t index = 0; index < count; ++index) {
-                std::uint32_t value = 0;
-                std::memcpy(
-                    &value,
-                    binding->const_data.data() +
-                        index * sizeof(std::uint32_t),
-                    sizeof(value));
-                if (value >= token_count) return false;
-            }
+        // page_indptr is either a trace-const CSR (wire template) or a
+        // [lanes+1] u32 device channel.
+        if (page_indptr_type != nullptr &&
+            (page_indptr_type->dtype != DType::U32 ||
+             page_indptr_type->shape.dims !=
+                 std::vector<std::uint32_t>{lane_count + 1})) {
+            return false;
         }
     }
+    // Const positions/read-out payloads travel on the wire; execution never
+    // dereferences them here — no value checks (runtime classification owns
+    // value semantics).
     for (const Channel& channel : trace.channels) {
         if (channel.extern_dir >= 0) return false;
     }

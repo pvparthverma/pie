@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <deque>
 #include <cstring>
+#include <iostream>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -28,6 +29,7 @@
 
 #include "cuda_check.hpp"
 #include "batch/fire_timing.hpp"
+#include "batch/forward_graph.hpp"
 #include "pipeline/program_runtime.hpp"
 #include "pipeline/grouped_runtime.cuh"
 #include "pipeline/generated/module_cache.hpp"
@@ -2164,18 +2166,36 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
         if (err) *err = derr;
         return PIE_STATUS_INVALID_ARGUMENT;
     }
-    const std::uint32_t expected_geometry_class =
-        is_decode_envelope_trace(*trace)
-            ? PIE_GEOMETRY_CLASS_DECODE_ENVELOPE
-            : PIE_GEOMETRY_CLASS_HOST;
-    if (geometry_class != expected_geometry_class) {
-        if (err) {
-            *err = "ptir geometry classification mismatch: runtime claimed " +
-                std::to_string(geometry_class) +
-                ", trace requires " +
-                std::to_string(expected_geometry_class);
-        }
-        return PIE_STATUS_INVALID_ARGUMENT;
+    // Classify once: the RUNTIME decides the class; the driver verifies only
+    // the EXECUTION invariants the claimed class dereferences (never a
+    // re-derivation — Host is the universal wire-driven path and needs none).
+    switch (geometry_class) {
+        case PIE_GEOMETRY_CLASS_HOST:
+            break;
+        case PIE_GEOMETRY_CLASS_DECODE_ENVELOPE:
+            if (!is_decode_envelope_trace(*trace)) {
+                if (err) {
+                    *err = "ptir trace cannot execute as a decode envelope";
+                }
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
+            break;
+        case PIE_GEOMETRY_CLASS_DEVICE_GEOMETRY:
+            if (!is_device_geometry_trace(*trace) &&
+                !is_loop_carried_explicit_geometry_trace(*trace)) {
+                if (err) {
+                    *err = "ptir trace cannot execute with device-resolved "
+                           "descriptor geometry";
+                }
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
+            break;
+        default:
+            if (err) {
+                *err = "unknown ptir geometry class " +
+                    std::to_string(geometry_class);
+            }
+            return PIE_STATUS_INVALID_ARGUMENT;
     }
     if (channel_ids.size() != trace->channels.size()) {
         if (err) *err = "ptir instance channel count does not match program";
@@ -2388,9 +2408,7 @@ bool Dispatch::envelope_plan_page_bounds(
             continue;
         }
         const Trace& trace = *found->second.trace;
-        if (found->second.geometry_class !=
-                PIE_GEOMETRY_CLASS_DECODE_ENVELOPE &&
-            !requires_descriptor_resolution(trace)) {
+        if (found->second.geometry_class == PIE_GEOMETRY_CLASS_HOST) {
             continue;
         }
         const PortBinding* pages = nullptr;
@@ -3945,8 +3963,7 @@ bool Dispatch::enqueue_fixed_decode(
             found->second.trace == nullptr ||
             found->second.program_hash !=
                 view.ptir_program_hashes.data()[program] ||
-            !requires_descriptor_resolution(
-                *found->second.trace)) {
+            found->second.geometry_class == PIE_GEOMETRY_CLASS_HOST) {
             return false;
         }
         const Trace& trace = *found->second.trace;
@@ -4261,12 +4278,12 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
     }
 
     auto try_device_composed_template = [&]() {
-        const bool exact_graph_bucket =
-            n_prog == 1 || n_prog == 2 || n_prog == 4 ||
-            (n_prog < 256 && n_prog % 8 == 0) ||
-            (n_prog >= 256 && n_prog % 16 == 0);
+        // The composed template replays whole request-bucket graphs, so the
+        // lane count must sit exactly on the shared decode-graph lattice.
+        const int graph_bucket = forward_graph_request_bucket(
+            static_cast<int>(n_prog), static_cast<int>(kFixedDecodeMaxLanes));
         if (!allow_device_composed ||
-            !exact_graph_bucket || staged == nullptr ||
+            graph_bucket != static_cast<int>(n_prog) || staged == nullptr ||
             n_prog > kFixedDecodeMaxLanes ||
             page_size == 0 || device_pages == 0 ||
             !view.rs_slot_ids.empty() ||
@@ -4304,8 +4321,7 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
                 view.ptir_program_instances.data()[p]);
             if (instance.geometry_class !=
                     PIE_GEOMETRY_CLASS_DECODE_ENVELOPE ||
-                instance.trace == nullptr ||
-                !requires_descriptor_resolution(*instance.trace)) {
+                instance.trace == nullptr) {
                 return false;
             }
             const Trace& trace = *instance.trace;
@@ -4423,7 +4439,9 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
         const std::uint64_t iid =
             view.ptir_program_instances.data()[p];
         auto it = s.instances.find(iid);
-        if (!requires_descriptor_resolution(*it->second.trace)) continue;
+        // Classify once: the ACK'd class — not a trace sniff — decides which
+        // programs resolve descriptors from device cells (RV-6).
+        if (it->second.geometry_class == PIE_GEOMETRY_CLASS_HOST) continue;
         std::string value_error;
         if (!it->second.instance->writer_inputs_available(&value_error)) {
             throw RetryableLaunchError(value_error);
@@ -4476,7 +4494,7 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
             view.ptir_program_instances.data()[p];
         auto it = s.instances.find(iid);
         const Trace* trace = it->second.trace;
-        if (!requires_descriptor_resolution(*trace)) continue;
+        if (it->second.geometry_class == PIE_GEOMETRY_CLASS_HOST) continue;
         const std::unordered_set<std::uint32_t>* pending_slots =
             staged == nullptr
                 ? nullptr
@@ -4562,10 +4580,8 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
     }
     if (staged != nullptr) {
         for (std::size_t p = 0; p < n_prog; ++p) {
-            if (!requires_descriptor_resolution(
-                    *s.instances.at(
-                         view.ptir_program_instances.data()[p])
-                         .trace)) {
+            if (s.instances.at(view.ptir_program_instances.data()[p])
+                    .geometry_class == PIE_GEOMETRY_CLASS_HOST) {
                 continue;
             }
             pack_copies.push_back(DescriptorPackCopy{
@@ -4617,7 +4633,7 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
         const std::uint64_t iid = view.ptir_program_instances.data()[p];
         auto it = s.instances.find(iid);
         const Trace* trace = it->second.trace;
-        if (!requires_descriptor_resolution(*trace)) continue;
+        if (it->second.geometry_class == PIE_GEOMETRY_CLASS_HOST) continue;
 
         const std::unordered_set<std::uint32_t>* pending_slots = nullptr;
         if (staged != nullptr) {
