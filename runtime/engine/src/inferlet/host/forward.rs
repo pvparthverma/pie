@@ -699,7 +699,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
         this: Resource<ForwardPass>,
         on: Resource<crate::pipeline::Pipeline>,
     ) -> Anyhow<Result<(), String>> {
-        crate::inferlet::process::ensure_execution_admitted(self).await;
         crate::inferlet::process::preemption::contention_gate(self).await?;
         crate::pipeline::fire::submit_pass(self, on, this).await
     }

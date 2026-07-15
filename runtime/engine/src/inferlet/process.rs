@@ -94,9 +94,6 @@ static SERVICES: LazyLock<ServiceMap<ProcessId, Message>> = LazyLock::new(Servic
 
 /// Admission semaphore. `None` = unlimited concurrency (no gating).
 static ADMISSION: OnceLock<Option<Arc<Semaphore>>> = OnceLock::new();
-/// A bounded next cohort may instantiate while active processes execute.
-static PREWARM_ADMISSION: OnceLock<Option<Arc<Semaphore>>> = OnceLock::new();
-const MAX_PREWARM_PROCESSES: usize = 64;
 
 static PROCESS_COMPLETED: AtomicU64 = AtomicU64::new(0);
 static PROCESS_ADMISSION_WAIT_US: AtomicU64 = AtomicU64::new(0);
@@ -195,30 +192,9 @@ pub fn get_runtime_stats() -> RuntimeProcessStats {
 pub fn init_admission(max_concurrent: Option<usize>) {
     let limit = max_concurrent.filter(|&n| n > 0);
     let sem = limit.map(|n| Arc::new(Semaphore::new(n)));
-    let prewarm = limit.map(|n| Arc::new(Semaphore::new(n.min(MAX_PREWARM_PROCESSES))));
     ADMISSION
         .set(sem)
         .expect("admission controller already initialized");
-    PREWARM_ADMISSION
-        .set(prewarm)
-        .expect("prewarm admission controller already initialized");
-}
-
-pub(crate) async fn ensure_execution_admitted(ctx: &mut ProcessCtx) {
-    if ctx.execution_admitted() {
-        return;
-    }
-    let started = Instant::now();
-    let permit = match ADMISSION.get().and_then(|value| value.as_ref()) {
-        Some(semaphore) => Some(
-            Arc::clone(semaphore)
-                .acquire_owned()
-                .await
-                .expect("admission semaphore closed"),
-        ),
-        None => None,
-    };
-    ctx.admit_execution(permit, duration_us(started.elapsed()));
 }
 
 /// Spawn a new process and register it in the global registry.
@@ -467,16 +443,17 @@ impl Process {
         capture_outputs: bool,
         result_tx: SharedResultTx,
     ) {
-        let prewarm_permit = match PREWARM_ADMISSION.get().and_then(|s| s.as_ref()) {
-            Some(sem) => Some(
-                Arc::clone(sem)
+        let admission_start = Instant::now();
+        let _permit = match ADMISSION.get().and_then(|value| value.as_ref()) {
+            Some(semaphore) => Some(
+                Arc::clone(semaphore)
                     .acquire_owned()
                     .await
-                    .expect("prewarm admission semaphore closed"),
+                    .expect("admission semaphore closed"),
             ),
             None => None,
         };
-        let mut admission_wait_us = 0u64;
+        let admission_wait_us = duration_us(admission_start.elapsed());
         let mut instantiate_us = 0u64;
         let context_register_us = 0u64;
         let mut wasm_run_us = 0u64;
@@ -491,7 +468,6 @@ impl Process {
                 .await
                 .map_err(|e| e.to_string())?;
             instantiate_us = duration_us(instantiate_start.elapsed());
-            store.data_mut().install_prewarm_permit(prewarm_permit);
 
             // (KV admission via the context actor removed — Phase 5; physical
             // admission is now the unified arena's concern.)
@@ -532,8 +508,6 @@ impl Process {
                     Err(format!("Call error: {call_err}"))
                 }
             };
-            admission_wait_us = store.data().admission_wait_us();
-            store.data_mut().release_execution_permit();
             result
         }
         .await;

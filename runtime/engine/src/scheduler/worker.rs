@@ -1359,32 +1359,6 @@ impl BatchScheduler {
         request.prelaunch_copy.is_some() || request.prelaunch_state_copy.is_some()
     }
 
-    fn lifecycle_control(item: &QueuedItem) -> bool {
-        matches!(
-            item,
-            QueuedItem::RegisterProgram { .. }
-                | QueuedItem::RegisterChannel { .. }
-                | QueuedItem::RegisterChannels { .. }
-                | QueuedItem::BindInstance { .. }
-                | QueuedItem::CloseInstance { .. }
-                | QueuedItem::CloseChannel { .. }
-        )
-    }
-
-    fn overlap_safe_control(item: &QueuedItem) -> bool {
-        matches!(
-            item,
-            QueuedItem::RegisterProgram { .. }
-                | QueuedItem::RegisterChannel { .. }
-                | QueuedItem::RegisterChannels { .. }
-                | QueuedItem::BindInstance { .. }
-        )
-    }
-
-    fn control_allowed(item: &QueuedItem, allow_all: bool) -> bool {
-        Self::overlap_safe_control(item) || (allow_all && Self::lifecycle_control(item))
-    }
-
     /// Move one ready launch behind work that can make the current quorum
     /// denser. Launch order remains stable because the whole launch prefix is
     /// rotated in order on repeated calls.
@@ -1403,11 +1377,22 @@ impl BatchScheduler {
         else {
             return false;
         };
+        const fn lifecycle_control(item: &QueuedItem) -> bool {
+            matches!(
+                item,
+                QueuedItem::RegisterProgram { .. }
+                    | QueuedItem::RegisterChannel { .. }
+                    | QueuedItem::RegisterChannels { .. }
+                    | QueuedItem::BindInstance { .. }
+                    | QueuedItem::CloseInstance { .. }
+                    | QueuedItem::CloseChannel { .. }
+            )
+        }
         if matches!(work, QueuedItem::Prepare(_)) {
             if !allow_preparation {
                 return false;
             }
-        } else if !Self::control_allowed(work, allow_controls) {
+        } else if !(allow_controls && lifecycle_control(work)) {
             return false;
         }
         let launch = pending.pop_front().expect("launch front");
@@ -1430,7 +1415,16 @@ impl BatchScheduler {
                     QueuedItem::Prepare(request)
                         if !active_preparations.contains(&request.preparation_lane())
                 )
-                || Self::control_allowed(item, allow_controls)
+                || (allow_controls
+                    && matches!(
+                        item,
+                        QueuedItem::RegisterProgram { .. }
+                            | QueuedItem::RegisterChannel { .. }
+                            | QueuedItem::RegisterChannels { .. }
+                            | QueuedItem::BindInstance { .. }
+                            | QueuedItem::CloseInstance { .. }
+                            | QueuedItem::CloseChannel { .. }
+                    ))
         });
         if !can_advance {
             return false;
@@ -1697,14 +1691,6 @@ impl BatchScheduler {
                     }
                     let candidate =
                         Self::peek_launch_batch(pending, instances, limits, page_size, policy);
-                    if !candidate.structurally_full && in_flight_launches.is_empty() {
-                        let allow_preparation =
-                            Self::has_available_preparation(pending, active_preparations);
-                        if Self::rotate_launch_for_wave_work(pending, allow_preparation, true) {
-                            progress = true;
-                            continue;
-                        }
-                    }
                     if !stopping {
                         match policy.decide_candidate_wave_at(
                             candidate.count,
@@ -1812,9 +1798,7 @@ impl BatchScheduler {
                         break;
                     }
                 }
-                _ if !in_flight_launches.is_empty() && !Self::overlap_safe_control(item) => {
-                    break;
-                }
+                _ if !in_flight_launches.is_empty() => break,
                 _ => {
                     let item = pending.pop_front().expect("front item present");
                     Self::dispatch_ordered_item(
