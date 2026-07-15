@@ -985,7 +985,6 @@ pub async fn submit_pass<C: FireContext>(
                     deferred_new_tokens.take();
                     deferred_hash_tokens.take();
                     Ok(crate::scheduler::PreparedLaunch {
-                        page_refs: (0..projection.physical_page_ids.len() as u32).collect(),
                         last_page_len: projection.last_page_len,
                         kv_translation_version: translation_version,
                         copy_src,
@@ -1663,16 +1662,8 @@ async fn fire_device_geometry<C: FireContext>(
             {
                 let required = (|| -> Result<usize, kv::KvError> {
                     let mut kv_store = stores.kv.lock().unwrap();
-                    let mapped = kv_store
-                        .visible_mapped_len(ws.id)
-                        .map_err(kv::KvError::from)?;
                     let mut write_indexes: Vec<u64> =
                         grant_slots.iter().map(|&slot| u64::from(slot)).collect();
-                    if let Some(max_fresh) =
-                        write_indexes.iter().copied().filter(|&i| i >= mapped).max()
-                    {
-                        write_indexes.extend(mapped..max_fresh);
-                    }
                     write_indexes.sort_unstable();
                     write_indexes.dedup();
                     kv_store
@@ -1714,20 +1705,10 @@ async fn fire_device_geometry<C: FireContext>(
             }
             let prepared = (|| {
                 let mut kv_store = stores.kv.lock().unwrap();
-                // One prepared write covers the grants plus any unwritten
-                // gap up to the mapped end (left by an aborted earlier
-                // fire), so fresh publication stays contiguous. The gap
-                // is recomputed per attempt: a parked retry may resume
-                // after another of this pass's fires committed.
-                let mapped = kv_store
-                    .visible_mapped_len(ws.id)
-                    .map_err(kv::KvError::from)?;
+                // One prepared write covers exactly the granted slots: the
+                // no-reclaim KV ledger has no holes, so writes are already
+                // contiguous and there is no gap to fill.
                 let mut write_indexes: Vec<u64> = grant_slots.iter().map(|&s| s as u64).collect();
-                if let Some(max_fresh) =
-                    write_indexes.iter().copied().filter(|&i| i >= mapped).max()
-                {
-                    write_indexes.extend(mapped..max_fresh);
-                }
                 write_indexes.sort_unstable();
                 write_indexes.dedup();
                 match allocation_grant.take() {
@@ -1893,7 +1874,6 @@ async fn fire_device_geometry<C: FireContext>(
         0,
         instance_id,
         pid,
-        wire_pages,
         last_page_len,
         completion.clone(),
         copy_src,

@@ -801,20 +801,6 @@ impl KvStore {
         Ok(table)
     }
 
-    pub fn visible_mapped_len(&mut self, ws: WorkingSetId) -> Result<u64, KvStoreError> {
-        let (_, committed) = self.flat_table(ws)?;
-        let committed_len = committed.len() as u64;
-        let pending_len = self
-            .pending
-            .get(&ws)
-            .into_iter()
-            .flat_map(|entries| entries.iter())
-            .flat_map(|entry| entry.mappings.iter().map(|(index, _)| index + 1))
-            .max()
-            .unwrap_or(0);
-        Ok(committed_len.max(pending_len))
-    }
-
     pub fn visible_chain_state(&self, ws: WorkingSetId) -> Result<Option<Hash256>, KvStoreError> {
         if let Some(state) = self
             .pending
