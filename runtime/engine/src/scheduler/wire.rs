@@ -7,7 +7,6 @@
 
 use smallvec::{SmallVec, smallvec};
 
-use crate::store::kv::project::PhysicalPageId;
 use pie_driver_abi::EncodedMask;
 use pie_grammar::brle::RunMask;
 
@@ -218,17 +217,17 @@ pub fn new_batched_forward_request_with_capacity(n_requests: usize) -> crate::dr
     }
 }
 
-/// Append the request's physical page IDs to `kv_page_indices`,
+/// Append the request's `kv_page_indices` to the batch's `kv_page_indices`,
 /// honoring the trim plan if present.
 fn emit_kv_pages(
     batch: &mut crate::driver::LaunchPlan,
-    physical_page_ids: &[PhysicalPageId],
+    pages: &[u32],
     trim: Option<&TrimPlan>,
 ) {
     match trim {
-        None => batch.kv_page_indices.extend(physical_page_ids),
+        None => batch.kv_page_indices.extend(pages),
         Some(plan) => {
-            for (idx, &pid) in physical_page_ids.iter().enumerate() {
+            for (idx, &pid) in pages.iter().enumerate() {
                 if !plan.is_page_dropped(idx as u32) {
                     batch.kv_page_indices.push(pid);
                 }
@@ -267,26 +266,19 @@ fn emit_attention_masks(
 
 /// Append a per-request [`crate::driver::LaunchPlan`] into the batched form.
 /// `req` is the single-element shape produced by [`new_per_request`]
-/// (indptrs `[0, N]`, empty kv pages). The scheduler resolved
-/// `physical_page_ids` and `last_page_len` out-of-band; this call
-/// folds them in along with the page-trim plan derived from
-/// `req.masks`. See the file-level docs for trim criteria.
+/// (indptrs `[0, N]`). The request carries its own explicit
+/// `kv_page_indices` (single-explicit-arity contract); the scheduler
+/// resolved `last_page_len` out-of-band. This call folds them in along
+/// with the page-trim plan derived from `req.masks`. See the file-level
+/// docs for trim criteria.
 #[allow(dead_code)] // batch.rs always calls `append_request_with_options` directly.
 pub fn append_request(
     batch: &mut crate::driver::LaunchPlan,
     req: &crate::driver::LaunchPlan,
-    physical_page_ids: &[PhysicalPageId],
     last_page_len: u32,
     page_size: u32,
 ) {
-    append_request_with_options(
-        batch,
-        req,
-        physical_page_ids,
-        last_page_len,
-        page_size,
-        false,
-    );
+    append_request_with_options(batch, req, last_page_len, page_size, false);
 }
 
 /// Append a per-request [`crate::driver::LaunchPlan`] with caller-selected
@@ -296,13 +288,12 @@ pub fn append_request(
 pub fn append_request_with_options(
     batch: &mut crate::driver::LaunchPlan,
     req: &crate::driver::LaunchPlan,
-    physical_page_ids: &[PhysicalPageId],
     last_page_len: u32,
     page_size: u32,
     elide_decode_masks: bool,
 ) {
     if req.qo_indptr.len().saturating_sub(1) > 1 {
-        append_multi_row_request(batch, req, physical_page_ids, last_page_len, page_size);
+        append_multi_row_request(batch, req, last_page_len, page_size);
         return;
     }
     // Row offset of this request's tokens within the batch — image anchor rows
@@ -344,7 +335,7 @@ pub fn append_request_with_options(
     } else {
         TrimPlan::compute(
             masks,
-            physical_page_ids.len() as u32,
+            req.kv_page_indices.len() as u32,
             last_page_len,
             page_size,
             req.token_ids.len() as u32,
@@ -352,7 +343,7 @@ pub fn append_request_with_options(
     };
 
     // KV cache layout.
-    emit_kv_pages(batch, physical_page_ids, trim.as_ref());
+    emit_kv_pages(batch, &req.kv_page_indices, trim.as_ref());
     // Length column (M2a / C1): per-request physical KV span, derived from the
     // EMITTED (post-trim) page count + this request's last-page length — so it
     // matches exactly what the driver reconstructs from the two arrays below.
@@ -402,7 +393,6 @@ pub fn append_request_with_options(
     fn append_multi_row_request(
         batch: &mut crate::driver::LaunchPlan,
         req: &crate::driver::LaunchPlan,
-        physical_page_ids: &[PhysicalPageId],
         fallback_last_page_len: u32,
         page_size: u32,
     ) {
@@ -451,18 +441,13 @@ pub fn append_request_with_options(
                 batch.kv_len.push(0);
             }
         } else {
-            let pages = if req.kv_page_indices.is_empty() {
-                physical_page_ids
-            } else {
-                req.kv_page_indices.as_slice()
-            };
             assert_eq!(
                 req.kv_page_indptr.last().copied().unwrap_or(0) as usize,
-                pages.len(),
+                req.kv_page_indices.len(),
                 "multi-row KV CSR must cover every page"
             );
             let page_base = batch.kv_page_indices.len() as u32;
-            batch.kv_page_indices.extend(pages);
+            batch.kv_page_indices.extend(&req.kv_page_indices);
             for &boundary in req.kv_page_indptr.iter().skip(1) {
                 batch.kv_page_indptr.push(page_base + boundary);
             }

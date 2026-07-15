@@ -19,11 +19,7 @@ pub(crate) fn request_capacity_usage(req: &PendingRequest, page_size: u32) -> Re
         .max(req.request.rs_slot_ids.len())
         .max(1);
     let forward_tokens = input_tokens;
-    let page_refs = if req.request.qo_indptr.len() > 2 && !req.request.kv_page_indices.is_empty() {
-        req.request.kv_page_indices.len()
-    } else {
-        req.physical_page_ids.len()
-    };
+    let page_refs = req.request.kv_page_indices.len();
     let _ = page_size;
 
     RequestCapacityUsage {
@@ -141,7 +137,6 @@ pub(crate) fn build_batch_request(
             wire::append_request_with_options(
                 &mut batch_req,
                 &req.request,
-                &req.physical_page_ids,
                 req.last_page_len,
                 page_size,
                 elide_decode_masks,
@@ -195,7 +190,6 @@ mod tests {
     fn pending(request: LaunchPlan, instance_id: u64, prebuilt: bool) -> PendingRequest {
         PendingRequest {
             logical_fire_id: 1,
-            physical_page_ids: request.kv_page_indices.clone(),
             last_page_len: 1,
             request,
             instance_id,

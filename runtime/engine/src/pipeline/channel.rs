@@ -1046,7 +1046,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;

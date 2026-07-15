@@ -11,7 +11,6 @@ use crate::driver::{
     SubmissionCompletion, WorkItemAttemptOutcome, WorkItemCompletion,
 };
 use crate::scheduler::ProcessId;
-use crate::store::kv::project::PhysicalPageId;
 use anyhow::{Result, anyhow};
 
 use super::batch::{self, BatchAccumulator};
@@ -91,7 +90,6 @@ pub(crate) struct PendingRequest {
     pub(crate) request: crate::driver::LaunchPlan,
     pub(crate) instance_id: u64,
     pub(crate) completion: WorkItemCompletion,
-    pub(crate) physical_page_ids: Vec<PhysicalPageId>,
     pub(crate) last_page_len: u32,
     /// The submitting pipeline's identity (`ProcessCtx::process_id()`), or
     /// `None` for an untracked/prebuilt fire (device-geometry, beam replay,
@@ -163,7 +161,6 @@ impl PendingRequest {
         request: crate::driver::LaunchPlan,
         instance_id: u64,
         completion: WorkItemCompletion,
-        physical_page_ids: Vec<PhysicalPageId>,
         last_page_len: u32,
         pipeline_id: Option<ProcessId>,
         preparation_order_key: Option<u64>,
@@ -179,7 +176,6 @@ impl PendingRequest {
             request,
             instance_id,
             completion,
-            physical_page_ids,
             last_page_len,
             pipeline_id,
             preparation_order_key,
@@ -561,7 +557,6 @@ impl SchedulerHandle {
         request: crate::driver::LaunchPlan,
         instance_id: u64,
         completion: WorkItemCompletion,
-        physical_page_ids: Vec<PhysicalPageId>,
         last_page_len: u32,
         pipeline_id: Option<ProcessId>,
         prelaunch_copy: Option<crate::driver::KvCopyPlan>,
@@ -572,7 +567,6 @@ impl SchedulerHandle {
                 request,
                 instance_id,
                 completion,
-                physical_page_ids,
                 last_page_len,
                 pipeline_id,
                 None,
@@ -590,7 +584,6 @@ impl SchedulerHandle {
         request: crate::driver::LaunchPlan,
         instance_id: u64,
         completion: WorkItemCompletion,
-        physical_page_ids: Vec<PhysicalPageId>,
         last_page_len: u32,
         prelaunch_copy: Option<crate::driver::KvCopyPlan>,
         prelaunch_state_copy: Option<StateCopyPlan>,
@@ -600,7 +593,6 @@ impl SchedulerHandle {
                 request,
                 instance_id,
                 completion,
-                physical_page_ids,
                 last_page_len,
                 None,
                 None,
@@ -618,7 +610,6 @@ impl SchedulerHandle {
         request: crate::driver::LaunchPlan,
         instance_id: u64,
         completion: WorkItemCompletion,
-        physical_page_ids: Vec<PhysicalPageId>,
         last_page_len: u32,
         pipeline_id: ProcessId,
         prelaunch_copy: Option<crate::driver::KvCopyPlan>,
@@ -629,7 +620,6 @@ impl SchedulerHandle {
                 request,
                 instance_id,
                 completion,
-                physical_page_ids,
                 last_page_len,
                 Some(pipeline_id),
                 None,
@@ -658,7 +648,6 @@ impl SchedulerHandle {
                 request,
                 instance_id,
                 completion,
-                Vec::new(),
                 0,
                 pipeline_id,
                 preparation_order_key,
@@ -1038,7 +1027,6 @@ impl BatchScheduler {
                 }
                 match result {
                     Ok(prepared) => {
-                        request.physical_page_ids = prepared.page_refs;
                         request.last_page_len = prepared.last_page_len;
                         request.request.kv_translation_version = prepared.kv_translation_version;
                         request.prelaunch_copy =
@@ -2691,7 +2679,6 @@ mod tests {
     ) -> PendingRequest {
         let preparation: LaunchPreparation = Box::new(|_| {
             Ok(super::super::PreparedLaunch {
-                page_refs: Vec::new(),
                 last_page_len: 0,
                 kv_translation_version: 0,
                 copy_src: Vec::new(),
@@ -2702,7 +2689,6 @@ mod tests {
             dummy_launch(),
             instance_id,
             WorkItemCompletion::deferred_with_guard(None),
-            Vec::new(),
             0,
             Some(pipeline_id),
             Some(preparation_order_key),
@@ -2944,7 +2930,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             launch.clone(),
         )?;
@@ -3007,7 +2992,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -3070,7 +3054,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -3135,7 +3118,6 @@ mod tests {
             launch,
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             None,
             completion.clone(),
@@ -3168,7 +3150,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             rejected.clone(),
         )?;
@@ -3187,7 +3168,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             accepted.clone(),
         )?;
@@ -3227,7 +3207,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
             vec![1],
@@ -3290,7 +3269,6 @@ mod tests {
             launch,
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -3335,7 +3313,6 @@ mod tests {
             first_plan,
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             first.clone(),
         )?;
@@ -3344,7 +3321,6 @@ mod tests {
             second_plan,
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             second.clone(),
         )?;
@@ -3373,7 +3349,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -3400,7 +3375,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -3437,7 +3411,6 @@ mod tests {
             .await?;
         let preparation: crate::scheduler::LaunchPreparation = Box::new(|_| {
             Ok(crate::scheduler::PreparedLaunch {
-                page_refs: Vec::new(),
                 last_page_len: 0,
                 kv_translation_version: 0,
                 copy_src: Vec::new(),
@@ -3490,7 +3463,6 @@ mod tests {
             }
             request.kv_translation = Vec::new();
             Ok(crate::scheduler::PreparedLaunch {
-                page_refs: Vec::new(),
                 last_page_len: 0,
                 kv_translation_version: 0,
                 copy_src: Vec::new(),
@@ -3539,7 +3511,6 @@ mod tests {
                 ));
             }
             Ok(crate::scheduler::PreparedLaunch {
-                page_refs: Vec::new(),
                 last_page_len: 0,
                 kv_translation_version: 0,
                 copy_src: Vec::new(),
@@ -3588,7 +3559,6 @@ mod tests {
         let preparation: crate::scheduler::LaunchPreparation = Box::new(move |_| {
             prepare_attempts.fetch_add(1, Ordering::AcqRel);
             Ok(crate::scheduler::PreparedLaunch {
-                page_refs: Vec::new(),
                 last_page_len: 0,
                 kv_translation_version: 0,
                 copy_src: Vec::new(),
@@ -3658,7 +3628,6 @@ mod tests {
             dummy_launch(),
             1,
             completion.clone(),
-            Vec::new(),
             0,
             Some(pid),
             None,
@@ -3722,7 +3691,6 @@ mod tests {
             dummy_launch(),
             1,
             completion,
-            Vec::new(),
             0,
             None,
             None,
@@ -3757,7 +3725,6 @@ mod tests {
             launch,
             1,
             WorkItemCompletion::deferred_with_guard(None),
-            Vec::new(),
             0,
             Some(ProcessId::new_v4()),
             None,
@@ -3885,7 +3852,6 @@ mod tests {
             }
             first_order.lock().unwrap().push("first");
             Ok(crate::scheduler::PreparedLaunch {
-                page_refs: Vec::new(),
                 last_page_len: 0,
                 kv_translation_version: 0,
                 copy_src: Vec::new(),
@@ -3901,7 +3867,6 @@ mod tests {
             );
             second_order.lock().unwrap().push("second");
             Ok(crate::scheduler::PreparedLaunch {
-                page_refs: Vec::new(),
                 last_page_len: 0,
                 kv_translation_version: 0,
                 copy_src: Vec::new(),
@@ -3981,7 +3946,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -4029,7 +3993,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_a.instance_id,
-            Vec::new(),
             0,
             first.clone(),
         )?;
@@ -4039,7 +4002,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_b.instance_id,
-            Vec::new(),
             0,
             second.clone(),
         )?;
@@ -4087,7 +4049,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             first.clone(),
         )?;
@@ -4100,7 +4061,6 @@ mod tests {
                 dummy_launch(),
                 driver_id,
                 instance_id,
-                Vec::new(),
                 0,
                 second_for_submit,
             )
@@ -4156,7 +4116,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_a.instance_id,
-            Vec::new(),
             0,
             first.clone(),
         )?;
@@ -4184,7 +4143,6 @@ mod tests {
                 dummy_launch(),
                 second_driver_id,
                 second_instance_id,
-                Vec::new(),
                 0,
                 second_for_submit,
             )
@@ -4279,7 +4237,6 @@ mod tests {
             dummy_launch(),
             bound.driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             launch.clone(),
         )?;
@@ -4357,7 +4314,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_a.instance_id,
-            Vec::new(),
             0,
             a,
         )?;
@@ -4366,7 +4322,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_b.instance_id,
-            Vec::new(),
             0,
             b,
         )?;
@@ -4426,7 +4381,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -4464,7 +4418,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -4506,7 +4459,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;
@@ -4667,7 +4619,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             exporter.instance_id,
-            Vec::new(),
             0,
             export_fire.clone(),
         )?;
@@ -4676,7 +4627,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             importer.instance_id,
-            Vec::new(),
             0,
             import_fire.clone(),
         )?;
@@ -4710,7 +4660,6 @@ mod tests {
                     dummy_launch(),
                     driver_id,
                     bound.instance_id,
-                    Vec::new(),
                     0,
                     completion,
                 )?;
@@ -4785,7 +4734,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_a.instance_id,
-            Vec::new(),
             0,
             Some(pid_a),
             first.clone(),
@@ -4795,7 +4743,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_b.instance_id,
-            Vec::new(),
             0,
             Some(pid_b),
             second.clone(),
@@ -4859,7 +4806,6 @@ mod tests {
                 dummy_prefill(40),
                 driver_id,
                 bound_a.instance_id,
-                Vec::new(),
                 0,
                 Some(pid_a),
                 first.clone(),
@@ -4869,7 +4815,6 @@ mod tests {
                 dummy_prefill(40),
                 driver_id,
                 bound_b.instance_id,
-                Vec::new(),
                 0,
                 Some(pid_b),
                 second.clone(),
@@ -4913,7 +4858,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_a.instance_id,
-            Vec::new(),
             0,
             Some(pid_a),
             first_a.clone(),
@@ -4923,7 +4867,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_b.instance_id,
-            Vec::new(),
             0,
             Some(pid_b),
             first_b.clone(),
@@ -4939,7 +4882,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound_a.instance_id,
-            Vec::new(),
             0,
             Some(pid_a),
             second_a.clone(),
@@ -4972,7 +4914,6 @@ mod tests {
             dummy_launch(),
             driver_id,
             bound.instance_id,
-            Vec::new(),
             0,
             completion.clone(),
         )?;

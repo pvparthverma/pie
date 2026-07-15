@@ -1381,7 +1381,9 @@ async fn try_prefill_owned(
     remote_request.token_ids.truncate(offload_rows);
     remote_request.position_ids.truncate(offload_rows);
     remote_request.qo_indptr = vec![0, offload_rows as u32];
-    remote_request.kv_page_indices.clear();
+    // Explicit single-arity wire pages: the scratch working set's pages in
+    // slot order, resolved through `kv_translation` on the remote driver.
+    remote_request.kv_page_indices = (0..projection.physical_page_ids.len() as u32).collect();
     remote_request.kv_page_indptr.clear();
     remote_request.kv_last_page_lens.clear();
     remote_request.kv_len.clear();
@@ -1402,7 +1404,6 @@ async fn try_prefill_owned(
         remote_request,
         partner.driver_id(),
         surrogate.bound.instance_id,
-        (0..projection.physical_page_ids.len() as u32).collect(),
         projection.last_page_len,
         None,
         completion.clone(),
