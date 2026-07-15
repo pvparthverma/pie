@@ -77,10 +77,31 @@ struct PreparedHostPublish {
 // arrays; `slot_of_` maps a global channel id → slot. Freed slots are recycled.
 class DeviceChannelRegistry {
   public:
-    DeviceChannelRegistry() { grow(kInitialChannelSlots); }
-    ~DeviceChannelRegistry() { free_all(); }
+    DeviceChannelRegistry() {
+        CUDA_CHECK(cudaStreamCreateWithFlags(
+            &initialization_stream_, cudaStreamNonBlocking));
+        try {
+            grow(kInitialChannelSlots);
+        } catch (...) {
+            cudaStreamDestroy(initialization_stream_);
+            initialization_stream_ = nullptr;
+            throw;
+        }
+    }
+    ~DeviceChannelRegistry() {
+        free_all();
+        if (initialization_stream_ != nullptr) {
+            static_cast<void>(cudaStreamDestroy(initialization_stream_));
+        }
+    }
     DeviceChannelRegistry(const DeviceChannelRegistry&) = delete;
     DeviceChannelRegistry& operator=(const DeviceChannelRegistry&) = delete;
+
+    void settle_initialization() {
+        if (!initialization_pending_) return;
+        CUDA_CHECK(cudaStreamSynchronize(initialization_stream_));
+        initialization_pending_ = false;
+    }
 
     bool register_endpoint(const PieChannelDesc& desc,
                            PieChannelEndpointBinding* binding,
@@ -176,6 +197,7 @@ class DeviceChannelRegistry {
     }
 
     bool close_endpoint(std::uint64_t id, std::string* err) {
+        settle_initialization();
         auto it = slot_of_.find(id);
         if (it == slot_of_.end()) return false;
         const std::uint32_t slot = it->second;
@@ -434,6 +456,7 @@ class DeviceChannelRegistry {
 
     // Seed a slot's committed cell contents (host bytes → cell 0), pre-loop.
     void seed_cell(std::uint32_t slot, const void* data, std::size_t bytes) {
+        settle_initialization();
         CUDA_CHECK(cudaMemcpy(
             committed_base(slot), data, bytes, cudaMemcpyHostToDevice));
         std::atomic_ref<std::uint64_t>(host_words_[slot][1]).store(
@@ -458,6 +481,24 @@ class DeviceChannelRegistry {
         }
         std::atomic_ref<std::uint64_t>(host_words_[slot][1]).store(
             1, std::memory_order_release);
+    }
+
+    void seed_cell_async(std::uint32_t slot, const void* data, std::size_t bytes) {
+        CUDA_CHECK(cudaMemcpyAsync(
+            committed_base(slot),
+            data,
+            bytes,
+            cudaMemcpyHostToDevice,
+            initialization_stream_));
+        std::atomic_ref<std::uint64_t>(host_words_[slot][1]).store(
+            1, std::memory_order_release);
+        initialization_pending_ = true;
+    }
+
+    void settle_seed_copies() {
+        if (!initialization_pending_) return;
+        CUDA_CHECK(cudaStreamSynchronize(initialization_stream_));
+        initialization_pending_ = false;
     }
 
     // Standalone/test surface: write NATIVE bytes into the committed (head)
@@ -631,22 +672,36 @@ class DeviceChannelRegistry {
         host_cap1_[slot] = cap1;
         ensure_device_capacity(
             cell_base_[slot], cell_capacity_[slot], cb * cap1);
-        CUDA_CHECK(cudaMemset(cell_base_[slot], 0, cb * cap1));
-        std::uint32_t head0 = 0;
-        std::uint32_t tail0 = desc.seeded != 0 ? 1 % cap1 : 0;
-        std::uint8_t full0[kMaxRing]{};
-        if (desc.seeded != 0) full0[0] = 1;
-        host_head_[slot] = head0;
-        host_tail_[slot] = tail0;
-        CUDA_CHECK(cudaMemcpy(
-            d_cap1_ + slot, &cap1, sizeof(cap1), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(
-            d_head_ + slot, &head0, sizeof(head0), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(
-            d_tail_ + slot, &tail0, sizeof(tail0), cudaMemcpyHostToDevice));
-        CUDA_CHECK(cudaMemcpy(
-            d_full_ + static_cast<std::size_t>(slot) * kMaxRing,
-            full0, kMaxRing, cudaMemcpyHostToDevice));
+        host_head_[slot] = 0;
+        host_tail_[slot] = desc.seeded != 0 ? 1 % cap1 : 0;
+        CUDA_CHECK(cudaMemsetAsync(
+            cell_base_[slot], 0, cb * cap1, initialization_stream_));
+        CUDA_CHECK(cudaMemcpyAsync(
+            d_cap1_ + slot,
+            &host_cap1_[slot],
+            sizeof(std::uint32_t),
+            cudaMemcpyHostToDevice,
+            initialization_stream_));
+        CUDA_CHECK(cudaMemsetAsync(
+            d_head_ + slot,
+            0,
+            sizeof(std::uint32_t),
+            initialization_stream_));
+        CUDA_CHECK(cudaMemcpyAsync(
+            d_tail_ + slot,
+            &host_tail_[slot],
+            sizeof(std::uint32_t),
+            cudaMemcpyHostToDevice,
+            initialization_stream_));
+        auto* full =
+            d_full_ + static_cast<std::size_t>(slot) * kMaxRing;
+        CUDA_CHECK(cudaMemsetAsync(
+            full, 0, kMaxRing, initialization_stream_));
+        if (desc.seeded != 0) {
+            CUDA_CHECK(cudaMemsetAsync(
+                full, 1, 1, initialization_stream_));
+        }
+        initialization_pending_ = true;
     }
 
     static void ensure_device_capacity(
@@ -744,6 +799,7 @@ class DeviceChannelRegistry {
     }
 
     void grow(std::uint32_t new_cap) {
+        settle_initialization();
         // Reallocate the shared device arrays, preserving live slot state.
         std::uint8_t*  nf = nullptr;
         std::uint32_t *nh = nullptr, *nt = nullptr, *nc = nullptr;
@@ -796,6 +852,11 @@ class DeviceChannelRegistry {
     }
 
     void free_all() {
+        if (initialization_pending_) {
+            static_cast<void>(
+                cudaStreamSynchronize(initialization_stream_));
+            initialization_pending_ = false;
+        }
         for (void* p : cell_base_) if (p) cudaFree(p);
         for (void* p : wire_staging_) if (p) cudaFree(p);
         for (void* p : host_mirror_) if (p) cudaFreeHost(p);
@@ -835,6 +896,8 @@ class DeviceChannelRegistry {
     std::size_t inactive_slots_ = 0;
     std::size_t inactive_device_bytes_ = 0;
     std::size_t inactive_host_bytes_ = 0;
+    bool initialization_pending_ = false;
+    cudaStream_t initialization_stream_ = nullptr;
 
     static constexpr std::size_t kHostWordBytes =
         4 * sizeof(std::uint64_t);
@@ -919,6 +982,12 @@ class ChannelView {
     void* committed_base(ChannelId c) { return reg_->committed_base(slot(c)); }
     void seed_cell(ChannelId c, const void* data, std::size_t bytes) {
         reg_->seed_cell(slot(c), data, bytes);
+    }
+    void seed_cell_async(ChannelId c, const void* data, std::size_t bytes) {
+        reg_->seed_cell_async(slot(c), data, bytes);
+    }
+    void settle_seed_copies() {
+        reg_->settle_seed_copies();
     }
     void publish_host_seed(ChannelId c, const void* data, std::size_t bytes) {
         reg_->publish_host_seed(slot(c), data, bytes);

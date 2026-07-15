@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use tokio::sync::OwnedSemaphorePermit;
 use wasmtime::component::{ResourceAny, ResourceTable};
 use wasmtime_wasi::{DirPerms, FilePerms, WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::WasiHttpCtx;
@@ -62,6 +63,10 @@ pub struct ProcessCtx {
     /// Counter for allocating unique host reps
     next_dynamic_rep: u32,
     residency: Arc<Mutex<ProcessResidency>>,
+    prewarm_permit: Option<OwnedSemaphorePermit>,
+    execution_permit: Option<OwnedSemaphorePermit>,
+    execution_admitted: bool,
+    admission_wait_us: u64,
 }
 
 impl Drop for ProcessCtx {
@@ -217,11 +222,39 @@ impl ProcessCtx {
             guest_resource_map: Vec::new(),
             next_dynamic_rep: 1,
             residency: Arc::new(Mutex::new(ProcessResidency::default())),
+            prewarm_permit: None,
+            execution_permit: None,
+            execution_admitted: false,
+            admission_wait_us: 0,
         })
     }
 
     pub fn id(&self) -> ProcessId {
         self.id
+    }
+
+    pub(crate) fn install_prewarm_permit(&mut self, permit: Option<OwnedSemaphorePermit>) {
+        self.prewarm_permit = permit;
+    }
+
+    pub(crate) fn execution_admitted(&self) -> bool {
+        self.execution_admitted
+    }
+
+    pub(crate) fn admit_execution(&mut self, permit: Option<OwnedSemaphorePermit>, wait_us: u64) {
+        self.execution_permit = permit;
+        self.execution_admitted = true;
+        self.admission_wait_us = wait_us;
+        self.prewarm_permit = None;
+    }
+
+    pub(crate) fn admission_wait_us(&self) -> u64 {
+        self.admission_wait_us
+    }
+
+    pub(crate) fn release_execution_permit(&mut self) {
+        self.execution_permit = None;
+        self.execution_admitted = false;
     }
 
     pub fn get_username(&self) -> String {

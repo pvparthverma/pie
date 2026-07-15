@@ -49,6 +49,7 @@ def measured_trace(hash_value: int) -> str:
             "bind_started_us": 4,
             "bind_finished_us": 6,
             "bind_us": 2,
+            "channel_register_us": 1,
         },
     ]
     late_completion = [
@@ -117,6 +118,10 @@ class FireTimingTests(unittest.TestCase):
             self.assertEqual(
                 summary["ttft"]["stage_us"]["ttft_us"]["median"],
                 9.0,
+            )
+            self.assertEqual(
+                summary["stage_us"]["channel_register_us"]["median"],
+                1.0,
             )
 
     def test_membership_corruption_fails_loudly(self) -> None:
