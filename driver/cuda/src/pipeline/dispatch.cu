@@ -280,6 +280,9 @@ struct FixedDecodeOutputs {
     std::uint8_t* row_valid = nullptr;
     std::int32_t* rs_slot_ids = nullptr;
     std::int32_t* sample_indices = nullptr;
+    // Monotonic device counter of fail-stopped lanes (chain kills); the
+    // host mirrors it after each batch and reports growth loudly.
+    std::uint32_t* chain_kills = nullptr;
     std::uint32_t dummy_page = 0;
     std::uint32_t page_size = 0;
     std::uint32_t device_pages = 0;
@@ -373,14 +376,25 @@ __global__ void compose_fixed_decode(
                     ? 0
                     : (kv_len + output.page_size - 1) /
                           output.page_size;
+            // No-reclaim ledger: the host floor is a monotonic containment
+            // UPPER bound that over-counts under in-band -1 skips; the
+            // device-carried length is the only truth for write positions.
+            // Clamp the floor to the lane's device length so a successor
+            // legitimately writing below the frozen host floor (predecessor
+            // under-used its envelope) is not fail-stopped.
+            const std::uint64_t device_len =
+                kv_len == 0 ? 0 : static_cast<std::uint64_t>(kv_len) - 1;
+            const std::uint64_t lower_bound =
+                descriptor->write_lower_bound < device_len
+                    ? descriptor->write_lower_bound
+                    : device_len;
             if (page_count == 0 ||
                 page_count > descriptor->pages_capacity ||
                 page_count > descriptor->translation_len ||
                 page_count != expected_pages ||
                 logical_write_page >= descriptor->translation_len ||
                 write_offset >= output.page_size ||
-                logical_write_position <
-                    descriptor->write_lower_bound ||
+                logical_write_position < lower_bound ||
                 logical_write_position >=
                     descriptor->write_upper_bound) {
                 valid = false;
@@ -402,10 +416,15 @@ __global__ void compose_fixed_decode(
     }
 
     if (!valid && lane < lane_count) {
+        // Fail-stop: kill the chain (successors dummy-run) AND count the
+        // kill so the host reports it loudly — never a silent poison.
         auto* commit = const_cast<std::uint32_t*>(
             fixed_decode_pointer<std::uint32_t>(
                 descriptor->pass_commit));
         if (commit != nullptr) *commit = 0;
+        if (output.chain_kills != nullptr) {
+            atomicAdd(output.chain_kills, 1u);
+        }
         page_count = 1;
         kv_len = 1;
         write_page = output.dummy_page;
@@ -927,6 +946,12 @@ struct Dispatch::Impl {
     };
     DispatchStats stats;
     mutable std::mutex stats_mutex;
+    // Fixed-decode chain-kill diagnostic: a monotonic device counter the
+    // compose kernel bumps on fail-stop, mirrored into pinned memory after
+    // each batch and reported loudly when it grows.
+    std::uint32_t* d_fixed_decode_kills = nullptr;
+    std::uint32_t* h_fixed_decode_kills = nullptr;
+    std::uint32_t fixed_decode_kills_reported = 0;
     cudaStream_t output_copy_stream = nullptr;
     cudaStream_t group_streams[2] = {nullptr, nullptr};
     cudaStream_t signature_streams[kSignatureStreamCount] = {};
@@ -1160,7 +1185,14 @@ struct NotifyContext {
     }
 };
 
-Dispatch::Impl::~Impl() = default;
+Dispatch::Impl::~Impl() {
+    if (d_fixed_decode_kills != nullptr) {
+        cudaFree(d_fixed_decode_kills);
+    }
+    if (h_fixed_decode_kills != nullptr) {
+        cudaFreeHost(h_fixed_decode_kills);
+    }
+}
 
 // Word-pointer variants of DeviceChannelRegistry::finalize_host_publish /
 // finalize_host_consume for the completion callback: the callback must not
@@ -1709,6 +1741,15 @@ DispatchStats Dispatch::stats() const {
     {
         std::lock_guard<std::mutex> lock(impl_->stats_mutex);
         result = impl_->stats;
+    }
+    // Fold in chain kills whose mirror landed after the last compose folded
+    // them (the pinned word is written asynchronously on the launch stream).
+    if (impl_->h_fixed_decode_kills != nullptr) {
+        const std::uint32_t seen = *impl_->h_fixed_decode_kills;
+        if (seen > impl_->fixed_decode_kills_reported) {
+            result.fixed_decode_chain_kills +=
+                seen - impl_->fixed_decode_kills_reported;
+        }
     }
     const auto generated = impl_->fused_modules.stats();
     result.generated_compilations = generated.compilations;
@@ -2317,6 +2358,80 @@ bool Dispatch::has_decode_envelopes(
         }
     }
     return false;
+}
+
+bool Dispatch::envelope_plan_page_bounds(
+    const pie_native::LaunchView& view,
+    std::span<const std::uint32_t> program_request_starts,
+    std::span<const std::uint32_t> wire_kv_page_indptr,
+    std::vector<std::uint32_t>& per_request_pages) const {
+    const std::size_t programs = view.ptir_program_hashes.size();
+    if (programs == 0 ||
+        view.ptir_program_instances.size() != programs ||
+        wire_kv_page_indptr.size() < 2) {
+        return false;
+    }
+    const std::size_t requests = wire_kv_page_indptr.size() - 1;
+    per_request_pages.assign(requests, 0);
+    for (std::size_t request = 0; request < requests; ++request) {
+        per_request_pages[request] =
+            wire_kv_page_indptr[request + 1] - wire_kv_page_indptr[request];
+    }
+    const bool has_translation =
+        view.kv_translation_indptr.size() == programs + 1;
+    bool any = false;
+    for (std::size_t program = 0; program < programs; ++program) {
+        const auto found = impl_->instances.find(
+            view.ptir_program_instances.data()[program]);
+        if (found == impl_->instances.end() ||
+            found->second.trace == nullptr) {
+            continue;
+        }
+        const Trace& trace = *found->second.trace;
+        if (found->second.geometry_class !=
+                PIE_GEOMETRY_CLASS_DECODE_ENVELOPE &&
+            !requires_descriptor_resolution(trace)) {
+            continue;
+        }
+        const PortBinding* pages = nullptr;
+        for (const PortBinding& binding : trace.ports) {
+            if (!binding.is_const && binding.port == kPortPages) {
+                pages = &binding;
+                break;
+            }
+        }
+        if (pages == nullptr ||
+            pages->channel >= trace.channels.size()) {
+            continue;
+        }
+        const auto& shape = trace.channels[pages->channel].type.shape;
+        const std::size_t numel = shape.numel();
+        const std::size_t program_lanes =
+            shape.dims.size() == 2 && shape.dims[0] != 0 ? shape.dims[0] : 1;
+        std::uint32_t bound = static_cast<std::uint32_t>(
+            program_lanes == 0 ? numel : numel / program_lanes);
+        if (has_translation) {
+            const std::uint32_t begin =
+                view.kv_translation_indptr.data()[program];
+            const std::uint32_t end =
+                view.kv_translation_indptr.data()[program + 1];
+            if (end > begin) {
+                bound = std::min(bound, end - begin);
+            }
+        }
+        const std::size_t start =
+            program < program_request_starts.size()
+                ? program_request_starts[program]
+                : program;
+        for (std::size_t lane = 0; lane < program_lanes; ++lane) {
+            const std::size_t request = start + lane;
+            if (request >= requests) break;
+            per_request_pages[request] =
+                std::max(per_request_pages[request], bound);
+            any = true;
+        }
+    }
+    return any;
 }
 
 namespace {
@@ -4034,6 +4149,26 @@ bool Dispatch::enqueue_fixed_decode(
         lane.pages_capacity = program_ports.pages_capacity;
     }
 
+    // Chain-kill diagnostic plumbing: report growth from earlier batches
+    // (the mirror copy below is async on the launch stream), then arm this
+    // batch's counter.
+    if (state.d_fixed_decode_kills == nullptr) {
+        CUDA_CHECK(cudaMalloc(&state.d_fixed_decode_kills, sizeof(std::uint32_t)));
+        CUDA_CHECK(cudaMemset(state.d_fixed_decode_kills, 0, sizeof(std::uint32_t)));
+        CUDA_CHECK(cudaMallocHost(&state.h_fixed_decode_kills, sizeof(std::uint32_t)));
+        *state.h_fixed_decode_kills = 0;
+    }
+    if (const std::uint32_t seen = *state.h_fixed_decode_kills;
+        seen > state.fixed_decode_kills_reported) {
+        const std::uint32_t fresh = seen - state.fixed_decode_kills_reported;
+        state.fixed_decode_kills_reported = seen;
+        std::lock_guard<std::mutex> lock(state.stats_mutex);
+        state.stats.fixed_decode_chain_kills += fresh;
+        std::cerr << "[pie-driver-cuda] fixed-decode compose FAIL-STOPPED "
+                  << fresh << " lane(s): geometry/containment inconsistency; "
+                  << "the affected chains are killed (successors dummy-run)\n";
+    }
+
     const FixedDecodeLane* device_lanes =
         state.fixed_decode_upload.upload(
             lanes, upload_values, staged.stream);
@@ -4049,6 +4184,7 @@ bool Dispatch::enqueue_fixed_decode(
         .row_valid = buffers.row_valid,
         .rs_slot_ids = buffers.rs_slot_ids,
         .sample_indices = buffers.sample_indices,
+        .chain_kills = state.d_fixed_decode_kills,
         .dummy_page = buffers.dummy_page,
         .page_size = page_size,
         .device_pages = device_pages,
@@ -4064,6 +4200,12 @@ bool Dispatch::enqueue_fixed_decode(
         static_cast<std::uint32_t>(programs),
         outputs);
     CUDA_CHECK(cudaGetLastError());
+    CUDA_CHECK(cudaMemcpyAsync(
+        state.h_fixed_decode_kills,
+        state.d_fixed_decode_kills,
+        sizeof(std::uint32_t),
+        cudaMemcpyDeviceToHost,
+        staged.stream));
     state.fixed_decode_upload.mark_used(staged.stream);
     {
         std::lock_guard<std::mutex> lock(state.stats_mutex);

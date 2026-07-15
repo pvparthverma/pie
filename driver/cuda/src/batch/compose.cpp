@@ -1471,6 +1471,37 @@ void handle_fire_batch(
             }
         }
 
+        // Plan attention from the WS envelope upper bound, never from
+        // placeholder wire geometry: device-resolved lanes carry their real
+        // KV lengths only on device, so XQA bucket selection and FlashInfer
+        // plans must cover the host-known reserved envelope or long-KV
+        // attention truncates silently.
+        std::vector<std::uint32_t> plan_page_counts;
+        std::vector<std::uint32_t> plan_kv_page_indptr;
+        std::vector<std::uint32_t> plan_kv_last_lens;
+        if (has_decode_envelopes &&
+            engine.dispatch->envelope_plan_page_bounds(
+                dispatch_view,
+                composed.prog_request_starts,
+                std::span<const std::uint32_t>(
+                    h_kvpp_forward,
+                    static_cast<std::size_t>(forward_R) + 1),
+                plan_page_counts)) {
+            const auto page = static_cast<std::uint32_t>(
+                kv_cache.page_size());
+            plan_kv_page_indptr.assign(
+                static_cast<std::size_t>(forward_R) + 1, 0);
+            for (int request = 0; request < forward_R; ++request) {
+                plan_kv_page_indptr[request + 1] =
+                    plan_kv_page_indptr[request] +
+                    plan_page_counts[request];
+            }
+            plan_kv_last_lens.assign(
+                static_cast<std::size_t>(forward_R), page);
+            h_kvpp_forward = plan_kv_page_indptr.data();
+            h_kvlpl_forward = plan_kv_last_lens.data();
+        }
+
         // TP fan-out. Rank 0 broadcasts the per-fire payload (header +
         // refilled persistent_inputs) to every follower so they can run
         // the same forward kernels against an identical view of inputs.

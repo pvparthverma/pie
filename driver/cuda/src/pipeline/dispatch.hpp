@@ -83,6 +83,10 @@ struct DispatchStats {
     std::uint64_t descriptor_readback_bytes = 0;
     std::uint64_t fixed_decode_batches = 0;
     std::uint64_t fixed_decode_lanes = 0;
+    // Lanes the fixed-decode compose kernel fail-stopped (geometry or
+    // containment inconsistency; NOT in-band -1 skips). Any nonzero count is
+    // a chain kill that also logs loudly when detected.
+    std::uint64_t fixed_decode_chain_kills = 0;
     std::uint64_t decode_envelope_batches = 0;
     std::uint64_t decode_envelope_lanes = 0;
 };
@@ -259,6 +263,18 @@ class Dispatch {
 
     bool has_decode_envelopes(
         const pie_native::LaunchView& view) const;
+
+    // Per-request page counts for attention PLANNING of a device-composed
+    // batch: wire counts raised to each envelope lane's host-known upper
+    // bound (min of the trace's page-envelope width and its translation
+    // span). Planning from these bounds — never from placeholder wire
+    // geometry — keeps XQA bucket selection and FlashInfer plans safe for
+    // any device-resolved length. Returns false if no lane needed a bound.
+    bool envelope_plan_page_bounds(
+        const pie_native::LaunchView& view,
+        std::span<const std::uint32_t> program_request_starts,
+        std::span<const std::uint32_t> wire_kv_page_indptr,
+        std::vector<std::uint32_t>& per_request_pages) const;
 
     DispatchStats stats() const;
 
