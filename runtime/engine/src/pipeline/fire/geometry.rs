@@ -466,7 +466,6 @@ pub fn map_geometry_evaluated(
     let nnz = g.token_ids.len() as u32;
 
     g.qo_indptr = optional_u32(Port::EmbedIndptr)?.unwrap_or_else(|| vec![0, nnz]);
-    let lanes = g.qo_indptr.len().saturating_sub(1);
 
     g.position_ids = optional_u32(Port::Positions)?.unwrap_or_else(|| (0..nnz).collect());
 

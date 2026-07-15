@@ -127,6 +127,31 @@ impl WaitAllPolicy {
         }
     }
 
+    /// One-line-per-pipeline snapshot of the barrier state, for the
+    /// scheduler's debug dump (a held wave must be inspectable).
+    pub fn debug_summary(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let _ = write!(
+            out,
+            "in_flight={} untracked_ready={} ever_fired={} wave_age={:?} cold_hold={:?}",
+            self.in_flight,
+            self.untracked_ready,
+            self.ever_fired,
+            self.wave_started.map(|since| since.elapsed()),
+            self.cold_hold_deadline
+                .map(|deadline| deadline.saturating_duration_since(Instant::now())),
+        );
+        for (pid, state) in &self.active {
+            let _ = write!(
+                out,
+                "\n  pipeline {pid}: wave_ready={} participated={} in_flight={} generation={}",
+                state.wave_ready, state.wave_participated, state.in_flight, state.generation,
+            );
+        }
+        out
+    }
+
     /// A request entered the current wave. `Some(pid)` joins the wait-set
     /// implicitly on first sight and marks the pipeline ready; `None` is
     /// untracked (prebuilt/beam/replay — rides the wave, never awaited).

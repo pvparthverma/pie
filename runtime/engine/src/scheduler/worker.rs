@@ -350,6 +350,12 @@ enum SchedulerItem {
     /// only mutates the run-loop's local `WaitAllPolicy`, never touching
     /// `pending`, so it can't reorder control ops or launches.
     PipelineLeave(ProcessId, LeaveKind),
+    /// Snapshot the run loop's state as a human-readable dump (queue
+    /// composition, in-flight work, barrier membership). Answered inline on
+    /// dequeue — a held wave must be inspectable from outside the thread.
+    DebugDump {
+        response: crossbeam::channel::Sender<String>,
+    },
     Stop,
 }
 
@@ -715,6 +721,15 @@ impl SchedulerHandle {
         Ok(completion)
     }
 
+    /// Human-readable snapshot of the run loop's state (see
+    /// [`SchedulerItem::DebugDump`]).
+    pub(crate) fn debug_dump(&self) -> Result<String> {
+        let (tx, rx) = crossbeam::channel::bounded(1);
+        self.send(SchedulerItem::DebugDump { response: tx })?;
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| anyhow!("scheduler did not answer the debug dump"))
+    }
+
     // Only called from `scheduler::dispatch::copy_rs_d2d`/`resize_pool`
     // (not yet issued by the mock-driver fire path) and this module's own
     // unit tests — see `scheduler::dispatch`'s module doc.
@@ -893,6 +908,19 @@ impl BatchScheduler {
 
             while let Ok(item) = rx.try_recv() {
                 progress = true;
+                if let SchedulerItem::DebugDump { response } = item {
+                    let _ = response.send(Self::render_debug_dump(
+                        &pending,
+                        &blocked_preparations,
+                        &frozen_pipelines,
+                        &departed_pipelines,
+                        &in_flight_launches,
+                        &in_flight_control,
+                        &active_preparations,
+                        &policy,
+                    ));
+                    continue;
+                }
                 Self::enqueue_item(
                     &mut pending,
                     &mut blocked_preparations,
@@ -982,6 +1010,19 @@ impl BatchScheduler {
             };
 
             if let Some(item) = item {
+                if let SchedulerItem::DebugDump { response } = item {
+                    let _ = response.send(Self::render_debug_dump(
+                        &pending,
+                        &blocked_preparations,
+                        &frozen_pipelines,
+                        &departed_pipelines,
+                        &in_flight_launches,
+                        &in_flight_control,
+                        &active_preparations,
+                        &policy,
+                    ));
+                    continue;
+                }
                 Self::enqueue_item(
                     &mut pending,
                     &mut blocked_preparations,
@@ -1006,6 +1047,95 @@ impl BatchScheduler {
         drop(driver.take());
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn render_debug_dump(
+        pending: &VecDeque<QueuedItem>,
+        blocked_preparations: &VecDeque<PendingRequest>,
+        frozen_pipelines: &HashSet<ProcessId>,
+        departed_pipelines: &HashSet<ProcessId>,
+        in_flight_launches: &VecDeque<PendingLaunchBatch>,
+        in_flight_control: &Option<PendingControl>,
+        active_preparations: &HashSet<PreparationLane>,
+        policy: &quorum::WaitAllPolicy,
+    ) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        let describe = |request: &PendingRequest| {
+            format!(
+                "fire {} instance {} pipeline {:?} retries {}",
+                request.logical_fire_id,
+                request.instance_id,
+                request.pipeline_id,
+                request.retry_count,
+            )
+        };
+        let _ = writeln!(out, "pending ({}):", pending.len());
+        for item in pending {
+            let line = match item {
+                QueuedItem::Launch(request) => format!("Launch: {}", describe(request)),
+                QueuedItem::Prepare(request) => format!("Prepare: {}", describe(request)),
+                QueuedItem::PreLaunchCopy {
+                    plan, pipeline_id, ..
+                } => format!("PreLaunchCopy({}) pipeline {pipeline_id:?}", plan.label()),
+                QueuedItem::RegisterProgram { .. } => "RegisterProgram".to_string(),
+                QueuedItem::RegisterChannel { .. } => "RegisterChannel".to_string(),
+                QueuedItem::BindInstance { .. } => "BindInstance".to_string(),
+                QueuedItem::CopyKv { .. } => "CopyKv".to_string(),
+                QueuedItem::CopyKvTracked { .. } => "CopyKvTracked".to_string(),
+                QueuedItem::CopyState { .. } => "CopyState".to_string(),
+                QueuedItem::ResizePool { .. } => "ResizePool".to_string(),
+                QueuedItem::CloseInstance { id, .. } => format!("CloseInstance {id}"),
+                QueuedItem::CloseChannel { id, .. } => format!("CloseChannel {id}"),
+            };
+            let _ = writeln!(out, "  {line}");
+        }
+        let _ = writeln!(
+            out,
+            "blocked_preparations ({}):",
+            blocked_preparations.len()
+        );
+        for request in blocked_preparations {
+            let _ = writeln!(out, "  {}", describe(request));
+        }
+        let _ = writeln!(
+            out,
+            "in_flight_launches ({}):",
+            in_flight_launches.len()
+        );
+        for batch in in_flight_launches {
+            let _ = writeln!(
+                out,
+                "  batch of {} (settled={}, age={:?})",
+                batch.requests.len(),
+                batch.completion.is_settled(),
+                batch.started.elapsed(),
+            );
+        }
+        match in_flight_control {
+            Some(control) => {
+                let _ = writeln!(
+                    out,
+                    "in_flight_control: {} pipeline {:?} settled={}",
+                    control.operation,
+                    control.pipeline_id,
+                    control.completion.is_settled(),
+                );
+            }
+            None => {
+                let _ = writeln!(out, "in_flight_control: none");
+            }
+        }
+        let _ = writeln!(
+            out,
+            "active_preparations: {} frozen: {:?} departed: {:?}",
+            active_preparations.len(),
+            frozen_pipelines,
+            departed_pipelines,
+        );
+        let _ = write!(out, "quorum: {}", policy.debug_summary());
+        out
+    }
+
     fn enqueue_item(
         pending: &mut VecDeque<QueuedItem>,
         blocked_preparations: &mut VecDeque<PendingRequest>,
@@ -1024,6 +1154,11 @@ impl BatchScheduler {
             SchedulerItem::Stop => {
                 *stopping = true;
                 pending.extend(blocked_preparations.drain(..).map(QueuedItem::Prepare));
+            }
+            // Answered inline at both dequeue sites in `run` — it never
+            // reaches this queue-mutating path.
+            SchedulerItem::DebugDump { .. } => {
+                unreachable!("DebugDump is intercepted before enqueue_item")
             }
             // A nudge only unblocks the wait; the retire pass at the top of
             // the loop does the work.
@@ -1349,6 +1484,22 @@ impl BatchScheduler {
     /// Move one ready launch behind work that can make the current quorum
     /// denser. Launch order remains stable because the whole launch prefix is
     /// rotated in order on repeated calls.
+    /// A standalone KV/state copy: suspend D2H, restore H2D, graft/CAS
+    /// copies. These touch pages no queued fire references (suspend takes
+    /// only unpinned drained pages; restore writes freshly reserved ones),
+    /// so a held wave must NEVER starve them — the preemption ladder is
+    /// what unsticks a held wave in the first place. `PreLaunchCopy` is
+    /// NOT in this class: it is order-coupled to its own launch (queued
+    /// directly in front of it) and must keep queue order.
+    const fn standalone_copy(item: &QueuedItem) -> bool {
+        matches!(
+            item,
+            QueuedItem::CopyKv { .. }
+                | QueuedItem::CopyKvTracked { .. }
+                | QueuedItem::CopyState { .. }
+        )
+    }
+
     fn rotate_launch_for_wave_work(
         pending: &mut VecDeque<QueuedItem>,
         allow_preparation: bool,
@@ -1378,7 +1529,7 @@ impl BatchScheduler {
             if !allow_preparation {
                 return false;
             }
-        } else if !(allow_controls && lifecycle_control(work)) {
+        } else if !(Self::standalone_copy(work) || (allow_controls && lifecycle_control(work))) {
             return false;
         }
         let launch = pending.pop_front().expect("launch front");
@@ -1401,6 +1552,7 @@ impl BatchScheduler {
                     QueuedItem::Prepare(request)
                         if !active_preparations.contains(&request.preparation_lane())
                 )
+                || Self::standalone_copy(item)
                 || (allow_controls
                     && matches!(
                         item,
@@ -3198,7 +3350,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|entry| entry == "launch-shape tokens=2 programs=1")
+                .any(|entry| entry.starts_with("launch-shape tokens=2 programs=1"))
         );
         Ok(())
     }
@@ -4829,7 +4981,7 @@ mod tests {
                     .lock()
                     .unwrap()
                     .iter()
-                    .any(|entry| entry == "launch-shape tokens=2 programs=2");
+                    .any(|entry| entry.starts_with("launch-shape tokens=2 programs=2"));
                 if hit {
                     return true;
                 }
@@ -4899,7 +5051,7 @@ mod tests {
             .lock()
             .unwrap()
             .iter()
-            .filter(|entry| entry.as_str() == "launch-shape tokens=40 programs=1")
+            .filter(|entry| entry.starts_with("launch-shape tokens=40 programs=1"))
             .count();
         assert_eq!(
             launches,

@@ -139,6 +139,13 @@ pub(crate) fn scheduler_handle(driver_id: usize) -> Result<SchedulerHandle> {
         .ok_or_else(|| anyhow!("driver {driver_id} has no scheduler"))
 }
 
+/// Human-readable snapshot of driver `driver_id`'s run-loop state (queue
+/// composition, in-flight work, wave barrier membership). For diagnostics on
+/// a stalled fleet — a held wave must be inspectable from outside the thread.
+pub fn debug_dump(driver_id: usize) -> Result<String> {
+    scheduler_handle(driver_id)?.debug_dump()
+}
+
 // =============================================================================
 // Fire trace (`PIE_SCHED_TRACE` / `PIE_SCHED_TRACE_FILE`)
 // =============================================================================
