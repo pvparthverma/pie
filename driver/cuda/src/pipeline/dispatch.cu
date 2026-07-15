@@ -1091,6 +1091,11 @@ struct StagedLaunch::State {
     std::vector<std::uint64_t> touched_instances;
     std::vector<DeviceHostChannelTicket> ticket_staging;
     std::vector<PullValidateHostChannelLane> pull_staging;
+    // Host-writer ring pulls staged for this launch (bool cells unpack on
+    // the CPU into these buffers, which the async H2D copies read). Riding
+    // the launch state — which outlives every copy on `stream` — is what
+    // lets the pull skip the old whole-device synchronize on the fire path.
+    std::vector<std::vector<std::uint8_t>> writer_staging;
     DeviceHostChannelTicket* device_tickets = nullptr;
     std::uint32_t* device_layer = nullptr;
     cudaEvent_t source_ready = nullptr;
@@ -4199,9 +4204,10 @@ bool Dispatch::enqueue_fixed_decode(
         return false;
     }
 
-    std::vector<std::vector<std::vector<std::uint8_t>>> writer_staging(
-        programs);
-    bool pulled_writer_input = false;
+    // Pull host-writer rings on the LAUNCH stream: the compose kernel and
+    // every stage kernel are ordered behind these copies, and the staging
+    // rides the launch state past their completion — no whole-device
+    // synchronize on the fire path.
     for (std::size_t program = 0; program < programs; ++program) {
         BoundInstance& instance = *ports[program].instance;
         std::string value_error;
@@ -4209,13 +4215,8 @@ bool Dispatch::enqueue_fixed_decode(
                 &value_error)) {
             throw RetryableLaunchError(value_error);
         }
-        pulled_writer_input =
-            instance.instance->pull_writer_inputs(
-                nullptr, writer_staging[program]) ||
-            pulled_writer_input;
-    }
-    if (pulled_writer_input) {
-        CUDA_CHECK(cudaStreamSynchronize(nullptr));
+        instance.instance->pull_writer_inputs(
+            staged.stream, staged.writer_staging);
     }
 
     std::vector<std::uint32_t> upload_values(
@@ -4565,8 +4566,17 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
     out.per_program.resize(n_prog);
     out.is_device_geometry.assign(n_prog, 0);
     std::vector<detail::PortCellCache> cached_cells(n_prog);
-    std::vector<std::vector<std::vector<std::uint8_t>>> writer_staging(
-        n_prog);
+    // Pull host-writer rings on the descriptor stream: the readback pack
+    // below is ordered behind these copies and its `read` synchronizes the
+    // stream before any host use, so the pull itself never blocks. The bool
+    // staging rides the launch state (which outlives the copies); the rare
+    // probe call without a staged launch keeps a blocking local pull.
+    cudaStream_t descriptor_stream =
+        staged == nullptr ? nullptr : staged->stream;
+    std::vector<std::vector<std::uint8_t>> local_writer_staging;
+    auto& writer_staging = staged != nullptr
+        ? staged->writer_staging
+        : local_writer_staging;
     bool pulled_writer_input = false;
     for (std::size_t p = 0; p < n_prog; ++p) {
         const std::uint64_t iid =
@@ -4581,10 +4591,10 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
         }
         pulled_writer_input =
             it->second.instance->pull_writer_inputs(
-                nullptr, writer_staging[p]) ||
+                descriptor_stream, writer_staging) ||
             pulled_writer_input;
     }
-    if (pulled_writer_input) {
+    if (pulled_writer_input && staged == nullptr) {
         CUDA_CHECK(cudaStreamSynchronize(nullptr));
     }
 
@@ -4620,8 +4630,6 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
         packed_bytes += bytes;
         return offset;
     };
-    cudaStream_t descriptor_stream =
-        staged == nullptr ? nullptr : staged->stream;
     for (std::size_t p = 0; p < n_prog; ++p) {
         const std::uint64_t iid =
             view.ptir_program_instances.data()[p];

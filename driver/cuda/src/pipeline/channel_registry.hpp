@@ -393,9 +393,10 @@ class DeviceChannelRegistry {
     // Pull host-published ring entries (mirror cells up to the released tail
     // word) into the device cell ring + full bits, stream-ordered before the
     // pass that consumes them. Bool cells unpack on the CPU into `staging`,
-    // which must outlive the async copies (it rides the fire's finalize
-    // entry). A seeded ring holds its bind-time seed at device index 0, so
-    // host entries land one index later.
+    // which must outlive the async copies (it rides the staged launch's
+    // state, or the caller blocks on the stream before dropping it). A
+    // seeded ring holds its bind-time seed at device index 0, so host
+    // entries land one index later.
     bool pull_writer_ring(std::uint32_t slot,
                           cudaStream_t stream,
                           std::vector<std::vector<std::uint8_t>>& staging) {
