@@ -997,6 +997,7 @@ fn cas_adoption_rejects_a_path_pinned_by_suspend() {
         )
         .unwrap();
     let target = store.create_working_set();
+    store.reserve(target, 2).unwrap();
     let suspend = match store.prepare_suspend(&HashSet::from([source])).unwrap() {
         super::KvSuspendPrepare::Prepared(txn) => txn,
         other => panic!("expected suspend transaction, got {other:?}"),
@@ -1004,6 +1005,8 @@ fn cas_adoption_rejects_a_path_pinned_by_suspend() {
     assert_eq!(store.adopt_cached_prefix(target, &key, 1).unwrap(), None);
     store.abort_suspend(suspend);
     assert_eq!(store.adopt_cached_prefix(target, &key, 1).unwrap(), Some(1));
+    assert_eq!(store.mapped_len(target).unwrap(), 1);
+    assert_eq!(store.page_len(target).unwrap(), 2);
 }
 
 #[test]

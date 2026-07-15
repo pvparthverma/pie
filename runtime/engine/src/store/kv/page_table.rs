@@ -704,8 +704,9 @@ impl KvPageTable {
     }
 
     /// Prefix-cache graft: adopt the structural path prefix ending at page
-    /// `local` of `node` as the complete mapping of the EMPTY WorkingSet
-    /// `ws`. The path becomes the child's visible mapping (structurally
+    /// `local` of `node` as the mapping prefix of an unmapped WorkingSet
+    /// `ws`. Existing reserved logical tail capacity is preserved. The path
+    /// becomes the child's visible mapping (structurally
     /// shared — writes CoW like any shared path); a mid-node boundary gets
     /// one prefix selection, exactly slice's end-boundary mechanism. Returns
     /// the adopted page count. The caller owns chain-state bookkeeping.
@@ -715,26 +716,27 @@ impl KvPageTable {
         node: NodeId,
         local: u64,
     ) -> Result<u64, KvTableError> {
-        {
+        let node_len = self.contribution_len(node);
+        debug_assert!(local < node_len);
+        let end = self.path_prefix_len(node, local);
+        let reserved_len = {
             let entry = self.entry(ws)?;
-            if entry.mapped_len != 0 || entry.page_len != 0 {
+            if entry.mapped_len != 0 || (entry.page_len != 0 && entry.page_len < end) {
                 return Err(KvTableError::BadRange {
                     start: 0,
-                    end: 0,
+                    end,
                     mapped_len: entry.mapped_len,
                     page_len: entry.page_len,
                 });
             }
-        }
-        let node_len = self.contribution_len(node);
-        debug_assert!(local < node_len);
-        let end = self.path_prefix_len(node, local);
+            entry.page_len
+        };
         let full = end + (node_len - (local + 1));
         let segs = self.segments(Some(node), full);
         let terminal = self.boundary_terminal(&segs, end);
         let entry = self.entry_mut(ws)?;
         entry.terminal = Some(terminal);
-        entry.page_len = end;
+        entry.page_len = reserved_len.max(end);
         entry.mapped_len = end;
         Ok(end)
     }

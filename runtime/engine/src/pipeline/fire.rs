@@ -681,8 +681,8 @@ pub async fn submit_pass<C: FireContext>(
         }
         // Canonical gate, fire-time half: hash under the host-verified token
         // values only when they cover this fire's full-context append.
-        let hash_tokens: Option<Vec<u32>> = canonical_evidence.and_then(|(toks, kv_len)| {
-            (toks.len() == new_tokens.len() && kv_len == Some(reserved_end)).then_some(toks)
+        let hash_tokens: Option<Vec<u32>> = canonical_evidence.and_then(|evidence| {
+            kv::canonical_hash_tokens(evidence, &req, committed_tokens, reserved_end, ws.page_size)
         });
 
         // ── Prefix-cache graft (kv_refact.md, the matching consumer) ──
