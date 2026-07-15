@@ -570,6 +570,10 @@ impl AutoGeometry {
         };
         let valid = ne(&tokens, &sentinel);
         let valid_u32 = cast(&valid, DType::U32);
+        // Exclusive prefix-sum of validity via the F32 scan: exact only while
+        // the running count stays below 2^24 (f32 integer precision). Token
+        // envelopes are bounded far under that; an integer scan op would lift
+        // the bound if envelopes ever grow past it.
         let valid_f32 = cast(&valid, DType::F32);
         let rank = cast(sub(cumsum(&valid_f32), &valid_f32), DType::U32);
         let base = broadcast(&base_len, [self.token_count]);
