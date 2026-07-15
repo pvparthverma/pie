@@ -3,8 +3,8 @@
 //! The classic `forward-pass` removal hinges on one capability that no ptir
 //! inferlet has exercised: a **variable-length prompt prefill** (what the classic
 //! `carrier::submit_pass` does — `input_tokens(prompt)` over N>1 tokens in one
-//! pass). Every existing ptir inferlet (ptir-greedy-e2e, the migrated masks,
-//! beam-designb) seeds a SINGLE token then decodes.
+//! pass). At the time of the finding, every existing ptir inferlet (the
+//! migrated masks, beam-designb) seeded a SINGLE token then decoded.
 //!
 //! FINDING (device-verified on the 4090, 2026-07-09): a naive N-wide prefill
 //! fire on the ptir device-geometry path does NOT attend the prompt — the
