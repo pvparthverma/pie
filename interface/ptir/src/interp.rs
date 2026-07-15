@@ -566,7 +566,7 @@ impl Overlay {
     }
 }
 
-fn const_value(dtype: DType, shape: Shape, data: &[u8]) -> Value {
+pub(crate) fn const_value(dtype: DType, shape: Shape, data: &[u8]) -> Value {
     let n = shape.numel() as usize;
     match dtype {
         DType::Bool => Value::Bool(data.iter().take(n).map(|&b| b != 0).collect()),
@@ -660,13 +660,13 @@ fn exec_body(
     Ok(())
 }
 
-enum ChanEffect {
+pub(crate) enum ChanEffect {
     Take(u32),
     Read(u32),
     Put(u32, ValueId),
 }
 
-enum Evaled {
+pub(crate) enum Evaled {
     One(Value),
     Two(Value, Value),
     Chan(ChanEffect),
@@ -939,7 +939,7 @@ fn rows_of(shape: Shape) -> usize {
     shape.rows() as usize
 }
 
-fn eval_op(
+pub(crate) fn eval_op(
     op: &Op,
     vals: &[Value],
     ty_of: &dyn Fn(ValueId) -> ValueType,

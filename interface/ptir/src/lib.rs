@@ -54,6 +54,9 @@ pub mod header;
 #[cfg(feature = "eval")]
 pub mod interp;
 
+#[cfg(feature = "eval")]
+pub mod pareval;
+
 pub use types::{DType, Literal, MAX_RANK, Predicate, RngKind, Shape, ValueId, ValueType};
 
 /// Container magic: ASCII `"PTIR"`.
