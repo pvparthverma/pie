@@ -7,7 +7,9 @@ use crate::{
     ProgramRegistration,
 };
 
-pub const REMOTE_WIRE_VERSION: u32 = 5;
+// v6: LaunchPlan::device_resolved_geometry joins the wire (was #[serde(skip)],
+// so remote drivers always saw `false`).
+pub const REMOTE_WIRE_VERSION: u32 = 6;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

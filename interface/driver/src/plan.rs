@@ -54,7 +54,6 @@ pub struct LaunchPlan {
     pub sampling_indptr: Vec<u32>,
     pub context_ids: Vec<u64>,
     pub single_token_mode: bool,
-    #[serde(skip)]
     pub device_resolved_geometry: bool,
     pub has_user_mask: bool,
     pub image_indptr: Vec<u32>,
