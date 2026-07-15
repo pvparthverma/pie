@@ -844,7 +844,7 @@ impl BatchScheduler {
         // instance per driver thread, mirroring `instances`/`channels` above.
         let greedy = driver
             .as_ref()
-            .is_some_and(|backend| backend.kind() == "remote");
+            .is_some_and(|backend| matches!(backend.kind(), "cuda" | "remote"));
         let mut policy = quorum::WaitAllPolicy::with_greedy(
             limits.max_forward_requests,
             Some(Arc::clone(&stats)),
@@ -1067,6 +1067,7 @@ impl BatchScheduler {
                             request.completion.reject_unsubmitted(message);
                         } else {
                             if !Self::request_needs_prelaunch(&request) {
+                                policy.on_pipeline_join(request.pipeline_id);
                                 policy.on_pipeline_request(request.pipeline_id, Instant::now());
                                 if let Some(timing) = request.timing.as_mut() {
                                     timing.ready_us = Some(super::fire_timing_now_us());
@@ -1158,7 +1159,6 @@ impl BatchScheduler {
                 {
                     blocked_preparations.push_back(launch);
                 } else if launch.preparation.is_some() {
-                    policy.on_pipeline_join(launch.pipeline_id);
                     pending.push_back(QueuedItem::Prepare(launch));
                 } else {
                     // The wave gather starts at acceptance, not dispatch:
@@ -2530,6 +2530,7 @@ impl BatchScheduler {
             let pipeline_id = in_flight_control
                 .as_ref()
                 .and_then(|pending| pending.pipeline_id);
+            policy.on_pipeline_join(pipeline_id);
             policy.on_pipeline_request(pipeline_id, Instant::now());
             if let Some(completion) = in_flight_control
                 .as_ref()
