@@ -241,6 +241,7 @@ struct LaunchGrouping {
     page_refs: usize,
     has_solo_submission: bool,
     has_user_mask: bool,
+    has_device_geometry: bool,
 }
 
 impl LaunchGrouping {
@@ -248,11 +249,17 @@ impl LaunchGrouping {
         if self.instances.contains(&request.instance_id) {
             return false;
         }
+        if self.count != 0 && (request.requires_solo_submission() || self.has_solo_submission) {
+            return false;
+        }
+        // Custom wire masks co-batch freely with other wire-geometry fires —
+        // the wire layer emits a mask row per request (synthesized causal for
+        // the unmasked ones) and the driver predicates per row. They cannot
+        // ride a composed device-geometry batch: wire masks index the wire
+        // request layout, which composition replaces (driver fails loud).
         if self.count != 0
-            && (request.requires_solo_submission()
-                || self.has_solo_submission
-                || request.request.has_user_mask
-                || self.has_user_mask)
+            && ((request.request.has_user_mask && self.has_device_geometry)
+                || (request.request.device_resolved_geometry && self.has_user_mask))
         {
             return false;
         }
@@ -273,8 +280,8 @@ impl LaunchGrouping {
         self.page_refs = self.page_refs.saturating_add(usage.page_refs);
         self.has_solo_submission |= request.requires_solo_submission();
         self.has_user_mask |= request.request.has_user_mask;
+        self.has_device_geometry |= request.request.device_resolved_geometry;
         request.requires_solo_submission()
-            || request.request.has_user_mask
             || self.count >= limits.max_forward_requests
             || self.forward_tokens >= limits.max_forward_tokens
             || self.page_refs >= limits.max_page_refs
