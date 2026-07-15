@@ -306,24 +306,19 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 )));
             }
             let ws_rep = kv_working_sets[0].rep();
-            let ws_res: Resource<KvWorkingSet> =
-                Resource::new_borrow(ws_rep);
+            let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
             let bound_ws = self.ctx().table.get(&ws_res)?.clone();
             let device_port_mask =
-                crate::driver::get_spec(bound_ws.driver as usize)?
-                    .device_geometry_port_mask;
-            let decode_envelope =
-                match crate::pipeline::fire::geometry::classify_decode_envelope(
-                    &prog.bound.container,
-                    device_port_mask,
-                ) {
-                    Ok(envelope) => envelope,
-                    Err(error) => {
-                        return Ok(Err(format!(
-                            "pipeline: decode envelope bind: {error}"
-                        )));
-                    }
-                };
+                crate::driver::get_spec(bound_ws.driver as usize)?.device_geometry_port_mask;
+            let decode_envelope = match crate::pipeline::fire::geometry::classify_decode_envelope(
+                &prog.bound.container,
+                device_port_mask,
+            ) {
+                Ok(envelope) => envelope,
+                Err(error) => {
+                    return Ok(Err(format!("pipeline: decode envelope bind: {error}")));
+                }
+            };
             let geometry_class = if decode_envelope.is_some() {
                 pie_driver_abi::GeometryClass::DecodeEnvelope
             } else {
@@ -341,15 +336,9 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let devgeo =
                 match crate::pipeline::fire::lease::detect_device_geometry(&prog.bound.container) {
                     Some((b, fresh_dense, w_cont_dense)) => {
-                        let stores = crate::store::registry::get(
-                            bound_ws.model,
-                            bound_ws.driver as usize,
-                        );
-                        let reserved = stores
-                            .kv
-                            .lock()
-                            .unwrap()
-                            .reserve(bound_ws.id, b as u64);
+                        let stores =
+                            crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
+                        let reserved = stores.kv.lock().unwrap().reserve(bound_ws.id, b as u64);
                         let seed_pages: Vec<u32> = match reserved {
                             Ok(range) => (range.start as u32..range.end as u32).collect(),
                             Err(e) => {
@@ -540,6 +529,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 kv_ws: ws_rep,
                 rs_ws: rs_reps,
                 committed_tokens: 0,
+                containment_floor: None,
                 failed: None,
                 devgeo,
                 canonical_kv,

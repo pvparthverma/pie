@@ -12,7 +12,7 @@ fn geometry() -> Result<(&'static WorkingSet, &'static Channel, &'static Channel
     Ok((
         ws,
         bx(Channel::from(vec![1i32]).named("token")),
-        bx(Channel::from(vec![1u32]).named("klen")),
+        bx(Channel::from(vec![0u32]).named("klen")),
     ))
 }
 

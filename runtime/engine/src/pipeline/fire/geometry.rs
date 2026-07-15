@@ -24,7 +24,7 @@
 #![allow(dead_code)]
 
 use pie_ptir::container::{PortSource, TraceContainer};
-use pie_ptir::op::{IntrinsicId, Op};
+use pie_ptir::op::Op;
 use pie_ptir::registry::Port;
 use pie_ptir::types::DType;
 
@@ -32,6 +32,8 @@ use pie_ptir::types::DType;
 pub struct DecodeEnvelope {
     pub token_count: u32,
     pub lane_count: u32,
+    pub token_indptr: Vec<u32>,
+    pub loop_carried: bool,
 }
 
 impl DecodeEnvelope {
@@ -45,18 +47,34 @@ impl DecodeEnvelope {
             Some(bytes) => as_u32(Port::Positions, bytes)?,
             None => vec![0; token_count as usize],
         };
-        let sampling_indices = match const_port(container, Port::Readout) {
+        let readout = match const_port(container, Port::Readout) {
             Some(bytes) => as_u32(Port::Readout, bytes)?,
             None => qo_indptr
                 .windows(2)
                 .map(|lane| lane[1].saturating_sub(1))
                 .collect(),
         };
+        let mut sampling_indices = Vec::with_capacity(readout.len());
+        let mut sampling_indptr = Vec::with_capacity(qo_indptr.len());
+        sampling_indptr.push(0);
+        for lane in qo_indptr.windows(2) {
+            for &index in &readout {
+                if index >= lane[0] && index < lane[1] {
+                    sampling_indices.push(index - lane[0]);
+                }
+            }
+            sampling_indptr.push(sampling_indices.len() as u32);
+        }
+        if sampling_indices.len() != readout.len() {
+            return Err(GeometryError::BadCsr {
+                port: Port::Readout,
+            });
+        }
         Ok(ReqGeometry {
             token_ids: vec![0; token_count as usize],
             position_ids,
             qo_indptr,
-            sampling_indptr: vec![0, sampling_indices.len() as u32],
+            sampling_indptr,
             sampling_indices,
             ..ReqGeometry::default()
         })
@@ -94,28 +112,20 @@ pub fn classify_decode_envelope(
                 .any(|op| matches!(op, Op::ChanPut { chan, .. } if *chan as usize == channel))
         })
     };
-    if !puts_channel(token_channel) || !puts_channel(kv_len_channel) {
-        return Ok(None);
+    let loop_carried = puts_channel(token_channel);
+    for port in [
+        Port::Positions,
+        Port::Pages,
+        Port::PageIndptr,
+        Port::WSlot,
+        Port::WOff,
+    ] {
+        if channel_for(port).is_none() {
+            return Err(format!(
+                "decode envelope requires explicit {port:?} geometry"
+            ));
+        }
     }
-    if container.stages.iter().any(|stage| {
-        stage.ops.iter().any(|op| {
-            matches!(
-                op,
-                Op::IntrinsicVal {
-                    intr: IntrinsicId::MtpLogits | IntrinsicId::MtpDrafts,
-                    ..
-                }
-            )
-        })
-    }) || container.stages.iter().any(|stage| {
-        matches!(
-            stage.stage,
-            pie_ptir::registry::Stage::OnAttnProj | pie_ptir::registry::Stage::OnAttn
-        )
-    }) {
-        return Ok(None);
-    }
-
     let token = container
         .channels
         .get(token_channel)
@@ -124,22 +134,54 @@ pub fn classify_decode_envelope(
         .channels
         .get(kv_len_channel)
         .ok_or_else(|| "decode envelope KV-length channel is out of range".to_string())?;
-    if token.shape.dims() != [1]
+    if (!token.seeded && !loop_carried) || !puts_channel(kv_len_channel) {
+        return Ok(None);
+    }
+    let token_dims = token.shape.dims();
+    if token_dims.len() != 1
+        || token_dims[0] == 0
         || !matches!(
             token.dtype,
             pie_ptir::container::ChanDType::Concrete(DType::I32)
                 | pie_ptir::container::ChanDType::Concrete(DType::U32)
         )
-        || kv_len.shape.dims() != [1]
+    {
+        return Err("decode envelope tokens must be a non-empty i32/u32 vector".to_string());
+    }
+    let token_count = token_dims[0];
+    let qo_indptr = match channel_for(Port::EmbedIndptr) {
+        None => vec![0, token_count],
+        Some(PortSource::Const { dtype, shape, data })
+            if *dtype == DType::U32 && shape.dims().len() == 1 =>
+        {
+            if data.len() % 4 != 0 {
+                return Err("decode envelope EmbedIndptr has a partial u32".to_string());
+            }
+            data.chunks_exact(4)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+                .collect()
+        }
+        Some(_) => {
+            return Err("decode envelope EmbedIndptr must be trace-constant".to_string());
+        }
+    };
+    if qo_indptr.len() < 2
+        || qo_indptr[0] != 0
+        || qo_indptr.last().copied() != Some(token_count)
+        || qo_indptr.windows(2).any(|pair| pair[1] != pair[0] + 1)
+    {
+        return Err("decode envelope EmbedIndptr must declare one token per lane".to_string());
+    }
+    let lane_count = (qo_indptr.len() - 1) as u32;
+    if kv_len.shape.dims() != [lane_count]
         || !matches!(
             kv_len.dtype,
             pie_ptir::container::ChanDType::Concrete(DType::U32)
         )
     {
-        return Err(
-            "decode envelope currently requires one i32/u32 token and one u32 KV length"
-                .to_string(),
-        );
+        return Err(format!(
+            "decode envelope KV length must be a [{lane_count}] u32 vector"
+        ));
     }
 
     let required = pie_driver_abi::DEVICE_PORT_EMBED_TOKENS | pie_driver_abi::DEVICE_PORT_KV_LEN;
@@ -152,12 +194,17 @@ pub fn classify_decode_envelope(
             (Port::EmbedTokens | Port::KvLen, PortSource::Channel(_)) => {}
             (Port::EmbedIndptr, PortSource::Const { dtype, shape, data })
                 if *dtype == DType::U32
-                    && shape.dims() == [2]
-                    && data == &[0, 0, 0, 0, 1, 0, 0, 0] => {}
+                    && shape.dims() == [lane_count + 1]
+                    && data.len() == (lane_count as usize + 1) * 4 => {}
             (Port::Positions, PortSource::Const { dtype, shape, .. })
-                if *dtype == DType::U32 && shape.dims() == [1] => {}
+                if *dtype == DType::U32 && shape.dims() == [token_count] => {}
             (Port::Readout, PortSource::Const { dtype, shape, data })
-                if *dtype == DType::U32 && shape.dims() == [1] && data == &0u32.to_le_bytes() => {}
+                if *dtype == DType::U32
+                    && shape.dims().len() == 1
+                    && data.len() == shape.dims()[0] as usize * 4
+                    && data.chunks_exact(4).all(|bytes| {
+                        u32::from_le_bytes(bytes.try_into().unwrap()) < token_count
+                    }) => {}
             (Port::Positions, PortSource::Channel(channel)) => {
                 if device_port_mask & pie_driver_abi::DEVICE_PORT_POSITIONS == 0 {
                     return Err("bound driver cannot resolve device-carried positions".to_string());
@@ -165,16 +212,63 @@ pub fn classify_decode_envelope(
                 let declaration = container.channels.get(*channel as usize).ok_or_else(|| {
                     "decode envelope position channel is out of range".to_string()
                 })?;
-                if declaration.shape.dims() != [1]
+                if declaration.shape.dims() != [token_count]
                     || !matches!(
                         declaration.dtype,
                         pie_ptir::container::ChanDType::Concrete(DType::U32)
                     )
                 {
-                    return Err("device-carried positions must be one u32 value".to_string());
+                    return Err(format!(
+                        "device-carried positions must be a [{token_count}] u32 vector"
+                    ));
                 }
             }
-            (Port::Pages | Port::PageIndptr | Port::WSlot | Port::WOff | Port::AttnMask, _) => {
+            (Port::Pages, PortSource::Channel(channel)) => {
+                let declaration = container
+                    .channels
+                    .get(*channel as usize)
+                    .ok_or_else(|| "decode envelope pages channel is out of range".to_string())?;
+                if declaration.shape.dims().len() != 2
+                    || declaration.shape.dims()[0] != lane_count
+                    || declaration.shape.dims()[1] == 0
+                    || !matches!(
+                        declaration.dtype,
+                        pie_ptir::container::ChanDType::Concrete(DType::U32)
+                    )
+                {
+                    return Err(
+                        "device pages must be a non-empty [lanes,pages] u32 matrix".to_string()
+                    );
+                }
+            }
+            (Port::PageIndptr, PortSource::Channel(channel)) => {
+                let declaration = container.channels.get(*channel as usize).ok_or_else(|| {
+                    "decode envelope page-indptr channel is out of range".to_string()
+                })?;
+                if declaration.shape.dims() != [lane_count + 1]
+                    || !matches!(
+                        declaration.dtype,
+                        pie_ptir::container::ChanDType::Concrete(DType::U32)
+                    )
+                {
+                    return Err("device PageIndptr must be a [lanes+1] u32 vector".to_string());
+                }
+            }
+            (Port::WSlot | Port::WOff, PortSource::Channel(channel)) => {
+                let declaration = container
+                    .channels
+                    .get(*channel as usize)
+                    .ok_or_else(|| "decode envelope write channel is out of range".to_string())?;
+                if declaration.shape.dims() != [token_count]
+                    || !matches!(
+                        declaration.dtype,
+                        pie_ptir::container::ChanDType::Concrete(DType::U32)
+                    )
+                {
+                    return Err("device WSlot/WOff must be a [tokens] u32 vector".to_string());
+                }
+            }
+            (Port::AttnMask, _) => {
                 return Ok(None);
             }
             _ => {
@@ -186,8 +280,10 @@ pub fn classify_decode_envelope(
         }
     }
     Ok(Some(DecodeEnvelope {
-        token_count: 1,
-        lane_count: 1,
+        token_count,
+        lane_count,
+        token_indptr: qo_indptr,
+        loop_carried,
     }))
 }
 
@@ -231,6 +327,8 @@ pub enum GeometryError {
     MissingChannelValue { port: Port, channel: u32 },
     /// A port's byte payload isn't a whole number of `u32`s.
     BadPayload { port: Port, bytes: usize },
+    /// A trace-constant CSR does not partition its declared rows.
+    BadCsr { port: Port },
     /// No `embed_tokens` port — every pass embeds tokens (§5.1).
     NoEmbed,
 }
@@ -460,6 +558,41 @@ mod tests {
         }
     }
 
+    fn add_explicit_geometry(container: &mut TraceContainer, tokens: u32, lanes: u32) {
+        let position = container.channels.len() as u32;
+        container
+            .channels
+            .push(chan(Shape::vector(tokens), DType::U32));
+        let pages = container.channels.len() as u32;
+        container
+            .channels
+            .push(chan(Shape::matrix(lanes, 2), DType::U32));
+        let page_indptr = container.channels.len() as u32;
+        container
+            .channels
+            .push(chan(Shape::vector(lanes + 1), DType::U32));
+        let w_slot = container.channels.len() as u32;
+        container
+            .channels
+            .push(chan(Shape::vector(tokens), DType::U32));
+        let w_off = container.channels.len() as u32;
+        container
+            .channels
+            .push(chan(Shape::vector(tokens), DType::U32));
+        for (port, channel) in [
+            (Port::Positions, position),
+            (Port::Pages, pages),
+            (Port::PageIndptr, page_indptr),
+            (Port::WSlot, w_slot),
+            (Port::WOff, w_off),
+        ] {
+            container.ports.push(PortBinding {
+                port,
+                source: PortSource::Channel(channel),
+            });
+        }
+    }
+
     #[test]
     fn section3_single_seq_decode_geometry() {
         let c = section3_container();
@@ -499,22 +632,13 @@ mod tests {
             Op::ChanTake(1),
             Op::ChanPut { chan: 1, value: 1 },
         ];
+        add_explicit_geometry(&mut container, 1, 1);
         let capabilities = pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS;
         let envelope = classify_decode_envelope(&container, capabilities)
             .unwrap()
             .expect("plain loop-carried decode");
         assert_eq!(envelope.token_count, 1);
-
-        let mut positioned = container.clone();
-        positioned.ports.push(PortBinding {
-            port: Port::Positions,
-            source: PortSource::Channel(1),
-        });
-        assert!(
-            classify_decode_envelope(&positioned, capabilities)
-                .unwrap()
-                .is_some()
-        );
+        assert!(envelope.loop_carried);
 
         let mut readout = container;
         readout.ports.push(const_port(Port::Readout, &[0]));
@@ -528,6 +652,24 @@ mod tests {
     }
 
     #[test]
+    fn decode_envelope_accepts_seeded_prefill_tokens() {
+        let mut container = section3_container();
+        container.channels[0].seeded = true;
+        container.stages[0].ops = vec![
+            Op::ChanTake(0),
+            Op::ChanTake(1),
+            Op::ChanPut { chan: 1, value: 1 },
+        ];
+        add_explicit_geometry(&mut container, 1, 1);
+
+        let envelope =
+            classify_decode_envelope(&container, pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS)
+                .unwrap()
+                .expect("seeded prefill envelope");
+        assert!(!envelope.loop_carried);
+    }
+
+    #[test]
     fn decode_envelope_rejects_missing_device_capability_at_bind() {
         let mut container = section3_container();
         container.stages[0].ops = vec![
@@ -535,6 +677,41 @@ mod tests {
             Op::ChanPut { chan: 1, value: 1 },
         ];
         assert!(classify_decode_envelope(&container, 0).is_err());
+    }
+
+    #[test]
+    fn decode_envelope_derives_multitoken_and_multilane_shapes() {
+        let capabilities = pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS;
+        let mut multi_token = section3_container();
+        multi_token.channels[0].shape = Shape::vector(4);
+        multi_token.ports[1] = const_port(Port::EmbedIndptr, &[0, 4]);
+        multi_token.stages[0].ops = vec![
+            Op::ChanPut { chan: 0, value: 0 },
+            Op::ChanPut { chan: 1, value: 1 },
+        ];
+        add_explicit_geometry(&mut multi_token, 4, 1);
+        assert!(classify_decode_envelope(&multi_token, capabilities).is_err());
+
+        let mut multi_lane = section3_container();
+        multi_lane.channels[0].shape = Shape::vector(4);
+        multi_lane.channels[1].shape = Shape::vector(4);
+        multi_lane.ports[1] = const_port(Port::EmbedIndptr, &[0, 1, 2, 3, 4]);
+        multi_lane.stages[0].ops = vec![
+            Op::ChanPut { chan: 0, value: 0 },
+            Op::ChanPut { chan: 1, value: 1 },
+        ];
+        add_explicit_geometry(&mut multi_lane, 4, 4);
+        let envelope = classify_decode_envelope(&multi_lane, capabilities)
+            .unwrap()
+            .unwrap();
+        assert_eq!((envelope.token_count, envelope.lane_count), (4, 4));
+        assert_eq!(
+            envelope.template(&multi_lane).unwrap().qo_indptr,
+            vec![0, 1, 2, 3, 4]
+        );
+        let template = envelope.template(&multi_lane).unwrap();
+        assert_eq!(template.sampling_indices, vec![0, 0, 0, 0]);
+        assert_eq!(template.sampling_indptr, vec![0, 1, 2, 3, 4]);
     }
 
     /// §6.2 rectangular batch: B=2 lanes, full KV arity from ports.

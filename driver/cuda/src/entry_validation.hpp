@@ -152,6 +152,10 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
     }
     const std::size_t wire_rows =
         launch.qo_indptr.len == 0 ? 0 : launch.qo_indptr.len - 1;
+    const bool deferred_ptir_geometry =
+        launch.instance_ids.len != 0 &&
+        launch.ptir_program_row_indptr.len ==
+            launch.instance_ids.len + 1;
     for (std::size_t request = 0;
          request < wire_rows && launch.kv_page_indptr.len != 0;
          ++request) {
@@ -173,7 +177,10 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
             launch.qo_indptr.ptr[request + 1] -
             launch.qo_indptr.ptr[request];
         if (query_rows != 0) {
-            if (!has_pages) return PIE_STATUS_INVALID_ARGUMENT;
+            if (!has_pages) {
+                if (deferred_ptir_geometry) continue;
+                return PIE_STATUS_INVALID_ARGUMENT;
+            }
             const std::uint64_t kv_len =
                 static_cast<std::uint64_t>(page_count - 1) *
                     static_cast<std::uint32_t>(page_size) +

@@ -1668,6 +1668,44 @@ void validate_direct_argmax_reshape_guard() {
         "row-preserving reshape retains compact argmax scratch");
 }
 
+void validate_inactive_lane_state_codegen() {
+    container::COp take;
+    take.tag = PTIR_OP_CHAN_TAKE;
+    take.chan = 0;
+    container::COp one;
+    one.tag = PTIR_OP_CONST;
+    one.lit_dtype = PTIR_DT_U32;
+    one.lit_bits = 1;
+    container::COp add;
+    add.tag = PTIR_OP_ADD;
+    add.args = {0, 1};
+    container::COp put;
+    put.tag = PTIR_OP_CHAN_PUT;
+    put.chan = 0;
+    put.args = {2};
+    put.results = 0;
+    auto stage = synthetic_stage_plan(
+        PTIR_STAGE_EPILOGUE,
+        "inactive-lane-state",
+        {0},
+        {take, one, add, put},
+        {
+            fixed_type(PTIR_DT_U32, {1}),
+            fixed_type(PTIR_DT_U32, {}),
+            fixed_type(PTIR_DT_U32, {1}),
+        });
+    const GeneratedKernelSource generated = emit_fused_region_cuda(
+        "ptir_inactive_lane_state",
+        stage,
+        stage.fused.regions.front());
+    expect(
+        generated.ok &&
+            generated.source.find("channel.committed_cell") !=
+                std::string::npos &&
+            generated.source.find("committed[byte]") != std::string::npos,
+        "inactive generated lanes preserve non-sample channel state");
+}
+
 void run_cross_stage_pending_contract(
     const std::map<std::uint8_t, std::unique_ptr<CompiledKernel>>& kernels) {
     Trace trace;
@@ -1912,6 +1950,20 @@ void run_grouped_fused_greedy(
     logits[2] = 100.0f;
     logits[vocab] = 100.0f;
     DeviceBuffer logits_device = upload_bf16(logits);
+    const std::uint8_t row_valid[lane_count] = {1, 0};
+    DeviceBuffer row_valid_device(sizeof(row_valid));
+    CUDA_OK(cudaMemcpy(
+        row_valid_device.pointer,
+        row_valid,
+        sizeof(row_valid),
+        cudaMemcpyHostToDevice));
+    for (std::uint32_t lane = 0; lane < lane_count; ++lane) {
+        lane_records[lane].sample_output_channel_mask = 0b11;
+        lane_records[lane].token_count = 1;
+        lane_records[lane].row_valid =
+            reinterpret_cast<std::uint64_t>(row_valid_device.pointer);
+        lane_records[lane].row_valid_offset = lane;
+    }
     std::vector<std::uint64_t> intrinsic_bases(lane_count * 7, 0);
     std::vector<std::uint32_t> intrinsic_modes(lane_count * 7, 0);
     std::vector<std::uint32_t> intrinsic_widths(lane_count * 7, 0);
@@ -2089,8 +2141,8 @@ void run_grouped_fused_greedy(
         }
     }
     expect(
-        actual == std::array<std::int32_t, lane_count>{2, 0},
-        "one grouped fused greedy launch matches singleton/Rust lanes");
+        actual == std::array<std::int32_t, lane_count>{2, -1},
+        "inactive grouped greedy lane commits the -1 token sentinel");
 
     const int benchmark_iterations = vocab > 4096 ? 100 : 1000;
     cudaEvent_t start = nullptr;
@@ -2892,6 +2944,7 @@ int main(int argc, char** argv) {
         CU_OK(cuDevicePrimaryCtxRetain(&context, device));
         CU_OK(cuCtxSetCurrent(context));
         validate_direct_argmax_reshape_guard();
+        validate_inactive_lane_state_codegen();
 
         std::vector<Fixture> fixtures;
         for (const auto& entry :

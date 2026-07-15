@@ -7,7 +7,7 @@ use crate::{
     ProgramRegistration,
 };
 
-pub const REMOTE_WIRE_VERSION: u32 = 4;
+pub const REMOTE_WIRE_VERSION: u32 = 5;
 
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

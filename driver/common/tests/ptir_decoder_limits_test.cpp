@@ -14,7 +14,7 @@
 #include "pie_native/ptir/plan.hpp"
 
 static_assert(sizeof(PtirLaneTableHeader) == 16);
-static_assert(sizeof(PtirLaneRecord) == 72);
+static_assert(sizeof(PtirLaneRecord) == 96);
 static_assert(sizeof(PtirLaneChannelSlot) == 32);
 
 namespace {

@@ -1,5 +1,40 @@
 # PTIR Optimizing Compiler Plan
 
+## Rev-2 steering override (2026-07-14)
+
+This section overrides conflicting P2/P3 text below.
+
+- **No device-actuals settlement.** Delete actual-count readback, cursor rewind,
+  per-fire `k-m` reclaim, and extent-range commit/abort. Device `len` is the
+  append truth. A per-WS host integer is only a monotonic containment upper
+  bound; it may drift above actual and resynchronizes only at quiescence.
+- **Arbitrary sentinel slots.** `-1` may occur anywhere. Resolve computes
+  `rank(i) = exclusive_scan(token[i] != -1)` and places valid slot `i` at
+  `len + rank(i)` for both position and KV write. Skips neutralize, commit, and
+  propagate `-1`; there is no prefix-only acceptance contract.
+- **Two states for loop-carried P3.** Loop-carried inputs are on-stream and
+  structurally ready. P3 uses valid/skip only. COMMITTED/RETRY/FAILED handling
+  for host-fed channels moves to P6.
+- **One explicit geometry arity.** Every geometry port is const or in-graph.
+  `attn_working_set(&ws, &len)` is SDK trace-time lowering to explicit Pages,
+  PageIndptr, WSlot, and WOff expressions. Host WS projection and
+  sugar-consistency canonical gates are deleted.
+- **Host-eager containment.** Each fire carries an allowed logical write range
+  `[committed_floor, chain_bound)`. Successors may write below their own
+  submission start when predecessors under-use their envelopes.
+- **No adaptive retracing ladder.** Authors choose max `k` and pad unused slots
+  with `-1`; retracing is only for changing a genuinely bad maximum.
+- **Graph keys shrink, never grow.** P4 moves program variation into device
+  data or outside the graph. The target key is request bucket, token bucket,
+  and model-level variant; invalid rows provide mixed-`k` graph padding.
+- **Metadata uploads are overlap work.** Stage translation/metadata H2D on the
+  existing copy-stream double buffer. Delta shipping is optional long-context
+  optimization after measurement.
+- **Accepted limits.** Independent sequences use one lane per pass and scale
+  through scheduler batching. Multi-lane passes are for cross-lane algorithms.
+  Fork/beam fresh-page leases remain unchanged; in-place rewriting stays on
+  `copy_into`; RS updates remain row-predicated.
+
 Revision 6. Supersedes the previous drafts. Revision 2 fixed six
 architectural decisions up front as contracts, separated grouping from
 fusion, made

@@ -620,24 +620,25 @@ class FixedDecodeUploadArena {
 
 struct DecodeEnvelopeLane {
     std::uint64_t token_source = 0;
-    std::uint64_t kv_len_source = 0;
     std::uint64_t position_source = 0;
-    std::uint64_t token_ready = 0;
-    std::uint64_t kv_len_ready = 0;
-    std::uint64_t position_ready = 0;
-    std::uint64_t pass_commit = 0;
-    std::uint32_t token_index = 0;
+    std::uint32_t token_start = 0;
     std::uint32_t request_index = 0;
-    std::uint32_t derive_position = 0;
+    std::uint32_t source_token_start = 0;
+    std::uint32_t source_position_start = 0;
+    std::uint32_t token_count = 0;
+    std::uint32_t source_page_begin = 0;
+    std::uint32_t source_page_count = 0;
+    std::uint32_t passthrough = 0;
 };
 
 struct DecodeEnvelopeOutputs {
     std::uint32_t* token_ids = nullptr;
     std::uint32_t* position_ids = nullptr;
     std::uint32_t* kv_page_indices = nullptr;
-    const std::uint32_t* kv_page_indptr = nullptr;
+    std::uint32_t* kv_page_indptr = nullptr;
     std::uint32_t* kv_last_page_lens = nullptr;
     std::uint8_t* row_valid = nullptr;
+    std::int32_t* rs_slot_ids = nullptr;
     std::uint32_t dummy_page = 0;
     std::uint32_t page_size = 0;
 };
@@ -646,75 +647,61 @@ __global__ void compose_decode_envelopes(
     const DecodeEnvelopeLane* lanes,
     std::uint32_t lane_count,
     DecodeEnvelopeOutputs output) {
-    const std::uint32_t lane_index =
-        static_cast<std::uint32_t>(blockIdx.x) * blockDim.x +
-        threadIdx.x;
-    if (lane_index >= lane_count) return;
-    const DecodeEnvelopeLane lane = lanes[lane_index];
-    const auto* commit =
-        fixed_decode_pointer<std::uint32_t>(lane.pass_commit);
-    const auto* token_ready =
-        fixed_decode_pointer<std::uint8_t>(lane.token_ready);
-    const auto* kv_len_ready =
-        fixed_decode_pointer<std::uint8_t>(lane.kv_len_ready);
-    const auto* position_ready =
-        fixed_decode_pointer<std::uint8_t>(lane.position_ready);
-    const auto* token =
-        fixed_decode_pointer<std::uint32_t>(lane.token_source);
-    const auto* kv_len_source =
-        fixed_decode_pointer<std::uint32_t>(lane.kv_len_source);
-    const auto* position =
-        fixed_decode_pointer<std::uint32_t>(lane.position_source);
-    bool valid =
-        commit != nullptr && *commit != 0 &&
-        token != nullptr && kv_len_source != nullptr &&
-        (token_ready == nullptr || *token_ready != 0) &&
-        (kv_len_ready == nullptr || *kv_len_ready != 0) &&
-        (position_ready == nullptr || *position_ready != 0);
-    std::uint32_t kv_len = valid ? *kv_len_source : 0;
-    const std::uint32_t page_begin =
-        output.kv_page_indptr[lane.request_index];
-    const std::uint32_t page_end =
-        output.kv_page_indptr[lane.request_index + 1];
-    const std::uint32_t page_count = page_end - page_begin;
-    const std::uint32_t expected_pages =
-        kv_len == 0 || output.page_size == 0
-            ? 0
-            : (kv_len + output.page_size - 1) / output.page_size;
-    const std::uint32_t derived_last_page_len =
-        kv_len == 0 || output.page_size == 0
-            ? 0
-            : ((kv_len - 1) % output.page_size) + 1;
-    const std::uint32_t template_last_page_len =
-        output.kv_last_page_lens[lane.request_index];
-    valid = valid && page_count != 0 &&
-        page_count == expected_pages &&
-        template_last_page_len == derived_last_page_len;
-    if (valid) {
-        output.token_ids[lane.token_index] = *token;
-        if (position != nullptr) {
-            output.position_ids[lane.token_index] = *position;
-        } else if (lane.derive_position != 0) {
-            output.position_ids[lane.token_index] = kv_len - 1;
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    std::uint32_t page_cursor = 0;
+    for (std::uint32_t lane_index = 0;
+         lane_index < lane_count;
+         ++lane_index) {
+        const DecodeEnvelopeLane lane = lanes[lane_index];
+        const std::uint32_t destination_page_begin = page_cursor;
+        if (lane.passthrough != 0) {
+            for (std::uint32_t page = 0;
+                 page < lane.source_page_count;
+                 ++page) {
+                output.kv_page_indices[page_cursor + page] =
+                    output.kv_page_indices[lane.source_page_begin + page];
+            }
+            page_cursor += lane.source_page_count;
+            output.kv_page_indptr[lane.request_index] =
+                destination_page_begin;
+            output.kv_page_indptr[lane.request_index + 1] = page_cursor;
+            continue;
         }
-        output.kv_last_page_lens[lane.request_index] =
-            derived_last_page_len;
-        output.row_valid[lane.token_index] = 1;
-        return;
-    }
 
-    if (commit != nullptr) {
-        *const_cast<std::uint32_t*>(commit) = 0;
+        const auto* tokens =
+            fixed_decode_pointer<std::uint32_t>(lane.token_source);
+        const auto* positions =
+            fixed_decode_pointer<std::uint32_t>(lane.position_source);
+        const std::uint32_t token =
+            tokens[lane.source_token_start];
+        const bool active =
+            token != std::numeric_limits<std::uint32_t>::max();
+        const std::uint32_t output_index = lane.token_start;
+        output.token_ids[output_index] = active ? token : 0;
+        output.position_ids[output_index] =
+            active ? positions[lane.source_position_start] : 0;
+        output.row_valid[output_index] =
+            static_cast<std::uint8_t>(active);
+
+        if (!active) {
+            if (output.rs_slot_ids != nullptr) {
+                output.rs_slot_ids[lane.request_index] = -1;
+            }
+            output.kv_page_indices[page_cursor++] = output.dummy_page;
+            output.kv_last_page_lens[lane.request_index] = 1;
+        } else {
+            for (std::uint32_t page = 0;
+                 page < lane.source_page_count;
+                 ++page) {
+                output.kv_page_indices[page_cursor + page] =
+                    output.kv_page_indices[lane.source_page_begin + page];
+            }
+            page_cursor += lane.source_page_count;
+        }
+        output.kv_page_indptr[lane.request_index] =
+            destination_page_begin;
+        output.kv_page_indptr[lane.request_index + 1] = page_cursor;
     }
-    output.token_ids[lane.token_index] = 0;
-    output.position_ids[lane.token_index] = 0;
-    output.row_valid[lane.token_index] = 0;
-    for (std::uint32_t page = page_begin;
-         page < page_end;
-         ++page) {
-        output.kv_page_indices[page] = output.dummy_page;
-    }
-    output.kv_last_page_lens[lane.request_index] = 1;
 }
 
 class DecodeEnvelopeUploadArena {
@@ -911,6 +898,8 @@ struct StagedLane {
     std::vector<std::uint64_t> logits_bf16_rows;
     std::vector<std::uint64_t> mtp_logits_bf16_rows;
     const std::int32_t* precomputed_argmax = nullptr;
+    const std::uint8_t* row_valid = nullptr;
+    std::uint32_t row_valid_offset = 0;
 };
 
 struct StagedLaunch::State {
@@ -2304,6 +2293,74 @@ bool Dispatch::has_decode_envelopes(
 
 namespace {
 
+std::uint64_t sample_output_channel_mask(
+    const StagedLane& lane,
+    const plan::StagePlan& stage) {
+    if (lane.bound == nullptr || lane.bound->trace == nullptr) return 0;
+    std::optional<std::uint32_t> token_channel;
+    for (const PortBinding& binding : lane.bound->trace->ports) {
+        if (!binding.is_const && binding.port == kPortEmbedTokens) {
+            token_channel = binding.channel;
+            break;
+        }
+    }
+    if (!token_channel.has_value()) return 0;
+
+    std::vector<std::uint32_t> bases(stage.ops.size(), 0);
+    std::uint32_t value_count = 0;
+    for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+        bases[node] = value_count;
+        value_count += stage.ops[node].op.results;
+    }
+    std::vector<std::uint32_t> aliases(value_count);
+    for (std::uint32_t value = 0; value < value_count; ++value) {
+        aliases[value] = value;
+    }
+    auto resolve = [&](std::uint32_t value) {
+        while (value < aliases.size() && aliases[value] != value) {
+            value = aliases[value];
+        }
+        return value;
+    };
+    for (std::size_t node = 0; node < stage.ops.size(); ++node) {
+        const auto& op = stage.ops[node].op;
+        if ((op.tag == PTIR_OP_RESHAPE || op.tag == PTIR_OP_CAST) &&
+            op.results == 1 && !op.args.empty() &&
+            bases[node] < aliases.size() && op.args[0] < aliases.size()) {
+            aliases[bases[node]] = resolve(op.args[0]);
+        }
+    }
+
+    std::unordered_set<std::uint32_t> sampled_values;
+    for (const auto& normalized : stage.ops) {
+        const auto& op = normalized.op;
+        if (op.tag != PTIR_OP_CHAN_PUT || op.chan < 0 ||
+            op.args.empty()) {
+            continue;
+        }
+        const auto local = static_cast<std::size_t>(op.chan);
+        if (local < stage.channel_bindings.size() &&
+            stage.channel_bindings[local] == *token_channel) {
+            sampled_values.insert(resolve(op.args[0]));
+        }
+    }
+
+    std::uint64_t mask = 0;
+    for (const auto& normalized : stage.ops) {
+        const auto& op = normalized.op;
+        if (op.tag != PTIR_OP_CHAN_PUT || op.chan < 0 ||
+            op.args.empty()) {
+            continue;
+        }
+        const auto local = static_cast<std::uint32_t>(op.chan);
+        if (local < 64 &&
+            sampled_values.contains(resolve(op.args[0]))) {
+            mask |= std::uint64_t{1} << local;
+        }
+    }
+    return mask;
+}
+
 GroupedLaneBinding make_staged_binding(
     StagedLane& lane,
     const plan::StagePlan& stage,
@@ -2333,6 +2390,10 @@ GroupedLaneBinding make_staged_binding(
             ? nullptr
             : &lane.mtp_logits_bf16_rows,
         .precomputed_argmax = lane.precomputed_argmax,
+        .sample_output_channel_mask =
+            sample_output_channel_mask(lane, stage),
+        .row_valid = lane.row_valid,
+        .row_valid_offset = lane.row_valid_offset,
         .prior_put_slots = &lane.prior_put_slots,
         .prior_take_slots = &lane.prior_take_slots,
         .commit_slot = lane.snapshot->device,
@@ -2971,7 +3032,9 @@ bool Dispatch::finish(
     std::span<const std::uint32_t> mtp_draft_row_starts,
     std::span<const std::uint32_t> mtp_draft_row_counts,
     std::uint32_t direct_bf16_row_capacity,
-    const std::int32_t* precomputed_argmax) {
+    const std::int32_t* precomputed_argmax,
+    const std::uint8_t* row_valid,
+    std::span<const std::uint32_t> row_valid_offsets) {
     const bool trace_fire_timing = fire_timing::enabled();
     if (trace_fire_timing) {
         fire_timing::ensure_settlement_writer();
@@ -2987,6 +3050,11 @@ bool Dispatch::finish(
     state.view = view;
     state.stream = stream;
     const std::size_t program_count = state.lanes.size();
+    if (row_valid != nullptr &&
+        row_valid_offsets.size() != program_count) {
+        throw std::runtime_error(
+            "PTIR row-valid offsets do not match launched programs");
+    }
     for (std::uint8_t phase :
          {std::uint8_t{PTIR_STAGE_ON_ATTN_PROJ},
           std::uint8_t{PTIR_STAGE_ON_ATTN}}) {
@@ -3026,6 +3094,9 @@ bool Dispatch::finish(
         lane.logits_bf16_rows.clear();
         lane.mtp_logits_bf16_rows.clear();
         lane.precomputed_argmax = nullptr;
+        lane.row_valid = row_valid;
+        lane.row_valid_offset =
+            row_valid == nullptr ? 0 : row_valid_offsets[program];
         if (precomputed_argmax != nullptr &&
             lane.sampled_rows == 1 &&
             lane.logical_vocab == vocab) {
@@ -3464,6 +3535,7 @@ bool Dispatch::enqueue_decode_envelopes(
     const pie_native::LaunchView& view,
     std::span<const std::uint32_t> program_token_starts,
     std::span<const std::uint32_t> program_request_starts,
+    std::span<const std::uint32_t> template_kv_page_indptr,
     const DecodeEnvelopeDeviceBuffers& buffers,
     StagedLaunch& launch) {
     Impl& state = *impl_;
@@ -3472,6 +3544,7 @@ bool Dispatch::enqueue_decode_envelopes(
     if (!staged.active || staged.lanes.size() != programs ||
         program_token_starts.size() != programs ||
         program_request_starts.size() != programs ||
+        template_kv_page_indptr.size() < 2 ||
         buffers.token_ids == nullptr ||
         buffers.position_ids == nullptr ||
         buffers.kv_page_indices == nullptr ||
@@ -3482,8 +3555,22 @@ bool Dispatch::enqueue_decode_envelopes(
         return false;
     }
 
-    std::vector<DecodeEnvelopeLane> lanes;
-    lanes.reserve(programs);
+    std::vector<DecodeEnvelopeLane> lanes(
+        template_kv_page_indptr.size() - 1);
+    for (std::size_t request = 0; request < lanes.size(); ++request) {
+        const std::uint32_t begin =
+            template_kv_page_indptr[request];
+        const std::uint32_t end =
+            template_kv_page_indptr[request + 1];
+        if (end < begin) return false;
+        lanes[request] = DecodeEnvelopeLane{
+            .request_index = static_cast<std::uint32_t>(request),
+            .source_page_begin = begin,
+            .source_page_count = end - begin,
+            .passthrough = 1,
+        };
+    }
+    std::size_t envelope_lanes = 0;
     for (std::size_t program = 0; program < programs; ++program) {
         const std::uint64_t instance_id =
             view.ptir_program_instances.data()[program];
@@ -3497,40 +3584,55 @@ bool Dispatch::enqueue_decode_envelopes(
         }
         if (found->second.trace == nullptr) return false;
         const PortBinding* token = nullptr;
-        const PortBinding* kv_len = nullptr;
         const PortBinding* position = nullptr;
-        bool has_const_position = false;
+        const PortBinding* embed_indptr = nullptr;
         for (const PortBinding& binding :
              found->second.trace->ports) {
-            if (binding.port == kPortPositions &&
-                binding.is_const) {
-                has_const_position = true;
+            if (binding.port == kPortEmbedIndptr &&
+                       binding.is_const) {
+                embed_indptr = &binding;
             } else if (!binding.is_const) {
                 if (binding.port == kPortEmbedTokens) {
                     token = &binding;
-                } else if (binding.port == kPortKvLen) {
-                    kv_len = &binding;
                 } else if (binding.port == kPortPositions) {
                     position = &binding;
                 }
             }
         }
-        if (token == nullptr || kv_len == nullptr) return false;
+        if (token == nullptr) return false;
+        if (token->channel >= found->second.trace->channels.size()) {
+            return false;
+        }
+        const auto& token_shape =
+            found->second.trace->channels[token->channel].type.shape.dims;
+        if (token_shape.size() != 1 || token_shape[0] == 0) return false;
+        std::vector<std::uint32_t> qo_indptr;
+        if (embed_indptr == nullptr) {
+            qo_indptr = {0, token_shape[0]};
+        } else {
+            if (embed_indptr->const_data.size() % sizeof(std::uint32_t) != 0) {
+                return false;
+            }
+            qo_indptr.resize(
+                embed_indptr->const_data.size() / sizeof(std::uint32_t));
+            std::memcpy(
+                qo_indptr.data(),
+                embed_indptr->const_data.data(),
+                embed_indptr->const_data.size());
+        }
+        if (qo_indptr.size() < 2 ||
+            qo_indptr.front() != 0 ||
+            qo_indptr.back() != token_shape[0]) {
+            return false;
+        }
         ChannelView& channel_view =
             found->second.instance->view();
         const auto& pending_slots =
             staged.lanes[program]->prior_put_slots;
-        DecodeEnvelopeLane lane{
-            .pass_commit = reinterpret_cast<std::uintptr_t>(
-                staged.lanes[program]->snapshot->device),
-            .token_index = program_token_starts[program],
-            .request_index = program_request_starts[program],
-            .derive_position = has_const_position ? 0u : 1u,
-        };
+        DecodeEnvelopeLane base{};
         auto bind_source = [&](
                                const PortBinding& binding,
-                               std::uint64_t& source,
-                               std::uint64_t& ready) {
+                               std::uint64_t& source) {
             const std::uint32_t slot =
                 channel_view.slot(binding.channel);
             const bool pending = pending_slots.contains(slot);
@@ -3538,27 +3640,50 @@ bool Dispatch::enqueue_decode_envelopes(
                 pending
                     ? channel_view.pending_cell(binding.channel)
                     : channel_view.committed_cell(binding.channel));
-            ready = pending
-                ? 0
-                : reinterpret_cast<std::uintptr_t>(
-                      channel_view.d_full() +
-                      static_cast<std::size_t>(slot) * kMaxRing +
-                      channel_view.registry()->host_head(slot));
         };
         bind_source(
-            *token, lane.token_source, lane.token_ready);
-        bind_source(
-            *kv_len, lane.kv_len_source, lane.kv_len_ready);
+            *token, base.token_source);
         if (position != nullptr) {
-            bind_source(
-                *position,
-                lane.position_source,
-                lane.position_ready);
-            lane.derive_position = 0;
+            bind_source(*position, base.position_source);
+        } else {
+            base.position_source =
+                reinterpret_cast<std::uintptr_t>(buffers.position_ids);
         }
-        lanes.push_back(lane);
+        for (std::size_t request = 0;
+             request + 1 < qo_indptr.size();
+             ++request) {
+            if (qo_indptr[request + 1] != qo_indptr[request] + 1) {
+                return false;
+            }
+            DecodeEnvelopeLane lane = base;
+            const std::size_t output_request =
+                static_cast<std::size_t>(
+                    program_request_starts[program]) +
+                request;
+            if (output_request >= lanes.size() ||
+                lanes[output_request].passthrough == 0) {
+                return false;
+            }
+            lane.token_start =
+                program_token_starts[program] + qo_indptr[request];
+            lane.request_index =
+                static_cast<std::uint32_t>(output_request);
+            lane.source_token_start = qo_indptr[request];
+            lane.source_position_start = position != nullptr
+                ? qo_indptr[request]
+                : lane.token_start;
+            lane.token_count =
+                qo_indptr[request + 1] - qo_indptr[request];
+            lane.source_page_begin =
+                lanes[output_request].source_page_begin;
+            lane.source_page_count =
+                lanes[output_request].source_page_count;
+            lane.passthrough = 0;
+            lanes[output_request] = lane;
+            ++envelope_lanes;
+        }
     }
-    if (lanes.empty()) return false;
+    if (envelope_lanes == 0) return false;
 
     const DecodeEnvelopeLane* device_lanes =
         state.decode_envelope_upload.upload(lanes, staged.stream);
@@ -3569,13 +3694,11 @@ bool Dispatch::enqueue_decode_envelopes(
         .kv_page_indptr = buffers.kv_page_indptr,
         .kv_last_page_lens = buffers.kv_last_page_lens,
         .row_valid = buffers.row_valid,
+        .rs_slot_ids = buffers.rs_slot_ids,
         .dummy_page = buffers.dummy_page,
         .page_size = buffers.page_size,
     };
-    constexpr std::uint32_t threads = 128;
-    const std::uint32_t blocks = static_cast<std::uint32_t>(
-        (lanes.size() + threads - 1) / threads);
-    compose_decode_envelopes<<<blocks, threads, 0, staged.stream>>>(
+    compose_decode_envelopes<<<1, 1, 0, staged.stream>>>(
         device_lanes,
         static_cast<std::uint32_t>(lanes.size()),
         outputs);
@@ -3584,7 +3707,7 @@ bool Dispatch::enqueue_decode_envelopes(
     {
         std::lock_guard<std::mutex> lock(state.stats_mutex);
         ++state.stats.decode_envelope_batches;
-        state.stats.decode_envelope_lanes += lanes.size();
+        state.stats.decode_envelope_lanes += envelope_lanes;
     }
     return true;
 }
@@ -4168,6 +4291,19 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
                 ++s.stats.structured_mask_dense_fallback;
             } else {
                 ++s.stats.structured_mask_direct;
+            }
+        }
+
+        if (view.ptir_kv_write_lower_bounds.size() == n_prog &&
+            view.ptir_kv_write_upper_bounds.size() == n_prog &&
+            fg.has_write_desc) {
+            const std::uint64_t lower =
+                view.ptir_kv_write_lower_bounds.data()[p];
+            const std::uint64_t upper =
+                view.ptir_kv_write_upper_bounds.data()[p];
+            if (!validate_kv_write_containment(
+                    fg, page_size, lower, upper, err)) {
+                return false;
             }
         }
 

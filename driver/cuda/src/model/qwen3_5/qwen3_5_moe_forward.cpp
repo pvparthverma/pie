@@ -24,6 +24,7 @@
 #include "kernels/residual_add.hpp"
 #include "kernels/rmsnorm.hpp"
 #include "kernels/rope.hpp"
+#include "kernels/slab_scatter.hpp"
 #include "kernels/swiglu.hpp"
 #include "kernels/topk_softmax.hpp"
 #include "ops/attention_flashinfer.hpp"
@@ -706,27 +707,30 @@ void linear_attn_body(
                                 linear_idx,
                                 static_cast<int>(
                                     rs_buffer_slot_ids_h[s0 + j])));
-                        CUDA_CHECK(cudaMemcpyAsync(
-                            slab,
-                            la.mixed_qkv.data() +
-                                static_cast<std::size_t>(qo0 + tok0) * conv_dim,
+                        launch_copy_if_valid_slot(
+                            reinterpret_cast<const std::uint8_t*>(
+                                la.mixed_qkv.data() +
+                                static_cast<std::size_t>(qo0 + tok0) * conv_dim),
+                            reinterpret_cast<std::uint8_t*>(slab),
                             static_cast<std::size_t>(count) * conv_dim *
                                 sizeof(std::uint16_t),
-                            cudaMemcpyDeviceToDevice, stream));
-                        CUDA_CHECK(cudaMemcpyAsync(
-                            slab + slab_a,
-                            la.a.data() +
-                                static_cast<std::size_t>(qo0 + tok0) * V_h,
+                            slot_ids_d, r, stream);
+                        launch_copy_if_valid_slot(
+                            reinterpret_cast<const std::uint8_t*>(
+                                la.a.data() +
+                                static_cast<std::size_t>(qo0 + tok0) * V_h),
+                            reinterpret_cast<std::uint8_t*>(slab + slab_a),
                             static_cast<std::size_t>(count) * V_h *
                                 sizeof(std::uint16_t),
-                            cudaMemcpyDeviceToDevice, stream));
-                        CUDA_CHECK(cudaMemcpyAsync(
-                            slab + slab_b,
-                            la.b.data() +
-                                static_cast<std::size_t>(qo0 + tok0) * V_h,
+                            slot_ids_d, r, stream);
+                        launch_copy_if_valid_slot(
+                            reinterpret_cast<const std::uint8_t*>(
+                                la.b.data() +
+                                static_cast<std::size_t>(qo0 + tok0) * V_h),
+                            reinterpret_cast<std::uint8_t*>(slab + slab_b),
                             static_cast<std::size_t>(count) * V_h *
                                 sizeof(std::uint16_t),
-                            cudaMemcpyDeviceToDevice, stream));
+                            slot_ids_d, r, stream);
                     }
                 }
             }
@@ -1127,6 +1131,7 @@ void full_attn_body(
     const std::uint32_t* kv_page_indptr_h,
     const std::uint32_t* w_page_d,
     const std::uint32_t* w_off_d,
+    const std::uint8_t* row_valid_d,
     bool has_write_desc,
     ops::CublasHandle& cublas, cudaStream_t stream)
 {
@@ -1186,7 +1191,7 @@ void full_attn_body(
     if (has_write_desc) {
         kernels::launch_write_kv_explicit_bf16(
             kv_view, ws.k.data(), ws.v.data(),
-            w_page_d, w_off_d, N, stream);
+            w_page_d, w_off_d, N, stream, row_valid_d);
     } else {
         kernels::launch_write_kv_to_pages(
             kv_view, ws.k.data(), ws.v.data(),
@@ -1769,10 +1774,12 @@ void qwen3_5_moe_forward_paged(
     const std::int32_t* /*mask_indptr_d*/,
     const std::uint32_t* w_page_d,
     const std::uint32_t* w_off_d,
+    const std::uint8_t* row_valid_d,
     bool has_write_desc,
     const std::int32_t* slot_ids_h,
     const std::uint8_t* is_fresh_h,
     const std::int32_t* slot_ids_d,
+    const std::uint8_t* is_fresh_d,
     const std::int32_t* logit_row_indices_d,
     int num_logit_rows,
     const std::int32_t* commit_advance_gather,
@@ -1835,9 +1842,18 @@ void qwen3_5_moe_forward_paged(
         !(commit_advance && !rs_buffer_fold) &&
         !rs_buffer_write) {
         if (slot_ids_h != nullptr && is_fresh_h != nullptr) {
-            for (int r = 0; r < R; ++r) {
-                if (is_fresh_h[r]) {
-                    state_cache.reset_slot(slot_ids_h[r], stream);
+            if (std::any_of(is_fresh_h, is_fresh_h + R, [](auto fresh) {
+                    return fresh != 0;
+                })) {
+                if (slot_ids_d != nullptr && is_fresh_d != nullptr) {
+                    state_cache.reset_slots_if_fresh(
+                        slot_ids_d, is_fresh_d, R, stream);
+                } else {
+                    for (int r = 0; r < R; ++r) {
+                        if (is_fresh_h[r]) {
+                            state_cache.reset_slot(slot_ids_h[r], stream);
+                        }
+                    }
                 }
             }
         } else if (!is_pure_decode) {
@@ -1932,7 +1948,7 @@ void qwen3_5_moe_forward_paged(
                     N, num_requests,
                     positions, qo_indptr, kv_page_indices, kv_page_indptr,
                     kv_last_page_lens, qo_indptr_h, kv_page_indptr_h,
-                    w_page_d, w_off_d, has_write_desc,
+                    w_page_d, w_off_d, row_valid_d, has_write_desc,
                     cublas, stream);
             });
         }

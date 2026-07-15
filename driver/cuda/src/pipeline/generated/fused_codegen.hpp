@@ -12,7 +12,7 @@
 
 namespace pie_cuda_driver::pipeline::generated {
 
-inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 12;
+inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 15;
 
 inline bool validate_generated_region(
     const pie_native::ptir::plan::StagePlan& stage,
@@ -207,7 +207,6 @@ inline GeneratedKernelSource emit_fused_region_cuda(
         analyze_direct_argmax(stage, region, bases);
     const auto& direct_argmax_intrinsic = direct_argmax.intrinsic;
     const auto& direct_argmax_skipped = direct_argmax.skipped;
-
     std::ostringstream source;
     source << singleton_runtime_cuda_source() << R"PTIR_CUDA(
 
@@ -233,6 +232,10 @@ struct PtirLaneRecord {
   m1_u64 rng_state;
   m1_u64 commit_slot;
   m1_u64 active_row_mask;
+  m1_u64 sample_output_channel_mask;
+  m1_u64 row_valid;
+  m1_u32 row_valid_offset;
+  m1_u32 reserved0;
 };
 
 struct PtirLaneChannelSlot {
@@ -243,7 +246,7 @@ struct PtirLaneChannelSlot {
 };
 
 static_assert(sizeof(PtirLaneTableHeader) == 16, "lane header ABI");
-static_assert(sizeof(PtirLaneRecord) == 72, "lane record ABI");
+static_assert(sizeof(PtirLaneRecord) == 96, "lane record ABI");
 static_assert(sizeof(PtirLaneChannelSlot) == 32, "lane channel ABI");
 
 __device__ __forceinline__ void ptir_parallel_copy(
@@ -1181,6 +1184,11 @@ extern "C" __global__ void )PTIR_CUDA"
     if (threadIdx.x == 0u) *commit = 0u;
     return;
   }
+  const m1_u8* lane_row_valid =
+      reinterpret_cast<const m1_u8*>(lane.row_valid);
+  const bool lane_active =
+      lane_row_valid == nullptr ||
+      lane_row_valid[lane.row_valid_offset] != 0u;
   __shared__ M1Status status;
   if (threadIdx.x == 0u)
     status = M1Status{1u, 0u, 0u, 0u};
@@ -1305,11 +1313,47 @@ extern "C" __global__ void )PTIR_CUDA"
                 << "      if (threadIdx.x == 0u) m1_fault(&status, "
                 << unsigned(op.tag) << "u);\n"
                 << "    } else {\n"
+                << "      const bool sample_output = "
+                   "(lane.sample_output_channel_mask & (1ull << "
+                << static_cast<std::uint32_t>(op.chan) << "u)) != 0ull;\n"
+                << "      const m1_u8* committed = "
+                   "reinterpret_cast<const m1_u8*>("
+                   "channel.committed_cell);\n"
+                << "      const m1_u32 element_bytes = "
+                   "input.dtype == 3u ? 1u : 4u;\n"
+                << "      m1_u32 elements_per_validity_row = 0u;\n"
+                << "      if (lane.token_count != 0u) {\n"
+                << "        if (input.rows == lane.token_count) "
+                   "elements_per_validity_row = input.last;\n"
+                << "        else if (input.len == lane.token_count) "
+                   "elements_per_validity_row = 1u;\n"
+                << "      }\n"
                 << "      for (m1_u32 byte = threadIdx.x; "
-                   "byte < p.sink_bytes; byte += blockDim.x)\n"
-                << "        " << o0
-                << "[byte] = byte < logical_bytes ? (" << a0
-                << ")[byte] : 0u;\n"
+                   "byte < p.sink_bytes; byte += blockDim.x) {\n"
+                << "        if (byte >= logical_bytes) {\n"
+                << "          " << o0 << "[byte] = 0u;\n"
+                << "          continue;\n"
+                << "        }\n"
+                << "        bool row_active = lane_active;\n"
+                << "        if (lane_row_valid != nullptr && "
+                   "elements_per_validity_row != 0u) {\n"
+                << "          const m1_u32 element = byte / element_bytes;\n"
+                << "          const m1_u32 row = "
+                   "element / elements_per_validity_row;\n"
+                << "          if (row < lane.token_count) "
+                   "row_active = lane_row_valid["
+                   "lane.row_valid_offset + row] != 0u;\n"
+                << "        }\n"
+                << "        if (row_active) " << o0 << "[byte] = (" << a0
+                << ")[byte];\n"
+                << "        else if (sample_output) " << o0
+                << "[byte] = 0xffu;\n"
+                << "        else if (committed != nullptr) " << o0
+                << "[byte] = committed[byte];\n"
+                << "        else if (threadIdx.x == 0u) "
+                   "m1_fault(&status, "
+                << unsigned(op.tag) << "u);\n"
+                << "      }\n"
                 << "    }\n";
         } else if (op.tag == PTIR_OP_INTRINSIC_VAL) {
             if (op.intr == PTIR_INTR_LAYER ||

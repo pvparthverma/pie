@@ -19,7 +19,11 @@ pub(crate) fn request_capacity_usage(req: &PendingRequest, page_size: u32) -> Re
         .max(req.request.rs_slot_ids.len())
         .max(1);
     let forward_tokens = input_tokens;
-    let page_refs = req.physical_page_ids.len();
+    let page_refs = if req.request.qo_indptr.len() > 2 && !req.request.kv_page_indices.is_empty() {
+        req.request.kv_page_indices.len()
+    } else {
+        req.physical_page_ids.len()
+    };
     let _ = page_size;
 
     RequestCapacityUsage {
@@ -112,6 +116,10 @@ pub(crate) fn build_batch_request(
             && !req.request.has_user_mask
             && req.request.token_ids.len() <= 1
     });
+    let use_kv_write_bounds = requests.iter().any(|req| {
+        !req.request.kv_write_lower_bounds.is_empty()
+            || !req.request.kv_write_upper_bounds.is_empty()
+    });
     crate::probe_fire!(stats.fire.execute.batch_build_us, {
         let mut batch_req = wire::new_batched_forward_request_with_capacity(requests.len());
         let mut instance_ids = Vec::with_capacity(requests.len());
@@ -124,9 +132,8 @@ pub(crate) fn build_batch_request(
         let mut channel_expected_tail = Vec::new();
         let mut channel_ticket_indptr = Vec::with_capacity(requests.len() + 1);
         channel_ticket_indptr.push(0);
-        // Batched fires contribute exactly one wire request row each (a
-        // device-geometry fire's row is an empty placeholder).
-        let program_row_indptr: Vec<u32> = (0..=requests.len() as u32).collect();
+        let mut program_row_indptr = Vec::with_capacity(requests.len() + 1);
+        program_row_indptr.push(0);
         for req in requests {
             instance_ids.push(req.instance_id);
             terminal_cells.push(req.completion.terminal_cell_ptr());
@@ -139,11 +146,31 @@ pub(crate) fn build_batch_request(
                 page_size,
                 elide_decode_masks,
             );
+            if use_kv_write_bounds {
+                match (
+                    req.request.kv_write_lower_bounds.as_slice(),
+                    req.request.kv_write_upper_bounds.as_slice(),
+                ) {
+                    ([], []) => {
+                        batch_req.kv_write_lower_bounds.push(0);
+                        batch_req.kv_write_upper_bounds.push(u32::MAX);
+                    }
+                    ([lower], [upper]) => {
+                        batch_req.kv_write_lower_bounds.push(*lower);
+                        batch_req.kv_write_upper_bounds.push(*upper);
+                    }
+                    _ => panic!("per-fire KV containment bounds must be empty or scalar"),
+                }
+            }
             kv_translation.extend(req.request.kv_translation.iter().copied());
             kv_translation_indptr.push(kv_translation.len() as u32);
             channel_expected_head.extend(req.request.channel_expected_head.iter().copied());
             channel_expected_tail.extend(req.request.channel_expected_tail.iter().copied());
             channel_ticket_indptr.push(channel_expected_head.len() as u32);
+            program_row_indptr.push(
+                program_row_indptr.last().copied().unwrap_or(0)
+                    + req.wire_row_count().max(1) as u32,
+            );
         }
         LaunchSubmission {
             plan: batch_req,
@@ -260,7 +287,7 @@ mod tests {
         two_lane.kv_page_indices = vec![3, 4];
         two_lane.kv_page_indptr = vec![0, 1, 2];
         two_lane.kv_last_page_lens = vec![1, 1];
-        two_lane.sampling_indices = vec![0, 1];
+        two_lane.sampling_indices = vec![0, 0];
         two_lane.sampling_indptr = vec![0, 1, 2];
         two_lane.mask_indptr = vec![0, 0, 0];
         two_lane.rs_slot_ids = vec![17, 23];
@@ -280,5 +307,96 @@ mod tests {
             sub.plan.rs_slot_flags,
             vec![crate::driver::RS_FLAG_RESET, 0]
         );
+    }
+
+    #[test]
+    fn multi_row_submission_cobatches_without_collapsing_csrs() {
+        let mut two_lane = wire_decode(11, 3);
+        two_lane.token_ids = vec![11, 22];
+        two_lane.position_ids = vec![0, 0];
+        two_lane.qo_indptr = vec![0, 1, 2];
+        two_lane.kv_page_indices = vec![3, 4];
+        two_lane.kv_page_indptr = vec![0, 1, 2];
+        two_lane.kv_last_page_lens = vec![1, 1];
+        two_lane.sampling_indices = vec![0, 0];
+        two_lane.sampling_indptr = vec![0, 1, 2];
+        two_lane.mask_indptr = vec![0, 0, 0];
+        two_lane.rs_slot_ids = vec![17, 23];
+        two_lane.rs_slot_flags = vec![crate::driver::RS_FLAG_RESET, 0];
+
+        let mut requests = [
+            pending(two_lane, 9, false),
+            pending(wire_decode(33, 5), 10, false),
+        ];
+        let sub = build_batch_request(&mut requests, 16, &SchedulerStats::default());
+
+        assert_eq!(sub.program_row_indptr, vec![0, 2, 3]);
+        assert_eq!(sub.plan.qo_indptr, vec![0, 1, 2, 3]);
+        assert_eq!(sub.plan.kv_page_indptr, vec![0, 1, 2, 3]);
+        assert_eq!(sub.plan.sampling_indptr, vec![0, 1, 2, 3]);
+        assert_eq!(sub.plan.sampling_indices, vec![0, 0, 0]);
+        assert_eq!(sub.plan.rs_slot_ids, vec![17, 23]);
+        assert_eq!(sub.plan.image_indptr, vec![0, 0, 0, 0]);
+        assert_eq!(sub.plan.audio_indptr, vec![0, 0, 0, 0]);
+        assert_eq!(sub.plan.embed_block_indptr, vec![0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn device_resolved_multitoken_geometry_skips_placeholder_mask_trim() {
+        let mut request = wire_decode(11, 3);
+        request.token_ids = vec![11, 0, 0, 0];
+        request.position_ids = vec![0; 4];
+        request.qo_indptr = vec![0, 4];
+        request.kv_page_indices = vec![3, 4, 5];
+        request.kv_page_indptr = vec![0, 3];
+        request.kv_last_page_lens = vec![6];
+        request.sampling_indices = vec![0, 1, 2, 3];
+        request.sampling_indptr = vec![0, 4];
+        request.single_token_mode = false;
+        request.device_resolved_geometry = true;
+
+        let mut requests = [pending(request, 12, false)];
+        let sub = build_batch_request(&mut requests, 16, &SchedulerStats::default());
+        assert_eq!(sub.plan.kv_page_indices, vec![3, 4, 5]);
+        assert!(sub.plan.masks.is_empty());
+    }
+
+    #[test]
+    fn deferred_multi_row_geometry_cobatches_as_zero_kv_spans() {
+        let mut plan = wire_decode(11, 3);
+        plan.token_ids = vec![11, u32::MAX];
+        plan.position_ids = vec![0, 0];
+        plan.qo_indptr = vec![0, 1, 2];
+        plan.kv_page_indices.clear();
+        plan.kv_page_indptr.clear();
+        plan.kv_last_page_lens.clear();
+        plan.sampling_indices = vec![0, 0];
+        plan.sampling_indptr = vec![0, 1, 2];
+        plan.mask_indptr = vec![0, 0, 0];
+        plan.device_resolved_geometry = true;
+        plan.kv_write_lower_bounds = vec![7];
+        plan.kv_write_upper_bounds = vec![15];
+        let mut requests = [pending(plan.clone(), 20, false), pending(plan, 21, false)];
+
+        let sub = build_batch_request(&mut requests, 16, &SchedulerStats::default());
+        assert_eq!(sub.program_row_indptr, vec![0, 2, 4]);
+        assert_eq!(sub.plan.kv_page_indices, Vec::<u32>::new());
+        assert_eq!(sub.plan.kv_page_indptr, vec![0, 0, 0, 0, 0]);
+        assert_eq!(sub.plan.kv_last_page_lens, vec![0, 0, 0, 0]);
+        assert_eq!(sub.plan.kv_write_lower_bounds, vec![7, 7]);
+        assert_eq!(sub.plan.kv_write_upper_bounds, vec![15, 15]);
+    }
+
+    #[test]
+    fn mixed_batches_fill_unbounded_containment_entries() {
+        let plain = wire_decode(11, 3);
+        let mut bounded = wire_decode(22, 4);
+        bounded.kv_write_lower_bounds = vec![7];
+        bounded.kv_write_upper_bounds = vec![9];
+        let mut requests = [pending(plain, 20, false), pending(bounded, 21, false)];
+
+        let sub = build_batch_request(&mut requests, 16, &SchedulerStats::default());
+        assert_eq!(sub.plan.kv_write_lower_bounds, vec![0, 7]);
+        assert_eq!(sub.plan.kv_write_upper_bounds, vec![u32::MAX, 9]);
     }
 }

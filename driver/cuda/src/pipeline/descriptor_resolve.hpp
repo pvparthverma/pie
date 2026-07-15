@@ -172,6 +172,28 @@ inline bool resolve_fire_geometry(const Trace& trace, ChannelView& view,
         ch[pb.port] = pb.channel;
         has[pb.port] = true;
     }
+    for (const PortBinding& pb : trace.ports) {
+        if (!pb.is_const) continue;
+        const auto values = detail::as_u32(pb.const_data);
+        switch (pb.port) {
+            case kPortEmbedTokens: out.token_ids = values; break;
+            case kPortEmbedIndptr: out.qo_indptr = values; break;
+            case kPortPositions: out.position_ids = values; break;
+            case kPortPages:
+                out.kv_page_indices = values;
+                out.has_kv_family = true;
+                break;
+            case kPortPageIndptr: out.kv_page_indptr = values; break;
+            case kPortKvLen:
+                for (std::uint32_t len : values) {
+                    out.kv_last_page_lens.push_back(
+                        last_page_len(len, page_size));
+                }
+                break;
+            case kPortReadout: out.sampling_indices = values; break;
+            default: break;
+        }
+    }
 
     // -- token family --
     if (has[kPortEmbedTokens]) {
@@ -189,7 +211,7 @@ inline bool resolve_fire_geometry(const Trace& trace, ChannelView& view,
                 view, ch[kPortEmbedIndptr], b, err, pending_slots,
                 cached_cells)) return false;
         out.qo_indptr = detail::as_u32(b);
-    } else {
+    } else if (out.qo_indptr.empty()) {
         out.qo_indptr = {0, nnz};  // one lane over all tokens
     }
     const std::size_t lanes = out.qo_indptr.size() > 0 ? out.qo_indptr.size() - 1 : 0;
@@ -200,7 +222,7 @@ inline bool resolve_fire_geometry(const Trace& trace, ChannelView& view,
                 view, ch[kPortPositions], b, err, pending_slots,
                 cached_cells)) return false;
         out.position_ids = detail::as_u32(b);
-    } else {
+    } else if (out.position_ids.empty()) {
         out.position_ids.resize(nnz);
         for (std::uint32_t i = 0; i < nnz; ++i) out.position_ids[i] = i;
     }
@@ -219,11 +241,31 @@ inline bool resolve_fire_geometry(const Trace& trace, ChannelView& view,
                 view, ch[kPortPages], b, err, pending_slots,
                 cached_cells)) return false;
         out.kv_page_indices = detail::as_u32(b);
-        // CSR-prefix: trim the fixed-shape data port to page_indptr's last entry.
         if (!out.kv_page_indptr.empty()) {
-            const std::uint32_t nnz_pages = out.kv_page_indptr.back();
-            if (nnz_pages <= out.kv_page_indices.size())
-                out.kv_page_indices.resize(nnz_pages);
+            const auto& dims =
+                trace.channels[ch[kPortPages]].type.shape.dims;
+            if (dims.size() == 2 && dims[0] == lanes) {
+                std::vector<std::uint32_t> packed;
+                packed.reserve(out.kv_page_indptr.back());
+                for (std::size_t lane = 0; lane < lanes; ++lane) {
+                    const std::uint32_t count =
+                        out.kv_page_indptr[lane + 1] -
+                        out.kv_page_indptr[lane];
+                    if (count > dims[1]) return false;
+                    const std::size_t begin = lane * dims[1];
+                    packed.insert(
+                        packed.end(),
+                        out.kv_page_indices.begin() + begin,
+                        out.kv_page_indices.begin() + begin + count);
+                }
+                out.kv_page_indices = std::move(packed);
+            } else {
+                const std::uint32_t nnz_pages =
+                    out.kv_page_indptr.back();
+                if (nnz_pages <= out.kv_page_indices.size()) {
+                    out.kv_page_indices.resize(nnz_pages);
+                }
+            }
         }
         out.has_kv_family = true;
     }
@@ -237,18 +279,35 @@ inline bool resolve_fire_geometry(const Trace& trace, ChannelView& view,
     }
 
     // -- read-out --
+    std::vector<std::uint32_t> readout = out.sampling_indices;
     if (has[kPortReadout]) {
         std::vector<std::uint8_t> b;
         if (!detail::read_port_cell(
                 view, ch[kPortReadout], b, err, pending_slots,
                 cached_cells)) return false;
-        out.sampling_indices = detail::as_u32(b);
-        out.sampling_indptr = {0, static_cast<std::uint32_t>(out.sampling_indices.size())};
-    } else {
-        out.sampling_indptr.push_back(0);
+        readout = detail::as_u32(b);
+    }
+    out.sampling_indices.clear();
+    out.sampling_indptr.clear();
+    out.sampling_indptr.push_back(0);
+    if (readout.empty()) {
         for (std::size_t lane = 0; lane < lanes; ++lane) {
             if (out.qo_indptr[lane + 1] > out.qo_indptr[lane]) {
-                out.sampling_indices.push_back(out.qo_indptr[lane + 1] - 1);
+                out.sampling_indices.push_back(
+                    out.qo_indptr[lane + 1] -
+                    out.qo_indptr[lane] - 1);
+            }
+            out.sampling_indptr.push_back(
+                static_cast<std::uint32_t>(out.sampling_indices.size()));
+        }
+    } else {
+        for (std::size_t lane = 0; lane < lanes; ++lane) {
+            const std::uint32_t begin = out.qo_indptr[lane];
+            const std::uint32_t end = out.qo_indptr[lane + 1];
+            for (std::uint32_t index : readout) {
+                if (index >= begin && index < end) {
+                    out.sampling_indices.push_back(index - begin);
+                }
             }
             out.sampling_indptr.push_back(
                 static_cast<std::uint32_t>(out.sampling_indices.size()));

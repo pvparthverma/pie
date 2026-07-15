@@ -14,7 +14,7 @@ enum PtirExternDir : uint8_t { PTIR_EXTERN_IMPORT = 0, PTIR_EXTERN_EXPORT = 1 };
 
 #define PTIR_COMPILER_VERSION 3
 #define PTIR_REGION_PLAN_VERSION 4
-#define PTIR_LANE_TABLE_ABI_VERSION 2
+#define PTIR_LANE_TABLE_ABI_VERSION 3
 
 enum PtirSymbolicExtent : uint8_t {
 PTIR_EXTENT_KV_LEN = 0,
@@ -64,6 +64,10 @@ uint32_t channel_slot_offset;
 uint64_t rng_state;
 uint64_t commit_slot;
 uint64_t active_row_mask;
+uint64_t sample_output_channel_mask;
+uint64_t row_valid;
+uint32_t row_valid_offset;
+uint32_t reserved0;
 } PtirLaneRecord;
 
 typedef struct PtirLaneChannelSlot {

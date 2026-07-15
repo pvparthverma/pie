@@ -168,11 +168,11 @@ pub struct ForwardPass {
     /// models — GDN, Mamba2), in resolved forward-request order. Empty for
     /// pure-attention models.
     pub rs_ws: Vec<u32>,
-    /// The bound ws's committed token length — the growing cursor threaded
-    /// into [`crate::pipeline::fire::kv::prepare`]. Advances OPTIMISTICALLY at
-    /// submit (run-ahead: fire t+1 prepares against t's post-state); a failed
-    /// fire fails the whole pass (`failed`) rather than rewinding the cursor.
+    /// Monotonic host containment bound. It advances by the declared envelope
+    /// at submit and may drift above device-carried actual len.
     pub committed_tokens: u32,
+    /// Stable lower containment floor for this pass's append chain.
+    pub containment_floor: Option<u32>,
     /// Set when a fire of this pass failed: further submits error with the
     /// root cause (the KV cursor and device channel state are unspecified
     /// after a failed fire — the guest builds a fresh pass).
@@ -910,6 +910,7 @@ mod tests {
                 kv_ws: 0,
                 rs_ws: Vec::new(),
                 committed_tokens: 0,
+                containment_floor: None,
                 failed: None,
                 devgeo: None,
                 canonical_kv: false,

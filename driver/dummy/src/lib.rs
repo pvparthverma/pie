@@ -10,11 +10,11 @@ use anyhow::{Result, anyhow, bail, ensure};
 use pie_driver_abi::{
     DeviceFacts, DriverCapabilities, ModelLoadDesc, PIE_CHANNEL_DTYPE_ACT, PIE_CHANNEL_DTYPE_BOOL,
     PIE_CHANNEL_DTYPE_F32, PIE_CHANNEL_DTYPE_I32, PIE_CHANNEL_DTYPE_U32, PIE_CHANNEL_EXTERN_NONE,
-    PIE_GEOMETRY_CLASS_HOST,
-    PIE_TERMINAL_OUTCOME_FAILED, PIE_TERMINAL_OUTCOME_RETRY, PIE_TERMINAL_OUTCOME_SUCCESS,
-    PieBytes, PieChannelDesc, PieChannelEndpointBinding, PieChannelValueDescSlice, PieCompletion,
-    PieEncodeDesc, PieInstanceBinding, PieInstanceDesc, PieKvCopyDesc, PieLaunchDesc,
-    PiePoolResizeDesc, PieProgramDesc, PieRuntimeCallbacks, PieStateCopyDesc, PieTerminalCell,
+    PIE_GEOMETRY_CLASS_DECODE_ENVELOPE, PIE_GEOMETRY_CLASS_HOST, PIE_TERMINAL_OUTCOME_FAILED,
+    PIE_TERMINAL_OUTCOME_RETRY, PIE_TERMINAL_OUTCOME_SUCCESS, PieBytes, PieChannelDesc,
+    PieChannelEndpointBinding, PieChannelValueDescSlice, PieCompletion, PieEncodeDesc,
+    PieInstanceBinding, PieInstanceDesc, PieKvCopyDesc, PieLaunchDesc, PiePoolResizeDesc,
+    PieProgramDesc, PieRuntimeCallbacks, PieStateCopyDesc, PieTerminalCell,
     PieTerminalCellPtrSlice, PieU32Slice, PieU64Slice, validate_channel_desc, validate_completion,
     validate_encode_desc, validate_instance_desc, validate_kv_copy_desc, validate_launch_desc,
     validate_pool_resize_desc, validate_program_desc, validate_state_copy_desc,
@@ -41,6 +41,8 @@ pub struct LaunchObservation {
     pub kv_page_indices: Vec<u32>,
     pub kv_page_indptr: Vec<u32>,
     pub kv_last_page_lens: Vec<u32>,
+    pub kv_translation: Vec<u32>,
+    pub kv_translation_indptr: Vec<u32>,
 }
 
 /// Synchronous observer invoked on the launch path for every accepted launch
@@ -289,7 +291,7 @@ impl DummyDriver {
                 has_mtp_logits: options.has_mtp_logits,
                 has_mtp_drafts: options.has_mtp_drafts,
                 has_value_head: options.has_value_head,
-                device_geometry_port_mask: 0,
+                device_geometry_port_mask: pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS,
                 max_forward_tokens: options.max_forward_tokens,
                 max_forward_requests: options.max_forward_requests,
                 max_page_refs: options.max_page_refs,
@@ -523,7 +525,10 @@ impl DummyDriver {
             "bind requires a nonzero pacing wait id"
         );
         ensure!(
-            desc.geometry_class == PIE_GEOMETRY_CLASS_HOST,
+            matches!(
+                desc.geometry_class,
+                PIE_GEOMETRY_CLASS_HOST | PIE_GEOMETRY_CLASS_DECODE_ENVELOPE
+            ),
             "dummy driver does not support geometry class {}",
             desc.geometry_class
         );
@@ -728,6 +733,11 @@ impl DummyDriver {
                 kv_last_page_lens: copy_u32_slice(
                     desc.kv_last_page_lens,
                     "launch.kv_last_page_lens",
+                )?,
+                kv_translation: copy_u32_slice(desc.kv_translation, "launch.kv_translation")?,
+                kv_translation_indptr: copy_u32_slice(
+                    desc.kv_translation_indptr,
+                    "launch.kv_translation_indptr",
                 )?,
             };
             (observer.0)(&observation);

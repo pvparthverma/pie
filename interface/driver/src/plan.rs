@@ -54,6 +54,8 @@ pub struct LaunchPlan {
     pub sampling_indptr: Vec<u32>,
     pub context_ids: Vec<u64>,
     pub single_token_mode: bool,
+    #[serde(skip)]
+    pub device_resolved_geometry: bool,
     pub has_user_mask: bool,
     pub image_indptr: Vec<u32>,
     pub image_grids: Vec<u32>,
@@ -77,6 +79,8 @@ pub struct LaunchPlan {
     pub kv_len: Vec<u32>,
     pub kv_len_device: Vec<u64>,
     pub kv_translation: Vec<u32>,
+    pub kv_write_lower_bounds: Vec<u32>,
+    pub kv_write_upper_bounds: Vec<u32>,
     pub kv_translation_version: u64,
     pub channel_expected_head: Vec<u64>,
     pub channel_expected_tail: Vec<u64>,

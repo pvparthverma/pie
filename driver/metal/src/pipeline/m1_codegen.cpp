@@ -39,6 +39,10 @@ struct M1LaneRecord {
   ulong rng_state;
   ulong commit_slot;
   ulong active_row_mask;
+  ulong sample_output_channel_mask;
+  ulong row_valid;
+  uint row_valid_offset;
+  uint reserved0;
 };
 struct M1LaneChannelSlot {
   ulong committed_cell;
@@ -74,6 +78,10 @@ struct M3LaneRecord {
   ulong rng_state;
   ulong commit_slot;
   ulong active_row_mask;
+  ulong sample_output_channel_mask;
+  ulong row_valid;
+  uint row_valid_offset;
+  uint reserved0;
 };
 struct M3LaneChannelSlot {
   ulong committed_cell;

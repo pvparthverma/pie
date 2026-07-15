@@ -1393,6 +1393,7 @@ void nemotron_h_forward_paged(
     const std::int32_t* slot_ids_h,
     const std::uint8_t* is_fresh_h,
     const std::int32_t* slot_ids_d,
+    const std::uint8_t* is_fresh_d,
     const std::int32_t* logit_row_indices_d,
     int num_logit_rows)
 {
@@ -1404,9 +1405,18 @@ void nemotron_h_forward_paged(
     profile.begin(N, R, is_pure_decode, fwd_cfg.tp_comm ? fwd_cfg.tp_comm->rank() : 0, stream);
 
     if (slot_ids_h != nullptr && is_fresh_h != nullptr) {
-        for (int r = 0; r < R; ++r) {
-            if (is_fresh_h[r]) {
-                state_cache.reset_slot(slot_ids_h[r], stream);
+        if (std::any_of(is_fresh_h, is_fresh_h + R, [](auto fresh) {
+                return fresh != 0;
+            })) {
+            if (slot_ids_d != nullptr && is_fresh_d != nullptr) {
+                state_cache.reset_slots_if_fresh(
+                    slot_ids_d, is_fresh_d, R, stream);
+            } else {
+                for (int r = 0; r < R; ++r) {
+                    if (is_fresh_h[r]) {
+                        state_cache.reset_slot(slot_ids_h[r], stream);
+                    }
+                }
             }
         }
     } else if (!is_pure_decode) {

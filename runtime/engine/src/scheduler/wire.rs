@@ -301,10 +301,10 @@ pub fn append_request_with_options(
     page_size: u32,
     elide_decode_masks: bool,
 ) {
-    assert!(
-        req.qo_indptr.len().saturating_sub(1) <= 1 && req.rs_slot_ids.len() <= 1,
-        "multi-row launches must bypass row-collapsing wire append and remain intact"
-    );
+    if req.qo_indptr.len().saturating_sub(1) > 1 {
+        append_multi_row_request(batch, req, physical_page_ids, last_page_len, page_size);
+        return;
+    }
     // Row offset of this request's tokens within the batch — image anchor rows
     // shift by this when merged (captured before extending `token_ids`).
     let row_base = batch.token_ids.len() as u32;
@@ -312,10 +312,11 @@ pub fn append_request_with_options(
     batch.token_ids.extend(&req.token_ids);
     batch.position_ids.extend(&req.position_ids);
 
-    let elide_decode_mask = elide_decode_masks
-        && req.single_token_mode
-        && !req.has_user_mask
-        && req.token_ids.len() <= 1;
+    let elide_decode_mask = req.device_resolved_geometry
+        || (elide_decode_masks
+            && req.single_token_mode
+            && !req.has_user_mask
+            && req.token_ids.len() <= 1);
 
     let synthesized_masks;
     let decoded_masks;
@@ -396,6 +397,169 @@ pub fn append_request_with_options(
         batch.mask_indptr.push(batch.masks.len() as u32);
     } else {
         emit_attention_masks(batch, masks, trim.as_ref());
+    }
+
+    fn append_multi_row_request(
+        batch: &mut crate::driver::LaunchPlan,
+        req: &crate::driver::LaunchPlan,
+        physical_page_ids: &[PhysicalPageId],
+        fallback_last_page_len: u32,
+        page_size: u32,
+    ) {
+        let rows = req.qo_indptr.len() - 1;
+        assert_eq!(
+            req.qo_indptr[0], 0,
+            "multi-row query CSR must start at zero"
+        );
+        assert_eq!(
+            req.qo_indptr[rows] as usize,
+            req.token_ids.len(),
+            "multi-row query CSR must cover every token"
+        );
+        assert_eq!(
+            req.position_ids.len(),
+            req.token_ids.len(),
+            "multi-row positions must cover every token"
+        );
+        let deferred_geometry = req.device_resolved_geometry && req.kv_page_indptr.is_empty();
+        if !deferred_geometry {
+            assert_eq!(
+                req.kv_page_indptr.len(),
+                rows + 1,
+                "multi-row KV CSR must cover every row"
+            );
+        }
+        assert_eq!(
+            req.sampling_indptr.len(),
+            rows + 1,
+            "multi-row sampling CSR must cover every row"
+        );
+
+        let token_base = batch.token_ids.len() as u32;
+        batch.token_ids.extend(&req.token_ids);
+        batch.position_ids.extend(&req.position_ids);
+        for &boundary in req.qo_indptr.iter().skip(1) {
+            batch.qo_indptr.push(token_base + boundary);
+        }
+
+        if deferred_geometry {
+            for _ in 0..rows {
+                batch
+                    .kv_page_indptr
+                    .push(batch.kv_page_indices.len() as u32);
+                batch.kv_last_page_lens.push(0);
+                batch.kv_len.push(0);
+            }
+        } else {
+            let pages = if req.kv_page_indices.is_empty() {
+                physical_page_ids
+            } else {
+                req.kv_page_indices.as_slice()
+            };
+            assert_eq!(
+                req.kv_page_indptr.last().copied().unwrap_or(0) as usize,
+                pages.len(),
+                "multi-row KV CSR must cover every page"
+            );
+            let page_base = batch.kv_page_indices.len() as u32;
+            batch.kv_page_indices.extend(pages);
+            for &boundary in req.kv_page_indptr.iter().skip(1) {
+                batch.kv_page_indptr.push(page_base + boundary);
+            }
+            for row in 0..rows {
+                let page_count = req.kv_page_indptr[row + 1] - req.kv_page_indptr[row];
+                let last = req
+                    .kv_last_page_lens
+                    .get(row)
+                    .copied()
+                    .unwrap_or(fallback_last_page_len);
+                batch.kv_last_page_lens.push(last);
+                batch.kv_len.push(if page_count == 0 {
+                    0
+                } else {
+                    (page_count - 1) * page_size + last
+                });
+            }
+        }
+
+        let sample_base = batch.sampling_indices.len() as u32;
+        for row in 0..rows {
+            let begin = req.sampling_indptr[row] as usize;
+            let end = req.sampling_indptr[row + 1] as usize;
+            let row_len = req.qo_indptr[row + 1] - req.qo_indptr[row];
+            for &index in &req.sampling_indices[begin..end] {
+                assert!(index < row_len, "multi-row sampling index exceeds its row");
+                batch.sampling_indices.push(index);
+            }
+            batch
+                .sampling_indptr
+                .push(sample_base + batch.sampling_indices.len() as u32 - sample_base);
+        }
+
+        if req.mask_indptr.len() == rows + 1 {
+            let mask_base = batch.masks.len() as u32;
+            batch.masks.extend(req.masks.iter().cloned());
+            for &boundary in req.mask_indptr.iter().skip(1) {
+                batch.mask_indptr.push(mask_base + boundary);
+            }
+        } else {
+            assert!(req.masks.is_empty(), "multi-row masks require a row CSR");
+            for _ in 0..rows {
+                batch.mask_indptr.push(batch.masks.len() as u32);
+            }
+        }
+
+        assert!(
+            req.rs_slot_ids.is_empty() || req.rs_slot_ids.len() == rows,
+            "multi-row RS slots must align with rows"
+        );
+        assert!(
+            req.rs_slot_flags.is_empty() || req.rs_slot_flags.len() == rows,
+            "multi-row RS flags must align with rows"
+        );
+        batch.rs_slot_ids.extend(&req.rs_slot_ids);
+        batch.rs_slot_flags.extend(&req.rs_slot_flags);
+        batch.rs_fold_lens.extend(&req.rs_fold_lens);
+        if req.rs_buffer_slot_indptr.len() == rows + 1 {
+            let buffer_base = batch.rs_buffer_slot_ids.len() as u32;
+            batch.rs_buffer_slot_ids.extend(&req.rs_buffer_slot_ids);
+            for &boundary in req.rs_buffer_slot_indptr.iter().skip(1) {
+                batch.rs_buffer_slot_indptr.push(buffer_base + boundary);
+            }
+        } else {
+            assert!(
+                req.rs_buffer_slot_ids.is_empty(),
+                "multi-row RS buffers require a row CSR"
+            );
+            for _ in 0..rows {
+                batch
+                    .rs_buffer_slot_indptr
+                    .push(batch.rs_buffer_slot_ids.len() as u32);
+            }
+        }
+
+        batch.context_ids.extend(&req.context_ids);
+        assert!(
+            req.image_grids.is_empty() && req.audio_features.is_empty(),
+            "multi-row multimodal merge is not supported"
+        );
+        assert!(
+            req.embed_rows.is_empty(),
+            "multi-row embedding merge is not supported"
+        );
+        for _ in 0..rows {
+            batch
+                .image_indptr
+                .push((batch.image_grids.len() / 3) as u32);
+            batch
+                .audio_indptr
+                .push(batch.audio_anchor_rows.len() as u32);
+            batch
+                .embed_block_indptr
+                .push(batch.embed_dtypes.len() as u32);
+        }
+        batch.single_token_mode = false;
+        batch.has_user_mask |= req.has_user_mask;
     }
 
     // Sampling indices.

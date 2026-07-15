@@ -27,10 +27,12 @@ async fn main(_input: String) -> Result<String> {
         prompt.push(0);
     }
     let n = prompt.len() as u32;
+    ws.reserve(n.div_ceil(ws.page_size()).max(1))
+        .map_err(|e| format!("ws.reserve: {e}"))?;
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
 
     let toks = bx(Channel::from(prompt_i32).named("toks"));
-    let klen = bx(Channel::from(vec![n; 1]).named("klen"));
+    let klen = bx(Channel::from(vec![0u32; 1]).named("klen"));
     let entropy_out = bx(Channel::new([1], dtype::f32).named("entropy_out"));
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());

@@ -36,11 +36,13 @@ async fn main(_input: String) -> Result<String> {
         prompt_tokens
     };
     let n = prompt.len() as u32;
+    ws.reserve((n + MAX_TOKENS as u32 + 1).div_ceil(ws.page_size()))
+        .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // ───────────────────────── 1. PREFILL FIRE (N-wide) ─────────────────────
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
     let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let klen_p = bx(Channel::from(vec![n; 1]).named("klen_p"));
+    let klen_p = bx(Channel::from(vec![0u32; 1]).named("klen_p"));
     let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
     let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
 
@@ -76,8 +78,7 @@ async fn main(_input: String) -> Result<String> {
     // ───────────────────────── 2. DECODE LOOP (1-wide) ──────────────────────
     if generated.len() < MAX_TOKENS {
         let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let pos = bx(Channel::from(vec![n; 1]).named("pos"));
-        let klen = bx(Channel::from(vec![n + 1; 1]).named("klen"));
+        let klen = bx(Channel::from(vec![n; 1]).named("klen"));
         let fill = bx(Channel::from(vec![n + 1; 1]).named("fill"));
         let rng = bx(Channel::from(vec![0x51ed_u32, 0]).named("rng"));
         let out = bx(Channel::new([1], dtype::i32).named("out"));
@@ -85,10 +86,10 @@ async fn main(_input: String) -> Result<String> {
 
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(tok_in, lane1);
-        fwd.positions(pos);
         fwd.attn_working_set(ws, klen);
         fwd.epilogue(move || {
             // Takes + compute first, PUTS last (value-id discipline).
+            let _current_len = klen.take();
             let base = fill.take().tensor(); // [1] u32 — position the NEXT fire writes
             let r = rng.take(); // [2] u32 rng state
             let logits = intrinsics::logits(); // [vocab] f32 (single read-out row)
@@ -96,14 +97,12 @@ async fn main(_input: String) -> Result<String> {
             let g = gumbel(&r, [vocab]);
             let t = reduce_argmax(add(scaled, g)); // [1] i32 categorical draw
 
-            let klen_v = add(&base, 1u32);
             let next_free = add(&base, 1u32);
             let r_next = add(&r, iota(2));
 
             tok_in.put(&t);
             out.put(&t);
-            pos.put(&base);
-            klen.put(&klen_v);
+            klen.put(&base);
             fill.put(&next_free);
             rng.put(&r_next);
         });

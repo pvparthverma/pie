@@ -19,9 +19,8 @@
 //! synthetic logits are launch-seeded, so equality only holds on real
 //! hardware).
 //!
-//! CANONICAL means: token embed with a single trace-const lane, KvLen-only
-//! attention (`attn_working_set(&ws, klen)` — no Pages/WSlot/WOff/AttnMask/
-//! Positions ports), token values host-known (seeded channel).
+//! CANONICAL means: token embed with a trace-const envelope, SDK-lowered
+//! explicit geometry from a pre-envelope cursor, and host-known token values.
 
 use inferlet::ptir::prelude::*;
 use inferlet::{Result, model as wit_model};
@@ -39,8 +38,10 @@ fn bx<T>(v: T) -> &'static T {
 /// before returning, so the runtime's drop-time retention runs.
 async fn round(tokens: &[i32], tag: &str) -> std::result::Result<i32, String> {
     let ws = WorkingSet::new();
+    ws.reserve(N.div_ceil(PAGE_T))
+        .map_err(|e| format!("{tag} ws.reserve: {e}"))?;
     let toks = bx(Channel::from(tokens.to_vec()).named("toks")); // [N] i32, seeded
-    let klen = bx(Channel::from(vec![N; 1]).named("klen")); // [1] total kv len
+    let klen = bx(Channel::from(vec![0u32; 1]).named("klen"));
     let out = bx(Channel::new([1], dtype::i32).named("out"));
 
     let fwd: ForwardPass<'static> = ForwardPass::new();
@@ -69,10 +70,12 @@ async fn round(tokens: &[i32], tag: &str) -> std::result::Result<i32, String> {
 /// it isolates graft correctness from full-vs-chunked kernel numerics.
 async fn round_chunked(tokens: &[i32], tag: &str) -> std::result::Result<i32, String> {
     let ws = WorkingSet::new();
+    ws.reserve(N.div_ceil(PAGE_T))
+        .map_err(|e| format!("{tag} ws.reserve: {e}"))?;
     let k = PAGE_T as usize;
 
     let toks_a = bx(Channel::from(tokens[..k].to_vec()).named("toks_a"));
-    let klen_a = bx(Channel::from(vec![PAGE_T; 1]).named("klen_a"));
+    let klen_a = bx(Channel::from(vec![0u32; 1]).named("klen_a"));
     let sink = bx(Channel::new([1], dtype::i32).named("sink"));
     let fwd_a: ForwardPass<'static> = ForwardPass::new();
     fwd_a.embed(toks_a, Tensor::constant(vec![0u32, PAGE_T]));
@@ -92,7 +95,7 @@ async fn round_chunked(tokens: &[i32], tag: &str) -> std::result::Result<i32, St
         .map_err(|e| format!("{tag} sink.take: {e}"))?;
 
     let toks_b = bx(Channel::from(tokens[k..].to_vec()).named("toks_b"));
-    let klen_b = bx(Channel::from(vec![N; 1]).named("klen_b"));
+    let klen_b = bx(Channel::from(vec![PAGE_T; 1]).named("klen_b"));
     let out = bx(Channel::new([1], dtype::i32).named("out_b"));
     let fwd_b: ForwardPass<'static> = ForwardPass::new();
     fwd_b.embed(toks_b, Tensor::constant(vec![0u32, N - PAGE_T]));

@@ -11,8 +11,8 @@
 //! fire, and the GDN forward writes it in-forward).
 //!
 //! Same greedy-argmax epilogue + KV/attn geometry sugar as `generate`
-//! (`attn_working_set(&ws, &klen)` — the host derives + projects the KV
-//! pages); the only addition is the RS working set binding, gated on
+//! (`attn_working_set(&ws, &klen)` lowers the pre-envelope cursor into explicit
+//! device geometry); the only addition is the RS working set binding, gated on
 //! `rs.state_size() > 0` (pure-attention models skip it entirely and behave
 //! like `generate`). Input: an optional token budget (default 5), e.g. `"24"`.
 //!
@@ -28,8 +28,8 @@
 //! `fork()`, which this inferlet never calls) — NOT off ForwardPass identity —
 //! so reusing one bound decode pass still resets exactly once (the prefill's
 //! first RS write) and continues in-place on every subsequent resubmit.
-//! `pos`/`klen`/`fill` device-loop-carry the growing absolute RoPE position +
-//! attended KV length across every fire (the `isolatedtopp`/`mirostat` split).
+//! `klen` carries the pre-envelope cursor and `fill` computes its successor
+//! across every fire (the `isolatedtopp`/`mirostat` split).
 
 use inferlet::ptir::prelude::*;
 use inferlet::{Result, model as wit_model};
@@ -67,12 +67,14 @@ async fn main(input: String) -> Result<String> {
     let prompt = wit_model::encode("hello world");
     let prompt: Vec<u32> = if prompt.is_empty() { vec![0] } else { prompt };
     let n = prompt.len() as u32;
+    ws.reserve((n + max_tokens as u32 + 1).div_ceil(ws.page_size()))
+        .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // ───────────────────────── 1. PREFILL FIRE (N-wide) ─────────────────────
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
     let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
     let embed_indptr_p = Tensor::constant(vec![0u32, n]);
-    let klen_p = bx(Channel::from(vec![n; 1]).named("klen_p"));
+    let klen_p = bx(Channel::from(vec![0u32; 1]).named("klen_p"));
     let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
 
     let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
@@ -103,8 +105,7 @@ async fn main(input: String) -> Result<String> {
     // ───────────────────────── 2. DECODE LOOP (1-wide) ──────────────────────
     if generated.len() < max_tokens {
         let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let pos = bx(Channel::from(vec![n; 1]).named("pos"));
-        let klen = bx(Channel::from(vec![n + 1; 1]).named("klen"));
+        let klen = bx(Channel::from(vec![n; 1]).named("klen"));
         let fill = bx(Channel::from(vec![n + 1; 1]).named("fill"));
         let out = bx(Channel::new([1], dtype::i32).named("out"));
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
@@ -117,23 +118,21 @@ async fn main(input: String) -> Result<String> {
         // is correct across all of this pass's resubmits.
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(tok_in, lane1);
-        fwd.positions(pos);
         fwd.attn_working_set(ws, klen);
         if has_rs {
             fwd.rs_working_set(rs);
         }
         fwd.epilogue(move || {
             // Takes + compute first, PUTS last (value-id discipline).
+            let _current_len = klen.take();
             let base = fill.take().tensor(); // [1] u32 — position the NEXT fire writes
             let t = reduce_argmax(intrinsics::logits()); // [1] i32 greedy token
 
-            let klen_v = add(&base, 1u32);
             let next_free = add(&base, 1u32);
 
             tok_in.put(&t);
             out.put(&t);
-            pos.put(&base);
-            klen.put(&klen_v);
+            klen.put(&base);
             fill.put(&next_free);
         });
 

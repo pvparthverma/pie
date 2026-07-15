@@ -265,6 +265,8 @@ impl<'a> LaunchDescBorrow<'a> {
             kv_translation: u32_slice(&submission.kv_translation),
             kv_translation_indptr: u32_slice(&submission.kv_translation_indptr),
             ptir_program_row_indptr: u32_slice(&submission.program_row_indptr),
+            ptir_kv_write_lower_bounds: u32_slice(&plan.kv_write_lower_bounds),
+            ptir_kv_write_upper_bounds: u32_slice(&plan.kv_write_upper_bounds),
             logical_fire_ids: u64_slice(&submission.logical_fire_ids),
             channel_expected_head: u64_slice(&submission.channel_expected_head),
             channel_expected_tail: u64_slice(&submission.channel_expected_tail),

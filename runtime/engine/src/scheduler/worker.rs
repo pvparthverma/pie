@@ -217,7 +217,8 @@ impl PendingRequest {
     }
 
     fn requires_solo_submission(&self) -> bool {
-        (self.prebuilt && self.pipeline_id.is_none()) || self.preserves_inner_rows()
+        (self.prebuilt && self.pipeline_id.is_none())
+            || (self.preserves_inner_rows() && self.request.qo_indptr.last().copied() == Some(0))
     }
 }
 
@@ -3752,7 +3753,7 @@ mod tests {
     }
 
     #[test]
-    fn tracked_multi_row_prebuilt_request_remains_solo() {
+    fn unresolved_multi_row_prebuilt_request_remains_solo() {
         let mut launch = dummy_launch();
         launch.qo_indptr = vec![0, 0, 0];
         let request = PendingRequest::direct(

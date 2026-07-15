@@ -83,6 +83,10 @@ typedef struct PtirLaneRecord {\n\
   uint64_t rng_state;\n\
   uint64_t commit_slot;\n\
   uint64_t active_row_mask;\n\
+  uint64_t sample_output_channel_mask;\n\
+  uint64_t row_valid;\n\
+  uint32_t row_valid_offset;\n\
+  uint32_t reserved0;\n\
 } PtirLaneRecord;\n\n\
 typedef struct PtirLaneChannelSlot {\n\
   uint64_t committed_cell;\n\

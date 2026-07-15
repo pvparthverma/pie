@@ -25,11 +25,19 @@ pub trait Behavior: Send + Sync + 'static {
 /// `observe_launch` synchronously on the launch path.
 pub fn launch_observer(behavior: Arc<dyn Behavior>) -> pie_driver_dummy_lib::LaunchObserver {
     pie_driver_dummy_lib::LaunchObserver(Arc::new(move |obs| {
+        let (kv_page_indices, kv_page_indptr) = if obs.kv_translation.is_empty() {
+            (obs.kv_page_indices.clone(), obs.kv_page_indptr.clone())
+        } else {
+            (
+                obs.kv_translation.clone(),
+                obs.kv_translation_indptr.clone(),
+            )
+        };
         let plan = LaunchPlan {
             token_ids: obs.token_ids.clone(),
             qo_indptr: obs.qo_indptr.clone(),
-            kv_page_indices: obs.kv_page_indices.clone(),
-            kv_page_indptr: obs.kv_page_indptr.clone(),
+            kv_page_indices,
+            kv_page_indptr,
             kv_last_page_lens: obs.kv_last_page_lens.clone(),
             ..LaunchPlan::default()
         };
@@ -212,7 +220,7 @@ fn register_dummy_driver(
         DriverSpec {
             num_kv_pages,
             limits,
-            device_geometry_port_mask: 0,
+            device_geometry_port_mask: pie_driver_abi::CUDA_DECODE_ENVELOPE_PORTS,
         },
         backend,
     );

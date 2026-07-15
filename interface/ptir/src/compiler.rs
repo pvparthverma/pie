@@ -17,7 +17,7 @@ use crate::validate::BoundTrace;
 
 pub const COMPILER_VERSION: u16 = 3;
 pub const REGION_PLAN_VERSION: u16 = 4;
-pub const LANE_TABLE_ABI_VERSION: u32 = 2;
+pub const LANE_TABLE_ABI_VERSION: u32 = 3;
 
 const SIGNATURE_MAGIC: [u8; 4] = *b"PTSG";
 const PLAN_MAGIC: [u8; 4] = *b"PTRP";
@@ -346,6 +346,13 @@ pub struct LaneRecord {
     /// Optional device bitset for active rows in a ragged lane; zero means all
     /// `logits_row_count` rows are active.
     pub active_row_mask: u64,
+    /// Stage-local channel bits whose puts publish the sampled token value.
+    pub sample_output_channel_mask: u64,
+    /// Optional device byte mask for model rows. `row_valid_offset` selects the
+    /// first row belonging to this program.
+    pub row_valid: u64,
+    pub row_valid_offset: u32,
+    pub reserved0: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -3107,7 +3114,7 @@ mod tests {
     #[test]
     fn lane_layout_is_stable() {
         assert_eq!(core::mem::size_of::<LaneTableHeader>(), 16);
-        assert_eq!(core::mem::size_of::<LaneRecord>(), 72);
+        assert_eq!(core::mem::size_of::<LaneRecord>(), 96);
         assert_eq!(core::mem::size_of::<LaneChannelSlot>(), 32);
         let key = ExecutableCacheKey {
             backend: BackendKind::Cuda,

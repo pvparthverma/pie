@@ -49,6 +49,9 @@ struct GroupedLaneBinding {
     const std::vector<std::uint64_t>* logits_bf16_rows = nullptr;
     const std::vector<std::uint64_t>* mtp_logits_bf16_rows = nullptr;
     const std::int32_t* precomputed_argmax = nullptr;
+    std::uint64_t sample_output_channel_mask = 0;
+    const std::uint8_t* row_valid = nullptr;
+    std::uint32_t row_valid_offset = 0;
     const std::uint32_t* row_seeds = nullptr;
     // Launch-scoped staged execution overlays. A stage reads a channel written
     // by an earlier stage from its pending cell, and readiness treats prior
@@ -4539,6 +4542,12 @@ class GroupedTier0Executor {
                 binding.logits_row_count >= 64
                     ? std::numeric_limits<std::uint64_t>::max()
                     : ((std::uint64_t{1} << binding.logits_row_count) - 1);
+            record.sample_output_channel_mask =
+                binding.sample_output_channel_mask;
+            record.row_valid = reinterpret_cast<std::uint64_t>(
+                binding.row_valid);
+            record.row_valid_offset = binding.row_valid_offset;
+            record.reserved0 = 0;
 
             for (std::uint32_t local = 0; local < channel_count; ++local) {
                 const std::uint32_t dense =

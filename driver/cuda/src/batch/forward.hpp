@@ -132,6 +132,7 @@ struct ForwardFn {
         const std::int32_t*  slot_ids_h           = nullptr;
         const std::uint8_t*  is_fresh_h            = nullptr;
         const std::int32_t*  slot_ids_d           = nullptr;
+        const std::uint8_t*  is_fresh_d           = nullptr;
         const std::uint8_t*  rs_slot_flags_h      = nullptr;
 
         // Optional: logit row gather indices (for compact-logit modes)

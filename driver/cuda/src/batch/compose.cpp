@@ -1353,14 +1353,17 @@ void handle_fire_batch(
             pi.row_valid.data(), 1,
             static_cast<std::size_t>(forward_N),
             cublas.stream()));
-        if (composed_ready &&
-            engine.dispatch->has_decode_envelopes(
-                dispatch_view)) {
+        const bool has_decode_envelopes = composed_ready &&
+            engine.dispatch->has_decode_envelopes(dispatch_view);
+        if (has_decode_envelopes) {
             if (engine.graph_pad_page < 0 ||
                 !engine.dispatch->enqueue_decode_envelopes(
                 dispatch_view,
                 program_token_starts,
                 composed.prog_request_starts,
+                std::span<const std::uint32_t>(
+                    h_kvpp_forward,
+                    static_cast<std::size_t>(forward_R) + 1),
                 pipeline::DecodeEnvelopeDeviceBuffers{
                     .token_ids = pi.tokens.data(),
                     .position_ids = pi.positions.data(),
@@ -1369,6 +1372,8 @@ void handle_fire_batch(
                     .kv_last_page_lens =
                         pi.kv_last_page_lens.data(),
                     .row_valid = pi.row_valid.data(),
+                    .rs_slot_ids =
+                        use_slots ? pi.slot_ids.data() : nullptr,
                     .dummy_page = static_cast<std::uint32_t>(
                         engine.graph_pad_page),
                     .page_size = static_cast<std::uint32_t>(
@@ -1607,7 +1612,9 @@ void handle_fire_batch(
             precompute_greedy_argmax
                 ? reinterpret_cast<const std::int32_t*>(
                       pi.sampled.data())
-                : nullptr);
+                : nullptr,
+            pi.row_valid.data(),
+            program_token_starts);
         if (dbg_fire) {
             dbg_ft.settlement_enqueue_end = clock::now();
         }

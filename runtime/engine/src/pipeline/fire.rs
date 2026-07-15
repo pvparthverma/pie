@@ -527,6 +527,7 @@ pub async fn submit_pass<C: FireContext>(
             canonical_evidence,
             dense_mask,
             accesses,
+            decode_envelope,
         ) = {
             let p = ctx.resources().get_mut(&fwd)?;
             if let Some(e) = &p.failed {
@@ -538,21 +539,17 @@ pub async fn submit_pass<C: FireContext>(
                 envelope.template(&p.instance.program.bound.container)
             } else {
                 p.instance
-                    .fire_geometry(
-                        crate::pipeline::program::model_profile().page_size,
-                    )
+                    .fire_geometry(crate::pipeline::program::model_profile().page_size)
             };
             let geometry = match geometry_result {
                 Ok(geometry) => geometry,
                 Err(error) => {
-                    return Ok(Err(format!(
-                        "pipeline: fire geometry: {error:?}"
-                    )));
+                    return Ok(Err(format!("pipeline: fire geometry: {error:?}")));
                 }
             };
             let is_decode_envelope = p.decode_envelope.is_some();
-            let canonical_evidence =
-                (!is_decode_envelope).then(|| {
+            let canonical_evidence = (!is_decode_envelope)
+                .then(|| {
                     kv::canonical_fire_evidence(
                         p.canonical_kv,
                         &p.instance.program.bound.container,
@@ -560,7 +557,8 @@ pub async fn submit_pass<C: FireContext>(
                         &p.instance.seeds,
                         p.fired_once,
                     )
-                }).flatten();
+                })
+                .flatten();
             let accesses = p.instance.program.channel_accesses.clone();
             (
                 geometry,
@@ -575,15 +573,14 @@ pub async fn submit_pass<C: FireContext>(
                 canonical_evidence,
                 p.dense_mask,
                 accesses,
+                p.decode_envelope.clone(),
             )
         };
         let mut req = crate::driver::LaunchPlan::default();
         geometry.apply_to(&mut req);
+        req.device_resolved_geometry = decode_envelope.is_some();
         req.single_token_mode = req.token_ids.len() + 1 == req.qo_indptr.len()
-            && req
-                .qo_indptr
-                .windows(2)
-                .all(|lane| lane[1] - lane[0] == 1);
+            && req.qo_indptr.windows(2).all(|lane| lane[1] - lane[0] == 1);
         // A dense device mask (AttnMask channel) marks the fire
         // mask-carrying: the scheduler batches it SOLO (the composed
         // multi-program batch does not merge dense device masks — v1
@@ -630,9 +627,8 @@ pub async fn submit_pass<C: FireContext>(
         req.rs_slot_ids = rs_slot_ids;
         req.rs_slot_flags = rs_slot_flags;
 
-        // Mapping allocation is deferred, but extent order is not: publish the
-        // submitted token extent now so another pass sharing this WS cannot
-        // prepare over it before this fire reaches dispatch.
+        // Monotonic containment bound only. It never rolls back or claims
+        // actual token extent; device-carried len remains the append truth.
         let committed_floor = match {
             let kv = stores.kv.lock().unwrap();
             kv.visible_token_len(ws.id, ws.page_size)
@@ -643,18 +639,18 @@ pub async fn submit_pass<C: FireContext>(
                 return Ok(Err(format!("pipeline: KV visible token extent: {error}")));
             }
         };
-        let extent_reservation = match ws.reserve_token_extent(
+        let token_bound_start = match ws.advance_token_bound(
             u64::from(committed_tokens),
             committed_floor,
             new_tokens.len() as u64,
         ) {
-            Ok(reservation) => reservation,
+            Ok(bound) => bound,
             Err(error) => {
                 abort_rs_transactions(&stores, rstxns);
                 return Ok(Err(format!("pipeline: KV working set: {error}")));
             }
         };
-        let committed_tokens = match u32::try_from(extent_reservation.start_token()) {
+        let committed_tokens = match u32::try_from(token_bound_start) {
             Ok(cursor) => cursor,
             Err(_) => {
                 abort_rs_transactions(&stores, rstxns);
@@ -668,6 +664,21 @@ pub async fn submit_pass<C: FireContext>(
                 return Ok(Err("pipeline: KV token cursor exceeds u32".to_string()));
             }
         };
+        if decode_envelope.is_some() {
+            let floor = match u32::try_from(committed_floor) {
+                Ok(floor) => floor,
+                Err(_) => {
+                    abort_rs_transactions(&stores, rstxns);
+                    return Ok(Err("pipeline: KV containment floor exceeds u32".to_string()));
+                }
+            };
+            let floor = {
+                let pass = ctx.resources().get_mut(&fwd)?;
+                *pass.containment_floor.get_or_insert(floor)
+            };
+            req.kv_write_lower_bounds = vec![floor];
+            req.kv_write_upper_bounds = vec![reserved_end];
+        }
         // Canonical gate, fire-time half: hash under the host-verified token
         // values only when they cover this fire's full-context append.
         let hash_tokens: Option<Vec<u32>> = canonical_evidence.and_then(|(toks, kv_len)| {
@@ -997,7 +1008,6 @@ pub async fn submit_pass<C: FireContext>(
             return Ok(Err(reason));
         }
         ticket_reservation.commit();
-        extent_reservation.commit();
 
         // Optimistic cursor advance: the NEXT submit prepares against this
         // fire's post-state (the run-ahead overlap). A failed fire fails

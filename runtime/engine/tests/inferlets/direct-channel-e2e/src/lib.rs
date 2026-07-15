@@ -14,7 +14,7 @@ async fn main(_input: String) -> Result<String> {
         .map_err(|error| format!("ws.reserve: {error}"))?;
 
     let token = bx(Channel::from(vec![1i32]).named("token"));
-    let klen = bx(Channel::from(vec![1u32]).named("klen"));
+    let klen = bx(Channel::from(vec![0u32]).named("klen"));
     let state = bx(Channel::from(vec![41u32]).named("state"));
     let increment = bx(Channel::writer([1], dtype::u32).named("late_increment"));
     let out = bx(Channel::new([1], dtype::u32).named("out"));

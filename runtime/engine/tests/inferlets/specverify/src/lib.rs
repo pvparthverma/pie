@@ -85,7 +85,7 @@ async fn verify_window(prompt: &[u32], k: u32, draft: &[i32]) -> Result<(Vec<i32
     // Seeded inputs (single fire: the host geometry prefill reads seeds) +
     // terminal [k]-Token reader outputs.
     let toks = bx(Channel::from(input_toks).named("toks"));
-    let klen = bx(Channel::from(vec![n]).named("klen"));
+    let klen = bx(Channel::from(vec![0u32]).named("klen"));
     let draft_ch = bx(Channel::from(draft.to_vec()).named("draft"));
     let target_out = bx(Channel::new([k], dtype::i32).named("target_out"));
     let verify_out = bx(Channel::new([k], dtype::i32).named("verify_out"));

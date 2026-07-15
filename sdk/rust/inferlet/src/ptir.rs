@@ -524,9 +524,190 @@ pub struct ForwardPass<'a> {
 struct ForwardInner<'a> {
     ports: Vec<PortSpec>,
     stages: Vec<(Stage, StageClosure<'a>)>,
+    auto_geometry: Option<AutoGeometry>,
+    pending_geometry: Option<PendingGeometry>,
     working_sets: Vec<Rc<KvWorkingSet>>,
     rs_working_sets: Vec<Rc<crate::working_set::RsWorkingSet>>,
     bound: Option<Rc<wit::ForwardPass>>,
+}
+
+struct PendingGeometry {
+    len: DslChannel,
+    page_count: u32,
+    page_size: u32,
+}
+
+struct AutoGeometry {
+    tokens: DslChannel,
+    len: DslChannel,
+    positions: DslChannel,
+    pages: DslChannel,
+    page_indptr: DslChannel,
+    kv_len: DslChannel,
+    w_slot: DslChannel,
+    w_off: DslChannel,
+    token_count: u32,
+    page_count: u32,
+    page_size: u32,
+    token_dtype: DType,
+}
+
+impl AutoGeometry {
+    fn trace(&self) {
+        self.positions.take();
+        self.pages.take();
+        self.page_indptr.take();
+        self.kv_len.take();
+        self.w_slot.take();
+        self.w_off.take();
+        self.kv_len.take();
+
+        let tokens = self.tokens.read().tensor();
+        let base_len = self.len.read().tensor();
+        let sentinel = match self.token_dtype {
+            DType::I32 => Tensor::constant(-1i32),
+            DType::U32 => Tensor::constant(u32::MAX),
+            _ => unreachable!("embed tokens are integer"),
+        };
+        let valid = ne(&tokens, &sentinel);
+        let valid_u32 = cast(&valid, DType::U32);
+        let valid_f32 = cast(&valid, DType::F32);
+        let rank = cast(sub(cumsum(&valid_f32), &valid_f32), DType::U32);
+        let base = broadcast(&base_len, [self.token_count]);
+        let positions = add(&base, &rank);
+        let write_len = add(&positions, &valid_u32);
+        let page_counts = div(add(&write_len, self.page_size - 1), self.page_size);
+        let cumulative_pages = cast(cumsum(cast(&page_counts, DType::F32)), DType::U32);
+        let page_indptr = scatter_set(
+            Tensor::constant(vec![0u32; self.token_count as usize + 1]),
+            add(iota(self.token_count), 1u32),
+            cumulative_pages,
+        );
+        let pages = broadcast(
+            reshape(iota(self.page_count), [1, self.page_count]),
+            [self.token_count, self.page_count],
+        );
+
+        self.positions.put(positions);
+        self.pages.put(pages);
+        self.page_indptr.put(page_indptr);
+        self.kv_len.put(write_len);
+        self.w_slot.put(div(add(&base, &rank), self.page_size));
+        self.w_off.put(rem(add(base, rank), self.page_size));
+    }
+}
+
+impl ForwardInner<'_> {
+    fn materialize_geometry(&mut self) {
+        let Some(pending) = self.pending_geometry.take() else {
+            return;
+        };
+        let already_explicit = self.ports.iter().any(|spec| {
+            matches!(
+                spec,
+                PortSpec::Channel(Port::Pages | Port::PageIndptr | Port::WSlot | Port::WOff, _,)
+                    | PortSpec::Const(Port::PageIndptr, _)
+            )
+        });
+        if already_explicit {
+            if !self
+                .ports
+                .iter()
+                .any(|spec| matches!(spec, PortSpec::Channel(Port::KvLen, _)))
+            {
+                self.ports.push(PortSpec::Channel(Port::KvLen, pending.len));
+            }
+            return;
+        }
+        self.lower_explicit_geometry(pending.len, pending.page_count, pending.page_size);
+    }
+
+    fn lower_explicit_geometry(&mut self, len: DslChannel, page_count: u32, page_size: u32) {
+        let tokens = self
+            .ports
+            .iter()
+            .find_map(|spec| match spec {
+                PortSpec::Channel(Port::EmbedTokens, channel) => Some(channel.clone()),
+                _ => None,
+            })
+            .expect("embed must be bound before attn_working_set");
+        let token_count = tokens.shape().numel() as u32;
+        let token_dtype = tokens.dtype();
+        assert!(token_count > 0, "embed token envelope must be non-empty");
+        assert_eq!(
+            len.shape().numel(),
+            1,
+            "lowered attention len must be one scalar sequence cursor"
+        );
+        let positions =
+            Channel::from(vec![0u32; token_count as usize]).named("__geometry_positions");
+        let pages = Channel::from_shaped(
+            [token_count, page_count],
+            vec![0u32; (token_count * page_count) as usize],
+        )
+        .named("__geometry_pages");
+        let page_indptr =
+            Channel::from(vec![0u32; token_count as usize + 1]).named("__geometry_page_indptr");
+        let kv_len = Channel::from(vec![0u32; token_count as usize]).named("__geometry_kv_len");
+        let w_slot = Channel::from(vec![0u32; token_count as usize]).named("__geometry_w_slot");
+        let w_off = Channel::from(vec![0u32; token_count as usize]).named("__geometry_w_off");
+        if !self
+            .ports
+            .iter()
+            .any(|spec| matches!(spec, PortSpec::Const(Port::Readout, _)))
+        {
+            self.ports.push(PortSpec::Const(
+                Port::Readout,
+                Tensor::constant(vec![token_count - 1]),
+            ));
+        }
+
+        self.ports.retain(|spec| {
+            !matches!(
+                spec,
+                PortSpec::Const(Port::EmbedIndptr, _)
+                    | PortSpec::Channel(
+                        Port::Positions
+                            | Port::Pages
+                            | Port::PageIndptr
+                            | Port::KvLen
+                            | Port::WSlot
+                            | Port::WOff,
+                        _,
+                    )
+            )
+        });
+        self.ports.push(PortSpec::Const(
+            Port::EmbedIndptr,
+            Tensor::constant((0..=token_count).collect::<Vec<_>>()),
+        ));
+        self.ports
+            .push(PortSpec::Channel(Port::Positions, positions.dsl.clone()));
+        self.ports
+            .push(PortSpec::Channel(Port::Pages, pages.dsl.clone()));
+        self.ports
+            .push(PortSpec::Channel(Port::PageIndptr, page_indptr.dsl.clone()));
+        self.ports
+            .push(PortSpec::Channel(Port::KvLen, kv_len.dsl.clone()));
+        self.ports
+            .push(PortSpec::Channel(Port::WSlot, w_slot.dsl.clone()));
+        self.ports
+            .push(PortSpec::Channel(Port::WOff, w_off.dsl.clone()));
+        self.auto_geometry = Some(AutoGeometry {
+            tokens,
+            len,
+            positions: positions.dsl,
+            pages: pages.dsl,
+            page_indptr: page_indptr.dsl,
+            kv_len: kv_len.dsl,
+            w_slot: w_slot.dsl,
+            w_off: w_off.dsl,
+            token_count,
+            page_count,
+            page_size,
+            token_dtype,
+        });
+    }
 }
 
 impl<'a> ForwardPass<'a> {
@@ -535,6 +716,8 @@ impl<'a> ForwardPass<'a> {
             inner: RefCell::new(ForwardInner {
                 ports: Vec::new(),
                 stages: Vec::new(),
+                auto_geometry: None,
+                pending_geometry: None,
                 working_sets: Vec::new(),
                 rs_working_sets: Vec::new(),
                 bound: None,
@@ -572,22 +755,34 @@ impl<'a> ForwardPass<'a> {
     }
 
     /// `attn_working_set(&ws, ..)` — binds attention's memory in one call.
+    /// The `&Channel` form carries the actual token length before this
+    /// envelope; at bind the SDK lowers it to explicit Prologue-produced
+    /// Positions/Pages/PageIndptr/KvLen/WSlot/WOff ports.
     pub fn attn_working_set(&self, ws: &WorkingSet, args: impl AttnWsArgs) {
         let r = args.resolve();
         {
             let mut inner = self.inner.borrow_mut();
-            inner.ports.push(PortSpec::Channel(Port::KvLen, r.kv_len));
             if let Some(p) = r.pages {
+                inner.ports.push(PortSpec::Channel(Port::KvLen, r.kv_len));
                 inner.ports.push(PortSpec::Channel(Port::Pages, p));
-            }
-            if let Some(pi) = r.page_indptr {
-                inner.ports.push(PortSpec::Const(Port::PageIndptr, pi));
-            }
-            if let Some(w) = r.w_slot {
-                inner.ports.push(PortSpec::Channel(Port::WSlot, w));
-            }
-            if let Some(w) = r.w_off {
-                inner.ports.push(PortSpec::Channel(Port::WOff, w));
+                inner.ports.push(PortSpec::Const(
+                    Port::PageIndptr,
+                    r.page_indptr.expect("full geometry has PageIndptr"),
+                ));
+                inner.ports.push(PortSpec::Channel(
+                    Port::WSlot,
+                    r.w_slot.expect("full geometry has WSlot"),
+                ));
+                inner.ports.push(PortSpec::Channel(
+                    Port::WOff,
+                    r.w_off.expect("full geometry has WOff"),
+                ));
+            } else {
+                inner.pending_geometry = Some(PendingGeometry {
+                    len: r.kv_len,
+                    page_count: ws.page_len().max(1),
+                    page_size: ws.page_size(),
+                });
             }
             inner.working_sets.push(ws.kv.clone());
         }
@@ -705,6 +900,7 @@ impl<'a> ForwardPass<'a> {
         if let Some(fp) = &self.inner.borrow().bound {
             return Ok(fp.clone());
         }
+        self.inner.borrow_mut().materialize_geometry();
 
         let fp = {
             let inner = self.inner.borrow();
@@ -720,7 +916,22 @@ impl<'a> ForwardPass<'a> {
                 }
             }
             for (stage, body) in &inner.stages {
+                if *stage == Stage::Prologue && inner.auto_geometry.is_some() {
+                    continue;
+                }
                 builder.stage(*stage, body);
+            }
+            if let Some(geometry) = inner.auto_geometry.as_ref() {
+                builder.stage(Stage::Prologue, || {
+                    if let Some((_, body)) = inner
+                        .stages
+                        .iter()
+                        .find(|(stage, _)| *stage == Stage::Prologue)
+                    {
+                        body();
+                    }
+                    geometry.trace();
+                });
             }
             let traced = builder.build().map_err(|e| e.to_string())?;
             drop(builder);
@@ -825,7 +1036,8 @@ pub struct AttnWsResolved {
 pub trait AttnWsArgs {
     fn resolve(self) -> AttnWsResolved;
 }
-/// Sugar arity: `attn_working_set(&ws, &len)`.
+/// Author shorthand lowered at trace time to the full explicit geometry
+/// family. `len` is the actual sequence cursor before this envelope.
 impl AttnWsArgs for &Channel {
     fn resolve(self) -> AttnWsResolved {
         AttnWsResolved {

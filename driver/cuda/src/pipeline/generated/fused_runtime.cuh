@@ -878,6 +878,12 @@ inline GroupedLaunchResult run_generated_stage(
             binding.logits_row_count >= 64
                 ? std::numeric_limits<std::uint64_t>::max()
                 : ((std::uint64_t{1} << binding.logits_row_count) - 1);
+        record.sample_output_channel_mask =
+            binding.sample_output_channel_mask;
+        record.row_valid = reinterpret_cast<std::uint64_t>(
+            binding.row_valid);
+        record.row_valid_offset = binding.row_valid_offset;
+        record.reserved0 = 0;
         for (std::uint32_t local = 0; local < channel_count; ++local) {
             const std::uint32_t dense =
                 binding.plan->channel_bindings[local];

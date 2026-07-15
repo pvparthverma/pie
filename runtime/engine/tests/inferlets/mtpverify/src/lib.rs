@@ -98,7 +98,7 @@ async fn verify_window(
     // Seeded inputs (single fire: the host geometry prefill reads seeds) + the
     // terminal [k]-Token reader output.
     let toks = bx(Channel::from(input_toks).named("toks"));
-    let klen = bx(Channel::from(vec![n]).named("klen"));
+    let klen = bx(Channel::from(vec![0u32]).named("klen"));
     let allow = bx(Channel::from_shaped([k, vocab], mask).named("allow"));
     let draft_ch = bx(Channel::from(draft.to_vec()).named("draft"));
     let out = bx(Channel::new([k], dtype::i32).named("out"));

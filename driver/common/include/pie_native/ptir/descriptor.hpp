@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <vector>
 
 #include "pie_native/ptir/trace.hpp"
 
@@ -104,13 +105,19 @@ inline bool is_loop_carried_explicit_geometry_trace(const Trace& trace) {
     return true;
 }
 
-// Bind-time verifier for the shape-derived single-lane decode envelope.
-// Token and KV-length values are device-carried; positions may be const,
-// device-carried, or derived from KV length. Page layout remains host-owned.
+// Bind-time verifier for a shape-derived envelope. Tokens are either seeded
+// for a one-shot prefill or loop-carried by the program; the remaining
+// explicit geometry is produced in-graph.
 inline bool is_decode_envelope_trace(const Trace& trace) {
     const PortBinding* token = nullptr;
     const PortBinding* kv_len = nullptr;
     const PortBinding* positions = nullptr;
+    const PortBinding* embed_indptr = nullptr;
+    const PortBinding* readout = nullptr;
+    const PortBinding* pages = nullptr;
+    const PortBinding* page_indptr = nullptr;
+    const PortBinding* w_slot = nullptr;
+    const PortBinding* w_off = nullptr;
     for (const PortBinding& binding : trace.ports) {
         switch (binding.port) {
             case kPortEmbedTokens:
@@ -122,33 +129,50 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
                 kv_len = &binding;
                 break;
             case kPortEmbedIndptr:
-                {
-                    constexpr std::uint32_t expected[] = {0, 1};
-                    if (!const_u32_port(binding, expected)) return false;
+                if (embed_indptr != nullptr ||
+                    !const_u32_port(binding)) {
+                    return false;
                 }
+                embed_indptr = &binding;
                 break;
             case kPortPositions:
+                if (positions != nullptr) return false;
                 if (binding.is_const) {
-                    if (!const_u32_port(binding) ||
-                        binding.const_type.shape.dims[0] != 1) {
+                    if (!const_u32_port(binding)) {
                         return false;
                     }
-                } else {
-                    if (positions != nullptr) return false;
-                    positions = &binding;
                 }
+                positions = &binding;
                 break;
             case kPortReadout:
-                {
-                    constexpr std::uint32_t expected[] = {0};
-                    if (!const_u32_port(binding, expected)) return false;
+                if (readout != nullptr || !const_u32_port(binding)) {
+                    return false;
                 }
+                readout = &binding;
+                break;
+            case kPortPages:
+                if (binding.is_const || pages != nullptr) return false;
+                pages = &binding;
+                break;
+            case kPortPageIndptr:
+                if (binding.is_const || page_indptr != nullptr) return false;
+                page_indptr = &binding;
+                break;
+            case kPortWSlot:
+                if (binding.is_const || w_slot != nullptr) return false;
+                w_slot = &binding;
+                break;
+            case kPortWOff:
+                if (binding.is_const || w_off != nullptr) return false;
+                w_off = &binding;
                 break;
             default:
                 return false;
         }
     }
     if (token == nullptr || kv_len == nullptr ||
+        positions == nullptr || pages == nullptr ||
+        page_indptr == nullptr || w_slot == nullptr || w_off == nullptr ||
         token->channel >= trace.channels.size() ||
         kv_len->channel >= trace.channels.size()) {
         return false;
@@ -158,39 +182,105 @@ inline bool is_decode_envelope_trace(const Trace& trace) {
     if ((token_type.dtype != DType::I32 &&
          token_type.dtype != DType::U32) ||
         token_type.shape.dims.size() != 1 ||
-        token_type.shape.dims[0] != 1 ||
-        kv_len_type.dtype != DType::U32 ||
-        kv_len_type.shape.dims.size() != 1 ||
-        kv_len_type.shape.dims[0] != 1 ||
-        !stage_puts_channel(trace, token->channel) ||
+        token_type.shape.dims[0] == 0 ||
+        (!trace.channels[token->channel].has_seed &&
+         !stage_puts_channel(trace, token->channel)) ||
         !stage_puts_channel(trace, kv_len->channel)) {
         return false;
     }
-    if (positions != nullptr) {
+    const std::uint32_t token_count = token_type.shape.dims[0];
+    std::uint32_t lane_count = 1;
+    if (embed_indptr != nullptr) {
+        const std::size_t count =
+            embed_indptr->const_data.size() / sizeof(std::uint32_t);
+        if (count < 2 ||
+            embed_indptr->const_type.shape.dims.size() != 1 ||
+            embed_indptr->const_type.shape.dims[0] != count) {
+            return false;
+        }
+        std::uint32_t prior = 0;
+        for (std::size_t index = 0; index < count; ++index) {
+            std::uint32_t value = 0;
+            std::memcpy(
+                &value,
+                embed_indptr->const_data.data() +
+                    index * sizeof(std::uint32_t),
+                sizeof(value));
+            if ((index == 0 && value != 0) ||
+                (index != 0 && value != prior + 1)) {
+                return false;
+            }
+            prior = value;
+        }
+        if (prior != token_count) return false;
+        lane_count = static_cast<std::uint32_t>(count - 1);
+    } else if (token_count != 1) {
+        return false;
+    }
+    if (
+        kv_len_type.dtype != DType::U32 ||
+        kv_len_type.shape.dims.size() != 1 ||
+        kv_len_type.shape.dims[0] != lane_count) {
+        return false;
+    }
+    if (positions != nullptr && !positions->is_const) {
         if (positions->channel >= trace.channels.size()) return false;
         const auto& position_type =
             trace.channels[positions->channel].type;
         if (position_type.dtype != DType::U32 ||
             position_type.shape.dims.size() != 1 ||
-            position_type.shape.dims[0] != 1) {
+            position_type.shape.dims[0] != token_count) {
             return false;
+        }
+        auto channel_type = [&](const PortBinding* binding)
+            -> const TensorType* {
+            return binding != nullptr &&
+                    binding->channel < trace.channels.size()
+                ? &trace.channels[binding->channel].type
+                : nullptr;
+        };
+        const TensorType* pages_type = channel_type(pages);
+        const TensorType* page_indptr_type = channel_type(page_indptr);
+        const TensorType* w_slot_type = channel_type(w_slot);
+        const TensorType* w_off_type = channel_type(w_off);
+        if (pages_type == nullptr || page_indptr_type == nullptr ||
+            w_slot_type == nullptr || w_off_type == nullptr ||
+            pages_type->dtype != DType::U32 ||
+            pages_type->shape.dims.size() != 2 ||
+            pages_type->shape.dims[0] != lane_count ||
+            pages_type->shape.dims[1] == 0 ||
+            page_indptr_type->dtype != DType::U32 ||
+            page_indptr_type->shape.dims !=
+                std::vector<std::uint32_t>{lane_count + 1} ||
+            w_slot_type->dtype != DType::U32 ||
+            w_slot_type->shape.dims !=
+                std::vector<std::uint32_t>{token_count} ||
+            w_off_type->dtype != DType::U32 ||
+            w_off_type->shape.dims !=
+                std::vector<std::uint32_t>{token_count}) {
+            return false;
+        }
+    }
+    for (const PortBinding* binding : {positions, readout}) {
+        if (binding == nullptr || !binding->is_const) continue;
+        if (binding->const_type.shape.dims.size() != 1) return false;
+        const std::uint32_t count =
+            binding->const_type.shape.dims[0];
+        if (binding == positions && count != token_count) return false;
+        if (binding == readout) {
+            for (std::size_t index = 0; index < count; ++index) {
+                std::uint32_t value = 0;
+                std::memcpy(
+                    &value,
+                    binding->const_data.data() +
+                        index * sizeof(std::uint32_t),
+                    sizeof(value));
+                if (value >= token_count) return false;
+            }
         }
     }
     for (const Channel& channel : trace.channels) {
         if (channel.extern_dir >= 0) return false;
-    }
-    for (const Stage& stage : trace.stages) {
-        if (stage.kind == StageKind::OnAttnProj ||
-            stage.kind == StageKind::OnAttn) {
-            return false;
-        }
-    }
-    for (const Value& value : trace.values) {
-        if (value.source == ValueSource::Intrinsic &&
-            (value.intrinsic == Intrinsic::MtpLogits ||
-             value.intrinsic == Intrinsic::MtpDrafts)) {
-            return false;
-        }
     }
     return true;
 }

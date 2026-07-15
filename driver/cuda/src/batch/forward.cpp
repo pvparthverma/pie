@@ -305,6 +305,7 @@ cudaGraphExec_t capture_forward_graph_exec(
         fwd_in.slot_ids_h          = slot_ids_h;
         fwd_in.is_fresh_h          = is_fresh_h;
         fwd_in.slot_ids_d          = slot_ids_d;
+        fwd_in.is_fresh_d          = pi.is_fresh.data();
         fwd_in.logit_row_indices_d = logit_row_indices_d;
         fwd_in.num_logit_rows      = num_logit_rows;
         fwd_in.tp_greedy_argmax    = tp_greedy_argmax;
@@ -624,6 +625,7 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
     fwd_in.slot_ids_h          = in.use_slots ? in.slot_ids_h_data : nullptr;
     fwd_in.is_fresh_h          = in.use_slots ? in.is_fresh_h_data : nullptr;
     fwd_in.slot_ids_d          = in.use_slots ? pi.slot_ids.data() : nullptr;
+    fwd_in.is_fresh_d          = in.use_slots ? pi.is_fresh.data() : nullptr;
     fwd_in.rs_slot_flags_h     = in.use_slots
         ? pi.rs_slot_flags_host.data()
         : nullptr;

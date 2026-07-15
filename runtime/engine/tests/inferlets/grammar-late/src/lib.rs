@@ -96,7 +96,8 @@ async fn main(input: String) -> Result<String> {
     let seed_tok = *prompt.last().unwrap() as i32;
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve(1).map_err(|e| format!("ws.reserve: {e}"))?;
+    ws.reserve((max_tokens as u32 + 1).div_ceil(PAGE_T).max(1))
+        .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Channels: tok_in is the device loop-carried token (seeded; each fire's
     // embed takes it, the epilogue re-puts the constrained pick); pos is the
@@ -109,8 +110,7 @@ async fn main(input: String) -> Result<String> {
     // (the production channel supply path); tok_out/raw are host-reader
     // outputs (constrained token + RAW logits).
     let tok_in = bx(Channel::from(vec![seed_tok]).named("tok_in"));
-    let pos = bx(Channel::from(vec![0u32]).named("pos"));
-    let klen = bx(Channel::from(vec![1u32]).named("klen"));
+    let klen = bx(Channel::from(vec![0u32]).named("klen"));
     let fill = bx(Channel::from(vec![1u32]).named("fill"));
     let gmask = bx(Channel::new([vocab], dtype::bool).named("gmask"));
     let tok_out = bx(Channel::new([1], dtype::i32).named("tok_out"));
@@ -118,23 +118,21 @@ async fn main(input: String) -> Result<String> {
 
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(tok_in, Tensor::constant(vec![0u32, 1]));
-    fwd.positions(pos);
     fwd.attn_working_set(ws, klen);
     fwd.epilogue(move || {
         // Takes + compute first, PUTS last (value-id discipline).
+        let _current_len = klen.take();
         let base = fill.take().tensor(); // [1] u32 — this fire's absolute position
         let m = gmask.take(); // [V] bool, host-fed per step
         let lg = intrinsics::logits(); // [V] f32 (read-out row)
         let tok = reshape(reduce_argmax(mask_apply(&lg, &m)), [1]); // [1] i32
 
-        let klen_v = add(&base, 1u32); // cells 0..=base after this fire
         let next_free = add(&base, 1u32); // position the NEXT fire writes
 
         tok_in.put(&tok);
         tok_out.put(&tok);
         raw.put(&lg);
-        pos.put(&base);
-        klen.put(&klen_v);
+        klen.put(&base);
         fill.put(&next_free);
     });
 

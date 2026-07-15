@@ -86,14 +86,16 @@ async fn main(input: String) -> Result<String> {
     let seed_tok = *prompt.last().unwrap() as i32;
 
     let ws: &'static WorkingSet = bx(WorkingSet::new());
-    ws.reserve(1).map_err(|e| format!("ws.reserve: {e}"))?;
+    ws.reserve((max_tokens as u32 + 1).div_ceil(PAGE_T).max(1))
+        .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Channels: tok_in is the device loop-carried token (seeded; each fire's
     // embed takes it, the epilogue re-puts the constrained pick); gmask is the
     // per-step host-fed allowed mask; tok_out/raw are host-reader outputs
     // (constrained token + RAW unmasked logits for the CPU reference).
     let tok_in = bx(Channel::from(vec![seed_tok]).named("tok_in"));
-    let klen = bx(Channel::from(vec![1u32]).named("klen"));
+    let klen = bx(Channel::from(vec![0u32]).named("klen"));
+    let fill = bx(Channel::from(vec![1u32]).named("fill"));
     let gmask = bx(Channel::new([vocab], dtype::bool).named("gmask"));
     let tok_out = bx(Channel::new([1], dtype::i32).named("tok_out"));
     let raw = bx(Channel::new([vocab], dtype::f32).named("raw"));
@@ -107,11 +109,15 @@ async fn main(input: String) -> Result<String> {
         // (tok_out/raw, host-read) emit NO value-defining ops — their auto-
         // drain takes are trailing when the assembly drops them.
         let m = gmask.take(); // [V] bool, host-fed per step
+        let _current_len = klen.take();
+        let base = fill.take().tensor();
         let lg = intrinsics::logits(); // [V] f32 (read-out row)
         let tok = reshape(reduce_argmax(mask_apply(&lg, &m)), [1]); // [1] i32
         tok_in.put(&tok);
         tok_out.put(&tok);
         raw.put(&lg);
+        klen.put(&base);
+        fill.put(add(&base, 1u32));
     });
 
     let mut matcher = NoRepeatMatcher::new();

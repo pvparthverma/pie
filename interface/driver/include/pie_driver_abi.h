@@ -18,7 +18,7 @@
  *
  * v6: standalone image/audio encoding and precomputed embedding injection.
  */
-#define PIE_DRIVER_ABI_VERSION 8
+#define PIE_DRIVER_ABI_VERSION 9
 
 #define PIE_MODEL_COMPONENT_FULL 0
 
@@ -137,7 +137,7 @@
 
 #define RS_FLAG_FOLD 2
 
-#define REMOTE_WIRE_VERSION 2
+#define REMOTE_WIRE_VERSION 5
 
 /**
  * Opaque embedded-driver handle.
@@ -532,6 +532,8 @@ typedef struct PieLaunchDesc {
    * geometry for that span when composing the forward batch.
    */
   struct PieU32Slice ptir_program_row_indptr;
+  struct PieU32Slice ptir_kv_write_lower_bounds;
+  struct PieU32Slice ptir_kv_write_upper_bounds;
   /**
    * Immutable logical-fire ids, one per instance.
    */

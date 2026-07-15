@@ -2,11 +2,14 @@
 #include <cstdio>
 #include <limits>
 
+#include <cuda_runtime.h>
 #include <pie_driver_abi.h>
 
 #include "entry_validation.hpp"
+#include "kernels/slab_scatter.hpp"
 #include "pie_native/abi_validation.hpp"
 #include "pie_native/ptir/fire_geometry.hpp"
+#include "store/recurrent_state_cache.hpp"
 
 namespace {
 
@@ -309,6 +312,11 @@ int main() {
         .ptr = oversized_last_page_len,
         .len = 1,
     };
+    const std::uint32_t unit_query_indptr[] = {0, 1};
+    resource_launch.qo_indptr = {
+        .ptr = unit_query_indptr,
+        .len = 2,
+    };
     if (!expect(pie_cuda_driver::abi::validate_launch_resources(
                     resource_launch, 4, 16, 0, 0, no_multimodal) ==
                     PIE_STATUS_INVALID_ARGUMENT,
@@ -376,6 +384,24 @@ int main() {
     if (!expect(pie_native::ptir::validate_fire_geometry(
                     geometry, 4, 16),
                 "resolved device geometry accepts valid descriptor")) return 1;
+    geometry.w_page = {1};
+    geometry.w_off = {3};
+    if (!expect(pie_native::ptir::validate_kv_write_containment(
+                    geometry, 16, 19, 20),
+                "resolved write accepts the containment floor")) return 1;
+    if (!expect(!pie_native::ptir::validate_kv_write_containment(
+                    geometry, 16, 20, 21),
+                "resolved write rejects a token below the floor")) return 1;
+    if (!expect(!pie_native::ptir::validate_kv_write_containment(
+                    geometry, 16, 18, 19),
+                "resolved write rejects the exclusive upper bound")) return 1;
+    geometry.token_ids = {std::numeric_limits<std::uint32_t>::max()};
+    if (!expect(pie_native::ptir::validate_kv_write_containment(
+                    geometry, 16, 20, 20),
+                "sentinel rows do not consume the containment range")) return 1;
+    geometry.token_ids = {1};
+    geometry.w_page = {0};
+    geometry.w_off = {0};
     geometry.structured_mask = {
         pie_native::ptir::StructuredMaskKind::Causal, 1, 0, 0};
     if (!expect(pie_native::ptir::validate_fire_geometry(
@@ -421,6 +447,71 @@ int main() {
     if (!expect(!pie_native::ptir::validate_fire_geometry(
                     geometry, 4, 16),
                 "resolved device geometry rejects short KV extent")) return 1;
+
+    auto state_cache = pie_cuda_driver::RecurrentStateCache::allocate(
+        {true}, 2, 2, 1, 1, 1, 2, 2);
+    const std::size_t conv_bytes = state_cache.conv_slot_stride_bytes();
+    cudaMemset(state_cache.conv_state(0, 0), 0x7f, conv_bytes);
+    cudaMemset(state_cache.conv_state(0, 1), 0x7f, conv_bytes);
+    cudaMemset(
+        state_cache.mtp_pending_hidden(0), 0x7f,
+        2 * sizeof(std::uint16_t));
+    cudaMemset(
+        state_cache.mtp_pending_hidden(1), 0x7f,
+        2 * sizeof(std::uint16_t));
+    const std::int32_t reset_slots[] = {-1, 1};
+    const std::uint8_t reset_fresh[] = {1, 1};
+    std::int32_t* reset_slots_d = nullptr;
+    std::uint8_t* reset_fresh_d = nullptr;
+    cudaMalloc(&reset_slots_d, sizeof(reset_slots));
+    cudaMalloc(&reset_fresh_d, sizeof(reset_fresh));
+    cudaMemcpy(
+        reset_slots_d, reset_slots, sizeof(reset_slots),
+        cudaMemcpyHostToDevice);
+    cudaMemcpy(
+        reset_fresh_d, reset_fresh, sizeof(reset_fresh),
+        cudaMemcpyHostToDevice);
+    state_cache.reset_slots_if_fresh(
+        reset_slots_d, reset_fresh_d, 2);
+    std::uint8_t slot0 = 0;
+    std::uint8_t slot1 = 0xff;
+    cudaMemcpy(
+        &slot0, state_cache.conv_state(0, 0), 1,
+        cudaMemcpyDeviceToHost);
+    cudaMemcpy(
+        &slot1, state_cache.conv_state(0, 1), 1,
+        cudaMemcpyDeviceToHost);
+    if (!expect(
+            slot0 == 0x7f && slot1 == 0,
+            "device reset ignores negative sentinel slots")) return 1;
+
+    const std::uint8_t copy_src[] = {0xaa, 0xbb};
+    const std::uint8_t copy_initial[] = {0x11, 0x22};
+    std::uint8_t* copy_src_d = nullptr;
+    std::uint8_t* copy_dst_d = nullptr;
+    cudaMalloc(&copy_src_d, sizeof(copy_src));
+    cudaMalloc(&copy_dst_d, sizeof(copy_initial));
+    cudaMemcpy(
+        copy_src_d, copy_src, sizeof(copy_src),
+        cudaMemcpyHostToDevice);
+    cudaMemcpy(
+        copy_dst_d, copy_initial, sizeof(copy_initial),
+        cudaMemcpyHostToDevice);
+    pie_cuda_driver::launch_copy_if_valid_slot(
+        copy_src_d, copy_dst_d, 1, reset_slots_d, 0, nullptr);
+    pie_cuda_driver::launch_copy_if_valid_slot(
+        copy_src_d + 1, copy_dst_d + 1, 1, reset_slots_d, 1, nullptr);
+    std::uint8_t copy_result[2]{};
+    cudaMemcpy(
+        copy_result, copy_dst_d, sizeof(copy_result),
+        cudaMemcpyDeviceToHost);
+    if (!expect(
+            copy_result[0] == 0x11 && copy_result[1] == 0xbb,
+            "buffer writes ignore negative sentinel slots")) return 1;
+    cudaFree(copy_dst_d);
+    cudaFree(copy_src_d);
+    cudaFree(reset_fresh_d);
+    cudaFree(reset_slots_d);
 
     const PieKvMoveCell bad_cell{
         .dst_page_id = 0,

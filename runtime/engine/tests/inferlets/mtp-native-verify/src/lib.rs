@@ -69,7 +69,7 @@ async fn bootstrap(
     let n = l + k - 1;
 
     let toks = bx(Channel::from(window).named("b_toks"));
-    let klen = bx(Channel::from(vec![n]).named("b_klen"));
+    let klen = bx(Channel::from(vec![0u32]).named("b_klen"));
     let seed_out = bx(Channel::new([1], dtype::i32).named("b_seed"));
     let drafts_out = bx(Channel::new([k], dtype::i32).named("b_drafts"));
 
@@ -105,11 +105,8 @@ async fn bootstrap(
 }
 
 /// One `[k+1]`-wide verify window: embed `[seed, draft]` (a freshly seeded
-/// channel each iteration) at the explicit ABSOLUTE positions
-/// `[seq_len .. seq_len+k+1)` (a fresh `pos` channel bound via
-/// `ForwardPass::positions` — every fresh `verify_window` fire is its own new
-/// `ForwardPass`, so a repeated implicit `0..k+1` default would misalign RoPE
-/// against `klen`'s growing attended length), verify `draft` (device-alias
+/// channel each iteration) at positions derived from the pre-envelope
+/// `seq_len` cursor, verify `draft` (device-alias
 /// peeked off the SAME embedded tokens) against the target's per-row argmax,
 /// and draft the NEXT window natively off `mtp_logits`. Returns `(commit
 /// [k+1], next_drafts [k])`.
@@ -126,15 +123,13 @@ async fn verify_window(
     window.extend_from_slice(draft);
 
     let toks = bx(Channel::from(window).named("v_toks"));
-    let pos = bx(Channel::from((seq_len..seq_len + kp1).collect::<Vec<u32>>()).named("v_pos"));
-    let klen = bx(Channel::from(vec![seq_len + kp1]).named("v_klen"));
+    let klen = bx(Channel::from(vec![seq_len]).named("v_klen"));
     let commit_out = bx(Channel::new([kp1], dtype::i32).named("v_commit"));
     let drafts_out = bx(Channel::new([k], dtype::i32).named("v_drafts"));
 
     let lanes: Vec<u32> = (0..=kp1).collect(); // one token per window row
     let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd.embed(toks, Tensor::constant(lanes));
-    fwd.positions(pos);
     fwd.attn_working_set(ws, klen);
     fwd.rs_working_set(rs);
     fwd.epilogue(move || {
@@ -184,6 +179,8 @@ async fn main(input: String) -> Result<String> {
     if prompt.is_empty() {
         prompt.push(0);
     }
+    ws.reserve((prompt.len() as u32 + MAX_TOKENS + k + 1).div_ceil(PAGE_T))
+        .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Bootstrap: real seed + real first drafts off the prompt's REAL last position.
     let (seed0, draft0) = bootstrap(ws, rs, &prompt, k).await?;
@@ -201,9 +198,8 @@ async fn main(input: String) -> Result<String> {
     // native-MTP drafts as the NEXT window's proposals → repeat.
     while generated < MAX_TOKENS {
         let (commit, drafts) = verify_window(ws, rs, k, seed, &draft, seq_len).await?;
-        seq_len += k + 1;
-
         let clen = committed_len(&commit); // n_acc accepted + 1 bonus (≥ 1)
+        seq_len += clen as u32;
         let n_acc = clen.saturating_sub(1);
         accepted_lengths.push(n_acc);
         let commit_toks: Vec<u32> = commit.iter().take(clen).map(|&t| t as u32).collect();

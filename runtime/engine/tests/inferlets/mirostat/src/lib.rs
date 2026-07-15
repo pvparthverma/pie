@@ -119,6 +119,8 @@ async fn main(input: String) -> Result<String> {
         prompt.push(0);
     }
     let n = prompt.len() as u32;
+    ws.reserve((n + max_tokens as u32 + 1).div_ceil(ws.page_size()))
+        .map_err(|e| format!("ws.reserve: {e}"))?;
 
     let mut surprises: Vec<f32> = Vec::with_capacity(max_tokens);
     let mut generated: Vec<u32> = Vec::with_capacity(max_tokens);
@@ -126,7 +128,7 @@ async fn main(input: String) -> Result<String> {
     // ── PREFILL FIRE (N-wide) — first mirostat step over the prompt. ──
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
     let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let klen_p = bx(Channel::from(vec![n; 1]).named("klen_p"));
+    let klen_p = bx(Channel::from(vec![0u32; 1]).named("klen_p"));
     let mu_p = bx(Channel::new([1], dtype::f32).named("mu_p"));
     let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
     let tok_out_p = bx(Channel::new([1], dtype::i32).named("tok_out_p"));
@@ -170,8 +172,7 @@ async fn main(input: String) -> Result<String> {
     // ── DECODE LOOP (1-wide) ──
     if generated.len() < max_tokens {
         let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let pos = bx(Channel::from(vec![n; 1]).named("pos"));
-        let klen = bx(Channel::from(vec![n + 1; 1]).named("klen"));
+        let klen = bx(Channel::from(vec![n; 1]).named("klen"));
         let fill = bx(Channel::from(vec![n + 1; 1]).named("fill"));
         let mu_ch = bx(Channel::new([1], dtype::f32).named("mu_ch"));
         let rng = bx(Channel::from(vec![0x51ed_u32, 0]).named("rng"));
@@ -181,25 +182,23 @@ async fn main(input: String) -> Result<String> {
 
         let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
         fwd.embed(tok_in, lane1);
-        fwd.positions(pos);
         fwd.attn_working_set(ws, klen);
         fwd.epilogue(move || {
             // Takes + compute first, PUTS last (value-id discipline).
+            let _current_len = klen.take();
             let base = fill.take().tensor(); // [1] u32
             let mu_v = mu_ch.take().tensor(); // [1] f32, host-updated each step
             let r = rng.take(); // [2] u32 rng state
             let logits = intrinsics::logits(); // [vocab] f32
             let (token, surprise) = mirostat_step(floor, logits, vocab, mu_v, &r);
 
-            let klen_v = add(&base, 1u32);
             let next_free = add(&base, 1u32);
             let r_next = add(&r, iota(2));
 
             tok_in.put(&token);
             tok_out.put(&token);
             s_out.put(&surprise);
-            pos.put(&base);
-            klen.put(&klen_v);
+            klen.put(&base);
             fill.put(&next_free);
             rng.put(&r_next);
         });

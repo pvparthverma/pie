@@ -360,6 +360,8 @@ inline int validate_launch_desc(const PieLaunchDesc* desc) noexcept {
     PIE_VALIDATE_SLICE(kv_translation);
     PIE_VALIDATE_SLICE(kv_translation_indptr);
     PIE_VALIDATE_SLICE(ptir_program_row_indptr);
+    PIE_VALIDATE_SLICE(ptir_kv_write_lower_bounds);
+    PIE_VALIDATE_SLICE(ptir_kv_write_upper_bounds);
     PIE_VALIDATE_SLICE(logical_fire_ids);
     PIE_VALIDATE_SLICE(channel_expected_head);
     PIE_VALIDATE_SLICE(channel_expected_tail);
@@ -422,6 +424,8 @@ inline int validate_launch_desc(const PieLaunchDesc* desc) noexcept {
             desc->kv_translation.len,
             desc->kv_translation_indptr.len,
             desc->ptir_program_row_indptr.len,
+            desc->ptir_kv_write_lower_bounds.len,
+            desc->ptir_kv_write_upper_bounds.len,
             desc->logical_fire_ids.len,
             desc->channel_expected_head.len,
             desc->channel_expected_tail.len,
@@ -475,6 +479,20 @@ inline int validate_launch_desc(const PieLaunchDesc* desc) noexcept {
             wire_row_count,
             instance_count);
         if (status != PIE_STATUS_OK) return status;
+    }
+    if (desc->ptir_kv_write_lower_bounds.len !=
+            desc->ptir_kv_write_upper_bounds.len ||
+        (desc->ptir_kv_write_lower_bounds.len != 0 &&
+         desc->ptir_kv_write_lower_bounds.len != instance_count)) {
+        return PIE_STATUS_INVALID_ARGUMENT;
+    }
+    for (std::size_t i = 0;
+         i < desc->ptir_kv_write_lower_bounds.len;
+         ++i) {
+        if (desc->ptir_kv_write_lower_bounds.ptr[i] >
+            desc->ptir_kv_write_upper_bounds.ptr[i]) {
+            return PIE_STATUS_INVALID_ARGUMENT;
+        }
     }
     for (std::size_t i = 0; i < instance_count; ++i) {
         for (std::size_t j = 0; j < i; ++j) {
@@ -564,7 +582,10 @@ inline int validate_launch_desc(const PieLaunchDesc* desc) noexcept {
         desc->kv_last_page_lens.len != wire_row_count) {
         return PIE_STATUS_INVALID_ARGUMENT;
     }
-    if (desc->token_ids.len != 0 &&
+    const bool deferred_ptir_geometry =
+        instance_count != 0 &&
+        desc->ptir_program_row_indptr.len == instance_count + 1;
+    if (desc->token_ids.len != 0 && !deferred_ptir_geometry &&
         (desc->kv_page_indptr.len == 0 ||
          desc->kv_last_page_lens.len != wire_row_count ||
          desc->sampling_indptr.len == 0)) {

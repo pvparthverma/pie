@@ -172,7 +172,7 @@ fn rust_layout_matches_committed_header_contract() {
     );
     assert_layout!(
         PieLaunchDesc,
-        768,
+        800,
         8,
         abi_version => 0,
         reserved0 => 4,
@@ -220,10 +220,12 @@ fn rust_layout_matches_committed_header_contract() {
         kv_translation => 656,
         kv_translation_indptr => 672,
         ptir_program_row_indptr => 688,
-        logical_fire_ids => 704,
-        channel_expected_head => 720,
-        channel_expected_tail => 736,
-        channel_ticket_indptr => 752
+        ptir_kv_write_lower_bounds => 704,
+        ptir_kv_write_upper_bounds => 720,
+        logical_fire_ids => 736,
+        channel_expected_head => 752,
+        channel_expected_tail => 768,
+        channel_ticket_indptr => 784
     );
     assert_layout!(
         PieEncodeDesc,

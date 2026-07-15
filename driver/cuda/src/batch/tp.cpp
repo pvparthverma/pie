@@ -739,6 +739,7 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
             fwd_in.slot_ids_h          = have_slot_ids ? h_slot_ids.data() : nullptr;
             fwd_in.is_fresh_h          = have_slot_ids ? h_is_fresh.data() : nullptr;
             fwd_in.slot_ids_d          = have_slot_ids ? pi.slot_ids.data() : nullptr;
+            fwd_in.is_fresh_d          = have_slot_ids ? pi.is_fresh.data() : nullptr;
             fwd_in.rs_slot_flags_h     =
                 have_slot_ids ? pi.rs_slot_flags_host.data() : nullptr;
             fwd_in.rs_buffer_slot_ids_h =

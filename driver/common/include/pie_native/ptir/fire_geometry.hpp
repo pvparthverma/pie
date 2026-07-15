@@ -91,14 +91,22 @@ inline bool validate_fire_geometry(const FireGeometry& geometry,
     }
 
     if (!geometry.token_ids.empty()) {
-        if (!geometry.has_kv_family ||
-            geometry.kv_page_indptr.size() != requests + 1 ||
-            geometry.kv_page_indptr.front() != 0 ||
-            geometry.kv_page_indptr.back() !=
-                geometry.kv_page_indices.size() ||
-            geometry.kv_last_page_lens.size() != requests) {
-            return fail("ptir: invalid resolved KV geometry");
+        if (!geometry.has_kv_family)
+            return fail("ptir: resolved KV geometry has no Pages port");
+        if (geometry.kv_page_indptr.size() != requests + 1) {
+            if (error != nullptr) {
+                *error = "ptir: resolved PageIndptr has " +
+                    std::to_string(geometry.kv_page_indptr.size()) +
+                    " entries for " + std::to_string(requests) + " lanes";
+            }
+            return false;
         }
+        if (geometry.kv_page_indptr.front() != 0)
+            return fail("ptir: resolved PageIndptr must start at zero");
+        if (geometry.kv_page_indptr.back() != geometry.kv_page_indices.size())
+            return fail("ptir: resolved PageIndptr does not cover Pages");
+        if (geometry.kv_last_page_lens.size() != requests)
+            return fail("ptir: resolved KvLen shape does not match lanes");
         for (std::uint32_t page : geometry.kv_page_indices) {
             if (page >= device_pages) {
                 return fail("ptir: resolved KV page is out of range");
@@ -223,6 +231,40 @@ inline bool validate_fire_geometry(const FireGeometry& geometry,
                 return fail(
                     "ptir: structured attention mask is shorter than KV");
             }
+        }
+    }
+    return true;
+}
+
+inline bool validate_kv_write_containment(
+    const FireGeometry& geometry,
+    std::uint32_t page_size,
+    std::uint64_t lower,
+    std::uint64_t upper,
+    std::string* error = nullptr) {
+    if (!geometry.has_write_desc) return true;
+    if (page_size == 0 ||
+        geometry.w_page.size() != geometry.token_ids.size() ||
+        geometry.w_off.size() != geometry.token_ids.size()) {
+        if (error != nullptr) {
+            *error = "ptir: invalid resolved write descriptor shape";
+        }
+        return false;
+    }
+    for (std::size_t row = 0; row < geometry.w_page.size(); ++row) {
+        if (geometry.token_ids[row] ==
+            std::numeric_limits<std::uint32_t>::max()) {
+            continue;
+        }
+        const std::uint64_t token =
+            static_cast<std::uint64_t>(geometry.w_page[row]) * page_size +
+            geometry.w_off[row];
+        if (token < lower || token >= upper) {
+            if (error != nullptr) {
+                *error =
+                    "ptir: resolved KV write escapes containment bounds";
+            }
+            return false;
         }
     }
     return true;
