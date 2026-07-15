@@ -184,7 +184,20 @@ fn prefix_cache_grafts_and_trims_second_prefill() {
         .into_iter()
         .filter(|op| op.starts_with("launch-shape"))
         .collect();
-    let cold = shapes.iter().position(|op| op.contains("tokens=24"));
+    // Match this inferlet's PER-PROGRAM spans (`per=[..]`): the shared-engine
+    // suite runs concurrently and the wait-all quorum may co-batch another
+    // test's fire into the same launch, so batch totals are not stable.
+    let per_counts = |op: &str| -> Vec<u32> {
+        op.split_once("per=[")
+            .and_then(|(_, rest)| rest.split_once(']'))
+            .map(|(list, _)| {
+                list.split(',')
+                    .filter_map(|count| count.trim().parse().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let cold = shapes.iter().position(|op| per_counts(op).contains(&24));
     assert!(
         cold.is_some(),
         "round 0 should prefill all 24 tokens: {shapes:?}"
@@ -192,7 +205,7 @@ fn prefix_cache_grafts_and_trims_second_prefill() {
     assert!(
         shapes[cold.unwrap() + 1..]
             .iter()
-            .any(|op| op.contains("tokens=8")),
+            .any(|op| per_counts(op).contains(&8)),
         "round 1 should graft the cached page and fire only the 8-token \
          suffix: {shapes:?}"
     );

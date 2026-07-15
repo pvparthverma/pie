@@ -695,11 +695,25 @@ impl DummyDriver {
         ensure_abi(desc.abi_version)?;
         self.record_op("launch");
         // Shape trace for tests that assert on launch geometry (e.g. the
-        // prefix-cache trim). Extra entry — existing "launch" filters keep
+        // prefix-cache trim). `per` carries PER-PROGRAM token counts: the
+        // wait-all quorum co-batches concurrently running pipelines into one
+        // launch, so a shape oracle must match its own program's span, never
+        // the batch total. Extra entry — existing "launch" filters keep
         // matching.
+        let per_program: Vec<u32> = {
+            let rows = copy_u32_slice(desc.ptir_program_row_indptr, "launch.program_row_indptr")?;
+            let qo = copy_u32_slice(desc.qo_indptr, "launch.qo_indptr")?;
+            if rows.len() >= 2 && rows.iter().all(|&row| (row as usize) < qo.len()) {
+                rows.windows(2)
+                    .map(|span| qo[span[1] as usize] - qo[span[0] as usize])
+                    .collect()
+            } else {
+                vec![desc.token_ids.len as u32]
+            }
+        };
         self.record_op(&format!(
-            "launch-shape tokens={} programs={}",
-            desc.token_ids.len, desc.instance_ids.len
+            "launch-shape tokens={} programs={} per={:?}",
+            desc.token_ids.len, desc.instance_ids.len, per_program
         ));
         let instance_ids = copy_u64_slice(desc.instance_ids, "launch.instance_ids")?;
         let terminal_cells = copy_terminal_cell_ptrs(desc.terminal_cells)?;

@@ -13,7 +13,7 @@
 //!      does nothing but run the same pass twice.
 //!
 //! The engine test asserts the trim on the driver operation log
-//! (`launch-shape tokens=24` then `tokens=8` for N=24, page 16). On a real
+//! (a `launch-shape` per-program span of 24 then 8 for N=24, page 16). On a real
 //! model `g0 == g1` additionally proves the grafted KV is byte-equivalent to
 //! recomputation (pass input "strict" to enforce; the dummy driver's
 //! synthetic logits are launch-seeded, so equality only holds on real

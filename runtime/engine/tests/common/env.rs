@@ -75,7 +75,8 @@ pub struct MockEnv {
     behavior: Arc<dyn Behavior>,
     temp_cache: TempDir,
     /// Dummy-driver operation log (shared across every device driver): op
-    /// names plus `launch-shape tokens=N programs=P` entries for geometry
+    /// names plus `launch-shape tokens=N programs=P per=[..]` entries (batch
+    /// totals plus per-program token spans) for geometry
     /// assertions.
     operation_log: Arc<std::sync::Mutex<Vec<String>>>,
 }
