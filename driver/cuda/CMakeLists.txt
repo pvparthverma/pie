@@ -789,13 +789,6 @@ pie_add_cuda_target(test_ptir_generated_singleton
   LIBS CUDA::cudart CUDA::cuda_driver CUDA::nvrtc
   TEST_ARGS
     ${CMAKE_CURRENT_SOURCE_DIR}/../../interface/ptir/tests/golden-ptir)
-pie_add_cuda_target(test_ptir_grouped
-  SOURCES tests/ptir_grouped_test.cu
-  INCLUDE_DIRS
-    ${CMAKE_CURRENT_SOURCE_DIR}/tests
-    ${CMAKE_CURRENT_SOURCE_DIR}/../common/include
-    ${PIE_DRIVER_ABI_INCLUDE_DIR}
-  LIBS CUDA::cudart CUDA::cuda_driver Threads::Threads)
 pie_add_cuda_target(test_ptir_grouped_dispatch
   SOURCES
     tests/ptir_grouped_dispatch_test.cpp
