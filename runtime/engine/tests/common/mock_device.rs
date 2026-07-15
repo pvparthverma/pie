@@ -220,7 +220,8 @@ fn register_dummy_driver(
         DriverSpec {
             num_kv_pages,
             limits,
-            device_geometry_port_mask: pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS,
+            device_geometry_port_mask: pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS
+                | pie_driver_abi::PIE_DEVICE_PORT_ATTN_MASK,
         },
         backend,
     );

@@ -7,6 +7,10 @@ pub const PIE_DEVICE_PORT_PAGE_INDPTR: u32 = 1 << 3;
 pub const PIE_DEVICE_PORT_W_SLOT: u32 = 1 << 4;
 pub const PIE_DEVICE_PORT_KV_LEN: u32 = 1 << 5;
 pub const PIE_DEVICE_PORT_W_OFF: u32 = 1 << 6;
+/// The driver resolves a dense `AttnMask` descriptor channel (device-carried
+/// bool mask cells) pre-forward. Orthogonal to the geometry-class port sets:
+/// a masked device-resolved pass additionally requires this bit.
+pub const PIE_DEVICE_PORT_ATTN_MASK: u32 = 1 << 7;
 
 /// Full device-resolved port mask of the `DecodeEnvelope` geometry class.
 /// Driver-neutral: any backend that executes the class resolves exactly these

@@ -37,6 +37,10 @@ pub struct DecodeEnvelope {
     /// `Positions` binds a channel (device-carried) rather than a const —
     /// executing the class demands the positions device port.
     pub device_positions: bool,
+    /// `AttnMask` binds a channel (dense device-carried bool mask) —
+    /// executing the class demands the mask descriptor port, and the fire
+    /// is marked mask-carrying so the scheduler keeps it solo.
+    pub has_mask: bool,
 }
 
 impl DecodeEnvelope {
@@ -192,6 +196,7 @@ pub fn classify_decode_envelope(
     }
 
     let mut device_positions = false;
+    let mut has_mask = false;
     for binding in &container.ports {
         match (&binding.port, &binding.source) {
             (Port::EmbedTokens | Port::KvLen, PortSource::Channel(_)) => {}
@@ -273,7 +278,26 @@ pub fn classify_decode_envelope(
                     return Err("device WSlot/WOff must be a [tokens] u32 vector".to_string());
                 }
             }
+            (Port::AttnMask, PortSource::Channel(channel)) => {
+                // A dense device-carried mask: the driver resolves the bool
+                // cells pre-forward (sink/sliding-window decode). The shape's
+                // key extent evolves with the KV, so only the element type is
+                // checked here; the driver derives key_len from the cell.
+                has_mask = true;
+                let declaration = container
+                    .channels
+                    .get(*channel as usize)
+                    .ok_or_else(|| "decode envelope mask channel is out of range".to_string())?;
+                if !matches!(
+                    declaration.dtype,
+                    pie_ptir::container::ChanDType::Concrete(DType::Bool)
+                ) {
+                    return Err("device attention mask must be a bool channel".to_string());
+                }
+            }
             (Port::AttnMask, _) => {
+                // A host-known (const) mask is wire territory: the host
+                // evaluator synthesizes per-row wire masks for it.
                 return Ok(None);
             }
             _ => {
@@ -290,6 +314,7 @@ pub fn classify_decode_envelope(
         token_indptr: qo_indptr,
         loop_carried,
         device_positions,
+        has_mask,
     }))
 }
 
@@ -300,6 +325,9 @@ pub fn envelope_required_ports(envelope: &DecodeEnvelope) -> u32 {
         pie_driver_abi::PIE_DEVICE_PORT_EMBED_TOKENS | pie_driver_abi::PIE_DEVICE_PORT_KV_LEN;
     if envelope.device_positions {
         required |= pie_driver_abi::PIE_DEVICE_PORT_POSITIONS;
+    }
+    if envelope.has_mask {
+        required |= pie_driver_abi::PIE_DEVICE_PORT_ATTN_MASK;
     }
     required
 }
@@ -873,6 +901,42 @@ mod tests {
             envelope.template(&readout).unwrap().sampling_indices,
             vec![0]
         );
+    }
+
+    #[test]
+    fn decode_envelope_accepts_a_device_carried_bool_mask() {
+        let mut container = section3_container();
+        container.stages[0].ops = vec![
+            Op::ChanTake(0),
+            Op::ChanPut { chan: 0, value: 0 },
+            Op::ChanTake(1),
+            Op::ChanPut { chan: 1, value: 1 },
+        ];
+        add_explicit_geometry(&mut container, 1, 1);
+        let mask = container.channels.len() as u32;
+        container
+            .channels
+            .push(chan(Shape::matrix(1, 8), DType::Bool));
+        container.ports.push(PortBinding {
+            port: Port::AttnMask,
+            source: PortSource::Channel(mask),
+        });
+
+        let envelope = classify_decode_envelope(&container)
+            .unwrap()
+            .expect("masked loop-carried decode classifies as an envelope");
+        assert!(envelope.has_mask);
+        assert_ne!(
+            envelope_required_ports(&envelope) & pie_driver_abi::PIE_DEVICE_PORT_ATTN_MASK,
+            0,
+            "a masked envelope demands the mask descriptor port"
+        );
+
+        // A non-bool mask channel is a classification error, not a fallback.
+        let bad = container.channels.len() as u32 - 1;
+        container.channels[bad as usize].dtype =
+            ChanDType::Concrete(DType::U32);
+        assert!(classify_decode_envelope(&container).is_err());
     }
 
     #[test]

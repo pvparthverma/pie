@@ -28,6 +28,13 @@
 #define PIE_DEVICE_PORT_W_OFF (1 << 6)
 
 /**
+ * The driver resolves a dense `AttnMask` descriptor channel (device-carried
+ * bool mask cells) pre-forward. Orthogonal to the geometry-class port sets:
+ * a masked device-resolved pass additionally requires this bit.
+ */
+#define PIE_DEVICE_PORT_ATTN_MASK (1 << 7)
+
+/**
  * Full device-resolved port mask of the `DecodeEnvelope` geometry class.
  * Driver-neutral: any backend that executes the class resolves exactly these
  * ports on device.

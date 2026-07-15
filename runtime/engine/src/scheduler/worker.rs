@@ -257,8 +257,15 @@ impl LaunchGrouping {
         // the unmasked ones) and the driver predicates per row. They cannot
         // ride a composed device-geometry batch: wire masks index the wire
         // request layout, which composition replaces (driver fails loud).
+        // A DENSE-masked device-resolved fire is stricter still: the composed
+        // path does not merge dense device masks with any other program, so
+        // it batches solo.
+        let masked_device_geometry =
+            request.request.has_user_mask && request.request.device_resolved_geometry;
         if self.count != 0
-            && ((request.request.has_user_mask && self.has_device_geometry)
+            && (masked_device_geometry
+                || (self.has_user_mask && self.has_device_geometry)
+                || (request.request.has_user_mask && self.has_device_geometry)
                 || (request.request.device_resolved_geometry && self.has_user_mask))
         {
             return false;
@@ -282,6 +289,7 @@ impl LaunchGrouping {
         self.has_user_mask |= request.request.has_user_mask;
         self.has_device_geometry |= request.request.device_resolved_geometry;
         request.requires_solo_submission()
+            || (request.request.has_user_mask && request.request.device_resolved_geometry)
             || self.count >= limits.max_forward_requests
             || self.forward_tokens >= limits.max_forward_tokens
             || self.page_refs >= limits.max_page_refs
