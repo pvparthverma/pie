@@ -1502,6 +1502,25 @@ impl BatchScheduler {
         )
     }
 
+    /// Controls that dispatch without draining in-flight launches. The
+    /// registrations are synchronous and create entities nothing in flight
+    /// can reference yet. The copies (standalone and pre-launch) address
+    /// only committed or quiesced extents, which in-flight launches never
+    /// rewrite (append-only ledger) — a copy's coupled consumer launch
+    /// still holds behind `in_flight_control` until the copy settles.
+    /// Pool resizes and closes keep the empty-pipe requirement: drain IS
+    /// their ordering mechanism.
+    const fn pipe_concurrent_control(item: &QueuedItem) -> bool {
+        Self::standalone_copy(item)
+            || matches!(
+                item,
+                QueuedItem::PreLaunchCopy { .. }
+                    | QueuedItem::RegisterProgram { .. }
+                    | QueuedItem::RegisterChannel { .. }
+                    | QueuedItem::BindInstance { .. }
+            )
+    }
+
     fn rotate_launch_for_wave_work(
         pending: &mut VecDeque<QueuedItem>,
         allow_preparation: bool,
@@ -1727,9 +1746,6 @@ impl BatchScheduler {
         let mut progress = false;
         let mut wait_hint = None;
         loop {
-            if in_flight_control.is_some() {
-                break;
-            }
             let Some(item) = pending.front() else {
                 break;
             };
@@ -1829,6 +1845,18 @@ impl BatchScheduler {
                     progress = true;
                 }
                 QueuedItem::Launch(_) => {
+                    if in_flight_control.is_some() {
+                        // A settling copy/resize holds launches — the very
+                        // next launch may be the copy's coupled consumer —
+                        // but preparation work still advances behind it.
+                        let allow_preparation =
+                            Self::has_available_preparation(pending, active_preparations);
+                        if Self::rotate_launch_for_wave_work(pending, allow_preparation, false) {
+                            progress = true;
+                            continue;
+                        }
+                        break;
+                    }
                     if in_flight_launches.len() >= quorum::configured_max_in_flight() {
                         let allow_preparation =
                             Self::has_available_preparation(pending, active_preparations);
@@ -1947,7 +1975,13 @@ impl BatchScheduler {
                         break;
                     }
                 }
-                _ if !in_flight_launches.is_empty() => break,
+                // Single control slot: a settling control blocks the next one.
+                _ if in_flight_control.is_some() => break,
+                _ if !in_flight_launches.is_empty()
+                    && !Self::pipe_concurrent_control(item) =>
+                {
+                    break;
+                }
                 _ => {
                     let item = pending.pop_front().expect("front item present");
                     Self::dispatch_ordered_item(
