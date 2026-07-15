@@ -41,10 +41,6 @@ Gemma4Model::Gemma4Model(
     caps_.supports_compact_logits = true;
     caps_.supports_small_prefill_graph =
         kv_cache_.format().is_native_bf16() && small_spec_graph_tokens > 0;
-
-    const char* fused_env = std::getenv("PIE_FUSED_LMHEAD_ARGMAX");
-    caps_.supports_fused_lmhead_argmax =
-        fused_env != nullptr && fused_env[0] != '\0' && fused_env[0] != '0';
 }
 
 void Gemma4Model::prepare(AttentionWorkspace& attn_ws,
@@ -110,18 +106,6 @@ void Gemma4Model::body(Workspace& ws,
 
 std::uint32_t Gemma4Model::graph_layout() {
     return gemma4_decode_graph_layout(moe_ws_);
-}
-
-void Gemma4Model::set_logits_argmax_only(bool enabled) {
-    pie_cuda_driver::model::set_gemma4_logits_argmax_only(enabled);
-}
-
-void Gemma4Model::set_fused_argmax_output(std::int32_t* ptr) {
-    pie_cuda_driver::model::set_gemma4_fused_argmax_output(ptr);
-}
-
-bool Gemma4Model::fused_argmax_done() {
-    return pie_cuda_driver::model::gemma4_fused_argmax_done();
 }
 
 bool Gemma4Model::encode_media(const MediaEncodeInputs& in, cudaStream_t stream) {

@@ -277,7 +277,6 @@ void llama_like_forward_paged(
     bool is_pure_decode,
     const std::int32_t* logit_row_indices_d,
     int num_logit_rows,
-    bool tp_greedy_argmax,
     const std::uint8_t* custom_mask_d,
     const std::int32_t* custom_mask_indptr_d,
     const std::uint32_t* w_page_d,
@@ -836,57 +835,7 @@ void llama_like_forward_paged(
         }
     }
 
-    const bool use_tp_greedy =
-        tp_greedy_argmax && T > 1 && tp != nullptr &&
-        w.lm_head_tp_shard != nullptr &&
-        w.lm_head_tp_shard->shape().size() == 2 &&
-        w.lm_head_tp_shard->shape()[0] > 0 &&
-        T <= 8;
-    if (use_tp_greedy) {
-        const bool compact_logits =
-            logit_row_indices_d != nullptr && num_logit_rows > 0 &&
-            num_logit_rows < N;
-        const int V_local = static_cast<int>(w.lm_head_tp_shard->shape()[0]);
-        const void* final_act = final_norm_buf;
-        int lm_head_rows = N;
-        if (compact_logits) {
-            if (have_final_norm) {
-                kernels::launch_gather_bf16_rows(
-                    static_cast<const std::uint16_t*>(final_norm_buf),
-                    logit_row_indices_d,
-                    static_cast<std::uint16_t*>(ws.norm_x.data()),
-                    num_logit_rows, H, stream);
-                final_act = ws.norm_x.data();
-            } else {
-                kernels::launch_gather_bf16_rows(
-                    static_cast<const std::uint16_t*>(ws.y.data()),
-                    logit_row_indices_d,
-                    static_cast<std::uint16_t*>(ws.norm_x.data()),
-                    num_logit_rows, H, stream);
-                kernels::launch_rmsnorm_bf16(
-                    ws.norm_x.data(), w.final_norm->data(), ws.norm_y.data(),
-                    num_logit_rows, H, eps, stream);
-                final_act = ws.norm_y.data();
-            }
-            lm_head_rows = num_logit_rows;
-        } else if (!have_final_norm) {
-            kernels::launch_rmsnorm_bf16(
-                ws.y.data(), w.final_norm->data(), ws.norm_x.data(),
-                N, H, eps, stream);
-            final_act = ws.norm_x.data();
-        }
-        ops::gemm_act_x_w(cublas.handle(),
-            final_act, *w.lm_head_tp_shard, ws.logits.data(),
-            lm_head_rows, V_local, H);
-        kernels::launch_argmax_bf16_tile_pair(
-            ws.logits.data(),
-            reinterpret_cast<std::uint64_t*>(ws.greedy_pairs.data()),
-            lm_head_rows, V_local, w.lm_head_tp_vocab_offset, stream);
-        tp->all_gather_bytes(
-            ws.greedy_pairs.data(), ws.greedy_pairs_all.data(),
-            static_cast<std::size_t>(lm_head_rows) * sizeof(std::uint64_t),
-            stream);
-    } else if (fwd_cfg.emit_logits) {
+    if (fwd_cfg.emit_logits) {
         const bool compact_logits =
             logit_row_indices_d != nullptr && num_logit_rows > 0 &&
             num_logit_rows < N;
@@ -917,13 +866,12 @@ void llama_like_forward_paged(
             // Full [N,V] emit (the PTIR `intrinsics::logits()` path). ALWAYS
             // recompute the final norm from `ws.y` here — do NOT fall through to
             // the `have_final_norm ? final_norm_buf` default. `final_norm_buf`
-            // (the TP fused-AR's `ws.norm_y`) is only guaranteed live on the
-            // fused greedy-argmax path that consumes it immediately; on the
-            // full-logits emit it can be stale/overwritten, so a PTIR stage-runner
-            // reading these logits saw garbage (§6.2: 19148 vs 14582). `ws.y` is
+            // (the TP fused-AR's `ws.norm_y`) can be stale/overwritten by the
+            // time the full-logits emit runs, so a PTIR stage-runner reading
+            // these logits saw garbage (§6.2: 19148 vs 14582). `ws.y` is
             // the full pre-norm hidden (the fused-AR updates it in place via
             // `residual_inout`), so `rmsnorm(ws.y)` reproduces the correct
-            // final-normed activation the fused path uses.
+            // final-normed activation.
             kernels::launch_rmsnorm_bf16(
                 ws.y.data(), w.final_norm->data(), ws.norm_y.data(),
                 N, H, eps, stream);

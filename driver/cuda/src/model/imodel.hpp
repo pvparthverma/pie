@@ -52,14 +52,12 @@ struct MediaEncodeInputs {
 
 // Capability flags previously scattered as individual `forward_fn.supports_*`
 // booleans. Bundled here so a model declares them in one place at construction
-// time. The executor consults these to decide graph capture, fused-argmax,
-// compact-logits, and small-prefill-graph eligibility.
+// time. The executor consults these to decide graph capture, compact-logits,
+// and small-prefill-graph eligibility.
 struct ModelCapabilities {
     bool graph_safe                   = false;
-    bool supports_tp_greedy_argmax    = false;
     bool supports_compact_logits      = false;
     bool supports_small_prefill_graph = false;
-    bool supports_fused_lmhead_argmax = false;
     bool supports_runtime_window       = false;
     bool supports_media_encode         = false;
 };
@@ -67,9 +65,7 @@ struct ModelCapabilities {
 // Polymorphic per-model interface. Implementations hold refs to per-arch
 // weights, workspaces (NemotronHWorkspace, Qwen3_5MoeMlpWorkspace, etc.),
 // plan state, and state-cache (when applicable). The executor invokes
-// `prepare` / `body` / `graph_layout` once per fire through this vtable;
-// the optional fused-argmax hooks default to no-op so most archs leave
-// them alone.
+// `prepare` / `body` / `graph_layout` once per fire through this vtable.
 class IModel {
 public:
     virtual ~IModel() = default;
@@ -114,11 +110,6 @@ public:
     // equivalent). 0 = a single graph variant suffices.
     virtual std::uint32_t graph_layout() { return 0; }
 
-    // Optional fused-argmax hooks. Models that opt in must implement all
-    // three; the default no-op set treats fused argmax as unsupported.
-    virtual void set_logits_argmax_only(bool /*enabled*/) {}
-    virtual void set_fused_argmax_output(std::int32_t* /*ptr*/) {}
-    virtual bool fused_argmax_done() { return false; }
     virtual bool encode_media(const MediaEncodeInputs&, cudaStream_t) { return false; }
 };
 

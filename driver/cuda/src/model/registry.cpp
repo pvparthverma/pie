@@ -101,7 +101,6 @@ public:
     explicit LlamaLikePlan(Qwen3Weights w) : weights(std::move(w)) {
         info.family = Family::LlamaLike;
         info.num_layers = weights.layers.size();
-        info.lm_head_tp_sharded = (weights.lm_head_tp_shard != nullptr);
     }
     const PlanInfo& plan_info() const override { return info; }
 
@@ -277,7 +276,6 @@ public:
     explicit KimiPlan(KimiWeights w) : weights(std::move(w)) {
         info.family = Family::Kimi;
         info.num_layers = weights.layers.size();
-        info.lm_head_tp_sharded = weights.lm_head_tp_sharded;
     }
     const PlanInfo& plan_info() const override { return info; }
 
@@ -315,7 +313,6 @@ public:
         : weights(std::move(w)), vision(std::move(v)) {
         info.family = Family::Qwen3VL;
         info.num_layers = weights.layers.size();
-        info.lm_head_tp_sharded = (weights.lm_head_tp_shard != nullptr);
         if (vision.has_value()) {
             info.has_vision = true;
             const auto& vc = vision->config;
@@ -500,11 +497,9 @@ Concrete& plan_cast(ModelPlan& base, const char* family_label) {
 std::unique_ptr<IModel> create_llama_like_model(
     std::unique_ptr<ModelPlan> plan_base, ModelResources& res) {
     auto& plan = plan_cast<LlamaLikePlan>(*plan_base, "llama_like");
-    const bool supports_tp_greedy_argmax =
-        res.tp_size > 1 && plan.info.lm_head_tp_sharded;
     return std::make_unique<LlamaLikeModel>(
         std::move(plan.weights), *res.hf_config, *res.kv_cache,
-        *res.llama_fwd_cfg, supports_tp_greedy_argmax);
+        *res.llama_fwd_cfg);
 }
 
 #ifndef PIE_CUDA_QWEN_ONLY
@@ -563,12 +558,9 @@ std::unique_ptr<IModel> create_deepseek_v4_model(
 std::unique_ptr<IModel> create_kimi_model(
     std::unique_ptr<ModelPlan> plan_base, ModelResources& res) {
     auto& plan = plan_cast<KimiPlan>(*plan_base, "kimi");
-    const bool supports_tp_greedy_argmax =
-        res.tp_size > 1 && plan.info.lm_head_tp_sharded;
     return std::make_unique<KimiModel>(
         std::move(plan.weights), *res.hf_config, *res.kimi_ws, *res.mla_cache,
-        res.tp_size, res.tp_comm, /*emit_logits=*/true,
-        supports_tp_greedy_argmax);
+        res.tp_size, res.tp_comm, /*emit_logits=*/true);
 }
 
 std::unique_ptr<IModel> create_glm5_model(

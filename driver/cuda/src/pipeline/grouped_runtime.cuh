@@ -50,7 +50,6 @@ struct GroupedLaneBinding {
     const void* layer_base = nullptr;
     const std::vector<std::uint64_t>* logits_bf16_rows = nullptr;
     const std::vector<std::uint64_t>* mtp_logits_bf16_rows = nullptr;
-    const std::int32_t* precomputed_argmax = nullptr;
     std::uint64_t sample_output_channel_mask = 0;
     const std::uint8_t* row_valid = nullptr;
     std::uint32_t row_valid_offset = 0;

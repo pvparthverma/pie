@@ -43,12 +43,6 @@ Workspace Workspace::allocate_full(
     ws.mtp_draft_row_base = workspace_mtp_draft_row_base(N);
     ws.mtp_draft_row_capacity = D;
     ws.probs         = DeviceTensor::allocate(DType::FP32, {O, V});
-    ws.greedy_values = DeviceTensor::allocate(DType::FP32, {N});
-    ws.greedy_tokens = DeviceTensor::allocate(DType::INT32, {N});
-    ws.greedy_values_all = DeviceTensor::allocate(DType::FP32, {8, N});
-    ws.greedy_tokens_all = DeviceTensor::allocate(DType::INT32, {8, N});
-    ws.greedy_pairs = DeviceTensor::allocate(DType::INT64, {N});
-    ws.greedy_pairs_all = DeviceTensor::allocate(DType::INT64, {8, N});
     // Padded q/k/v/attn_out only when head_dim != head_dim_kernel
     // (currently only Phi-3 at 96 → 128). Empty allocations otherwise
     // — the forward path detects the empty-state and aliases the

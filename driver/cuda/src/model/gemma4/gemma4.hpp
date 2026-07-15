@@ -373,10 +373,6 @@ struct Gemma4AudioWeights {
 // populated. Throws otherwise. Mirrors `bind_gemma4_vision`.
 Gemma4AudioWeights bind_gemma4_audio(const LoadedModel& engine);
 
-void set_gemma4_logits_argmax_only(bool enabled);
-void set_gemma4_fused_argmax_output(std::int32_t* ptr);
-bool gemma4_fused_argmax_done();
-
 void prepare_gemma4_decode_plans(
     const Gemma4Weights& w,
     const HfConfig& cfg,

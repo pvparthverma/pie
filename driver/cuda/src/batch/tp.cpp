@@ -87,9 +87,6 @@ struct TpFireHeader {
     std::int32_t has_slot_ids;
     // 1 = w_page[N] and w_off[N] explicit write descriptors follow.
     std::int32_t has_write_desc;
-    // 1 = llama-like TP greedy decode fast path. Followers use this to
-    // capture/replay the same forward variant as rank 0.
-    std::int32_t tp_greedy_argmax;
     // Number of compact logit rows in pi.sample_idx.
     std::int32_t logit_rows;
     std::int32_t structured_window_left;
@@ -121,7 +118,6 @@ void tp_broadcast_inputs(NcclComm& comm, PersistentInputs& pi,
                          int mask_bytes, int mask_indptr_count,
                          bool has_slot_ids,
                          bool has_write_desc,
-                         bool tp_greedy_argmax,
                          int logit_rows,
                          int structured_window_left,
                          RsExecutionMode rs_mode,
@@ -135,7 +131,6 @@ void tp_broadcast_inputs(NcclComm& comm, PersistentInputs& pi,
         kv_indices_count, mask_bytes, mask_indptr_count,
         has_slot_ids ? 1 : 0,
         has_write_desc ? 1 : 0,
-        tp_greedy_argmax ? 1 : 0,
         logit_rows,
         structured_window_left,
         static_cast<std::int32_t>(rs_mode),
@@ -379,7 +374,6 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
         const int N = hdr.total_tokens;
         const int R = hdr.num_requests;
         const bool is_pure_decode = (hdr.is_pure_decode != 0);
-        const bool tp_greedy_argmax = (hdr.tp_greedy_argmax != 0);
         const bool has_write_desc = hdr.has_write_desc != 0;
         const int logit_rows = hdr.logit_rows;
         const int structured_window_left =
@@ -691,8 +685,7 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
         const std::uint32_t graph_layout =
             engine.forward_fn.invoke_graph_layout();
         const std::uint32_t graph_variant =
-            make_graph_variant(tp_greedy_argmax, /*single_gpu=*/false,
-                               /*fwd_handles=*/false, /*small_spec=*/false,
+            make_graph_variant(/*small_spec=*/false,
                                /*rs_verify=*/false, graph_layout);
         if (try_graphs) {
             const ForwardGraphKey key{R, N, graph_variant};
@@ -707,8 +700,6 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
                     have_slot_ids ? pi.slot_ids.data() : nullptr,
                     logit_rows > 0 ? pi.sample_idx.data() : nullptr,
                     logit_rows,
-                    /*single_gpu_greedy_argmax=*/false,
-                    tp_greedy_argmax,
                     pi.w_page.data(),
                     pi.w_off.data(),
                     /*has_write_desc=*/true,
@@ -758,7 +749,6 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
                 rs_mode == RsExecutionMode::BufferFold;
             fwd_in.logit_row_indices_d = logit_rows > 0 ? pi.sample_idx.data() : nullptr;
             fwd_in.num_logit_rows      = logit_rows;
-            fwd_in.tp_greedy_argmax    = tp_greedy_argmax;
             fwd_in.runtime_window_left = structured_window_left;
             fwd_in.w_page_d = has_write_desc ? pi.w_page.data() : nullptr;
             fwd_in.w_off_d = has_write_desc ? pi.w_off.data() : nullptr;

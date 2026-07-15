@@ -82,7 +82,6 @@ struct ForwardFn {
     // satisfy that yet — left here as the explicit flip we'll set
     // alongside the graph-safe attention dispatch refactor.
     bool graph_safe = false;
-    bool supports_tp_greedy_argmax = false;
     bool supports_compact_logits = false;
     bool supports_small_prefill_graph = false;
     bool supports_runtime_window = false;
@@ -144,10 +143,6 @@ struct ForwardFn {
         // than materialize dense logits over all N rows. Defaults true so
         // ordinary text fires (which always sample ≥ 1 row) are unaffected.
         bool emit_logits = true;
-
-        // Internal TP/graph hint; direct PTIR launches leave this disabled so
-        // the selected logits remain available to the stage program.
-        bool tp_greedy_argmax = false;
 
         // Recurrent-only commit-advance: when non-null, the forward runs ONLY
         // the linear-attn block of each linear layer (conv + recurrence,
@@ -226,7 +221,6 @@ struct ForwardFn {
     // The arch implementation. context.cpp sets this once at construction;
     // the batch engine dispatches every per-fire call through these methods.
     model::IModel* model = nullptr;
-    bool supports_fused_lmhead_argmax = false;
 
     // Wire `m` as the active arch and copy its capability bits onto the
     // ForwardFn caps that the batch engine consults each fire. Subsumes the
@@ -243,9 +237,6 @@ struct ForwardFn {
                      ops::CublasHandle& cublas,
                      const ForwardInputs& in);
     std::uint32_t invoke_graph_layout();
-    void invoke_set_logits_argmax_only(bool enabled);
-    void invoke_set_fused_argmax_output(std::int32_t* ptr);
-    bool invoke_fused_argmax_done();
 };
 
 struct NativeSystemCommitInputs {
@@ -427,8 +418,6 @@ cudaGraphExec_t capture_forward_graph_exec(
     const std::int32_t* slot_ids_d,
     const std::int32_t* logit_row_indices_d,
     int num_logit_rows,
-    bool single_gpu_greedy_argmax,
-    bool tp_greedy_argmax,
     // Write descriptor: bound UNCONDITIONALLY in every capture (RV-8). The
     // graph key is {R, N, variant}; a capture without the explicit-write
     // kernel would silently collide with write-desc fires at replay.
@@ -522,7 +511,6 @@ struct ForwardDispatchInputs {
     int num_sampling = 0;
     bool is_pure_decode = false;
     bool have_custom_mask = false;
-    bool precompute_greedy_argmax = false;
     int structured_window_left = -2;
     // Explicit KV-write descriptor present (device-geometry WSlot/WOff, B2).
     // When set, the forward routes the per-layer KV append through the explicit

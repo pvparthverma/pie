@@ -8,8 +8,7 @@ LlamaLikeModel::LlamaLikeModel(
     Qwen3Weights weights,
     const HfConfig& hf_config,
     KvCache& kv_cache,
-    const LlamaLikeForwardCfg& fwd_cfg,
-    bool supports_tp_greedy_argmax)
+    const LlamaLikeForwardCfg& fwd_cfg)
     : weights_(std::move(weights)),
       hf_config_(hf_config),
       kv_cache_(kv_cache),
@@ -28,7 +27,6 @@ LlamaLikeModel::LlamaLikeModel(
     caps_.graph_safe = kv_cache_.format().is_native_bf16();
     caps_.supports_compact_logits = true;
     caps_.supports_runtime_window = true;
-    caps_.supports_tp_greedy_argmax = supports_tp_greedy_argmax;
 }
 
 void LlamaLikeModel::prepare(AttentionWorkspace& attn_ws,
@@ -68,7 +66,6 @@ void LlamaLikeModel::body(Workspace& ws,
         in.qo_indptr_h, in.kv_page_indptr_h,
         in.total_tokens, in.num_requests, in.is_pure_decode,
         in.logit_row_indices_d, in.num_logit_rows,
-        in.tp_greedy_argmax,
         in.custom_mask_d, in.custom_mask_indptr_d,
         in.w_page_d, in.w_off_d, in.row_valid_d, in.has_write_desc,
         in.runtime_window_left);

@@ -39,19 +39,6 @@ namespace pie_cuda_driver::model {
 
 namespace {
 
-thread_local bool g_logits_argmax_only = false;
-thread_local std::int32_t* g_fused_argmax_output = nullptr;
-thread_local bool g_fused_argmax_done = false;
-
-bool fused_lmhead_argmax_enabled() {
-    static const bool enabled = [] {
-        const char* v = std::getenv("PIE_FUSED_LMHEAD_ARGMAX");
-        if (v == nullptr || v[0] == '\0') return false;
-        return v[0] != '0';
-    }();
-    return enabled;
-}
-
 bool gemma4_forward_profile_enabled() {
     static const bool enabled = [] {
         const char* v = std::getenv("PIE_GEMMA4_FORWARD_PROFILE");
@@ -85,7 +72,6 @@ struct Gemma4ForwardProfile {
     bool decode_path = false;
     bool row_decode_path = false;
     bool compact_logits = false;
-    bool logits_argmax_only = false;
 
     float total_gpu_ms = 0.f;
     float embed_ms = 0.f;
@@ -179,7 +165,6 @@ void maybe_print_gemma4_forward_profile(
         << " decode_path=" << (p.decode_path ? 1 : 0)
         << " row_decode=" << (p.row_decode_path ? 1 : 0)
         << " compact_logits=" << (p.compact_logits ? 1 : 0)
-        << " logits_argmax_only=" << (p.logits_argmax_only ? 1 : 0)
         << " total_gpu_ms=" << p.total_gpu_ms
         << " embed_ms=" << p.embed_ms
         << " ple_inputs_ms=" << p.ple_inputs_ms
@@ -529,19 +514,6 @@ bool prepare_row_decode_kv_table(
 }
 
 }  // namespace
-
-void set_gemma4_logits_argmax_only(bool enabled) {
-    g_logits_argmax_only = enabled;
-}
-
-void set_gemma4_fused_argmax_output(std::int32_t* ptr) {
-    g_fused_argmax_output = ptr;
-    g_fused_argmax_done = false;
-}
-
-bool gemma4_fused_argmax_done() {
-    return g_fused_argmax_done;
-}
 
 namespace {
 
@@ -2248,62 +2220,19 @@ void gemma4_forward_paged(
         profile.compact_logits = compact_logits;
         profile.lm_head_rows = lm_head_rows;
     }
-    const bool use_fused_lmhead_argmax =
-        fused_lmhead_argmax_enabled() &&
-        g_logits_argmax_only && g_fused_argmax_output != nullptr &&
-        lm_head_rows > 0 && !dbg_dumps_enabled();
-    if (use_fused_lmhead_argmax) {
-        profile_gemma4_cuda_stage(profile, profile.lm_head_ms, stream, [&] {
-            constexpr int MAX_TILES = 8;
-            const int num_tiles = std::clamp(V / 32768, 1, MAX_TILES);
-            const int tile_size = (V + num_tiles - 1) / num_tiles;
-            const auto* lm_head_bf16 =
-                static_cast<const std::uint16_t*>(w.lm_head->data());
-            auto* pairs = reinterpret_cast<std::uint64_t*>(
-                ws.greedy_pairs_all.data());
-            for (int tile = 0; tile < num_tiles; ++tile) {
-                const int tile_start = tile * tile_size;
-                const int this_tile = std::min(tile_size, V - tile_start);
-                if (this_tile <= 0) break;
-                const void* tile_w =
-                    lm_head_bf16 +
-                    static_cast<long long>(tile_start) * H;
-                ops::gemm_act_x_wt_bf16(cublas.handle(),
-                    lm_head_input, tile_w, ws.logits.data(),
-                    lm_head_rows, this_tile, H);
-                kernels::launch_argmax_bf16_tile_pair(
-                    ws.logits.data(),
-                    pairs + static_cast<std::size_t>(tile) * lm_head_rows,
-                    lm_head_rows, this_tile, tile_start, stream);
-            }
-            kernels::launch_select_global_argmax_pairs(
-                pairs, g_fused_argmax_output,
-                lm_head_rows, num_tiles, stream);
+    profile_gemma4_cuda_stage(profile, profile.lm_head_ms, stream, [&] {
+        ops::gemm_act_x_wt_bf16(cublas.handle(),
+            lm_head_input, w.lm_head->data(), ws.logits.data(),
+            lm_head_rows, V, H);
+    });
+    if (fwd_cfg.final_logit_softcap > 0.f) {
+        profile_gemma4_cuda_stage(profile, profile.softcap_ms, stream, [&] {
+            kernels::launch_logit_softcap_bf16(
+                ws.logits.data(), fwd_cfg.final_logit_softcap,
+                static_cast<std::size_t>(lm_head_rows) * V, stream);
         });
-        g_fused_argmax_done = true;
-        if (profile.enabled) {
-            profile.logits_argmax_only = true;
-        }
-    } else {
-        profile_gemma4_cuda_stage(profile, profile.lm_head_ms, stream, [&] {
-            ops::gemm_act_x_wt_bf16(cublas.handle(),
-                lm_head_input, w.lm_head->data(), ws.logits.data(),
-                lm_head_rows, V, H);
-        });
-        const bool skip_final_softcap =
-            g_logits_argmax_only && !dbg_dumps_enabled();
-        if (profile.enabled) {
-            profile.logits_argmax_only = g_logits_argmax_only;
-        }
-        if (fwd_cfg.final_logit_softcap > 0.f && !skip_final_softcap) {
-            profile_gemma4_cuda_stage(profile, profile.softcap_ms, stream, [&] {
-                kernels::launch_logit_softcap_bf16(
-                    ws.logits.data(), fwd_cfg.final_logit_softcap,
-                    static_cast<std::size_t>(lm_head_rows) * V, stream);
-            });
-        }
     }
-    if (lm_head_rows > 0 && !use_fused_lmhead_argmax) {
+    if (lm_head_rows > 0) {
         dbg_sync_dump_bf16("logits_last",
             static_cast<const std::uint16_t*>(ws.logits.data()) +
                 static_cast<std::size_t>(lm_head_rows - 1) * V,

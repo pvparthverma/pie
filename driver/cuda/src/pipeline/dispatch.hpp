@@ -182,7 +182,6 @@ class Dispatch {
         std::span<const std::uint32_t> mtp_draft_row_starts = {},
         std::span<const std::uint32_t> mtp_draft_row_counts = {},
         std::uint32_t direct_bf16_row_capacity = 0,
-        const std::int32_t* precomputed_argmax = nullptr,
         const std::uint8_t* row_valid = nullptr,
         std::span<const std::uint32_t> row_valid_offsets = {});
 
@@ -191,8 +190,6 @@ class Dispatch {
     bool launch_has_attention_stages(
         const pie_native::LaunchView& view) const;
 
-    bool has_precomputed_argmax_consumers(
-        const pie_native::LaunchView& view) const;
     void set_attention_hook_coverage(
         bool supported,
         std::uint32_t model_layers = 0);

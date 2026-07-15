@@ -184,7 +184,6 @@ void llama_like_forward_paged(
     bool is_pure_decode,
     const std::int32_t* logit_row_indices_d = nullptr,
     int num_logit_rows = 0,
-    bool tp_greedy_argmax = false,
     const std::uint8_t* custom_mask_d = nullptr,
     const std::int32_t* custom_mask_indptr_d = nullptr,
     // Explicit KV-write descriptor (device-geometry WSlot/WOff, B2). When

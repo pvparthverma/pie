@@ -989,7 +989,6 @@ struct StagedLane {
     std::uint32_t logical_vocab = 0;
     std::vector<std::uint64_t> logits_bf16_rows;
     std::vector<std::uint64_t> mtp_logits_bf16_rows;
-    const std::int32_t* precomputed_argmax = nullptr;
     const std::uint8_t* row_valid = nullptr;
     std::uint32_t row_valid_offset = 0;
 };
@@ -2332,31 +2331,6 @@ bool Dispatch::launch_has_attention_stages(
     return false;
 }
 
-bool Dispatch::has_precomputed_argmax_consumers(
-    const pie_native::LaunchView& view) const {
-    for (std::size_t program = 0;
-         program < view.ptir_program_hashes.size();
-         ++program) {
-        const auto* plans =
-            impl_->cache.plans(
-                view.ptir_program_hashes.data()[program]);
-        if (plans == nullptr) continue;
-        const plan::StagePlan* epilogue = nullptr;
-        std::size_t epilogue_count = 0;
-        for (const plan::StagePlan& stage : *plans) {
-            if (stage.stage != PTIR_STAGE_EPILOGUE) continue;
-            ++epilogue_count;
-            epilogue = &stage;
-        }
-        if (epilogue_count == 1 &&
-            generated::generated_stage_accepts_precomputed_argmax(
-                *epilogue)) {
-            return true;
-        }
-    }
-    return false;
-}
-
 bool Dispatch::has_decode_envelopes(
     const pie_native::LaunchView& view) const {
     if (view.ptir_program_instances.size() !=
@@ -2550,7 +2524,6 @@ GroupedLaneBinding make_staged_binding(
         .mtp_logits_bf16_rows = lane.mtp_logits_bf16_rows.empty()
             ? nullptr
             : &lane.mtp_logits_bf16_rows,
-        .precomputed_argmax = lane.precomputed_argmax,
         .sample_output_channel_mask =
             sample_output_channel_mask(lane, stage),
         .row_valid = lane.row_valid,
@@ -3197,7 +3170,6 @@ bool Dispatch::finish(
     std::span<const std::uint32_t> mtp_draft_row_starts,
     std::span<const std::uint32_t> mtp_draft_row_counts,
     std::uint32_t direct_bf16_row_capacity,
-    const std::int32_t* precomputed_argmax,
     const std::uint8_t* row_valid,
     std::span<const std::uint32_t> row_valid_offsets) {
     const bool trace_fire_timing = fire_timing::enabled();
@@ -3258,32 +3230,9 @@ bool Dispatch::finish(
         lane.logical_vocab = logical_vocab == 0 ? vocab : logical_vocab;
         lane.logits_bf16_rows.clear();
         lane.mtp_logits_bf16_rows.clear();
-        lane.precomputed_argmax = nullptr;
         lane.row_valid = row_valid;
         lane.row_valid_offset =
             row_valid == nullptr ? 0 : row_valid_offsets[program];
-        const auto& epilogues =
-            (*lane.phase_plans)[PTIR_STAGE_EPILOGUE];
-        const bool accepts_precomputed_argmax =
-            epilogues.size() == 1 &&
-            generated::generated_stage_accepts_precomputed_argmax(
-                *epilogues.front());
-        if (precomputed_argmax != nullptr &&
-            accepts_precomputed_argmax &&
-            lane.sampled_rows == 1 &&
-            lane.logical_vocab == vocab) {
-            const std::uint32_t source =
-                direct_row_indices == nullptr
-                    ? lane.row_offset
-                    : direct_row_indices[lane.row_offset];
-            if (direct_bf16_row_capacity != 0 &&
-                source >= direct_bf16_row_capacity) {
-                throw std::runtime_error(
-                    "precomputed argmax row exceeds the logits layout");
-            }
-            lane.precomputed_argmax =
-                precomputed_argmax + source;
-        }
         if (direct_bf16_logits != nullptr &&
             direct_row_indices != nullptr) {
             lane.logits_bf16_rows.reserve(lane.sampled_rows);

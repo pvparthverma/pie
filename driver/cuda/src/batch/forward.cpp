@@ -27,7 +27,6 @@
 #include "kernels/custom_all_reduce.hpp"
 #include "cuda_check.hpp"
 #include "device_buffer.hpp"
-#include "kernels/argmax.hpp"
 #include "distributed.hpp"
 #include "model/loaded_model.hpp"
 #include "store/kv_cache.hpp"
@@ -46,9 +45,7 @@ void ForwardFn::attach_model(model::IModel* m) {
     const auto caps = m->capabilities();
     graph_safe                   = caps.graph_safe;
     supports_compact_logits      = caps.supports_compact_logits;
-    supports_tp_greedy_argmax    = caps.supports_tp_greedy_argmax;
     supports_small_prefill_graph = caps.supports_small_prefill_graph;
-    supports_fused_lmhead_argmax = caps.supports_fused_lmhead_argmax;
     supports_runtime_window       = caps.supports_runtime_window;
 }
 
@@ -72,49 +69,11 @@ std::uint32_t ForwardFn::invoke_graph_layout() {
     return model ? model->graph_layout() : 0u;
 }
 
-void ForwardFn::invoke_set_logits_argmax_only(bool enabled) {
-    if (model) model->set_logits_argmax_only(enabled);
-}
-
-void ForwardFn::invoke_set_fused_argmax_output(std::int32_t* ptr) {
-    if (model) model->set_fused_argmax_output(ptr);
-}
-
-bool ForwardFn::invoke_fused_argmax_done() {
-    return model ? model->fused_argmax_done() : false;
-}
-
 namespace {
-
-int partitioned_argmax_parts() {
-    static const int parts = [] {
-        const char* v = std::getenv("PIE_ARGMAX_PARTS");
-        if (v == nullptr || v[0] == '\0') return 1;
-        return std::clamp(std::atoi(v), 1, 8);
-    }();
-    return parts;
-}
-
-int greedy_argmax_parts(int vocab) {
-    const char* global = std::getenv("PIE_ARGMAX_PARTS");
-    if (global != nullptr && global[0] != '\0') {
-        return partitioned_argmax_parts();
-    }
-    return vocab >= 131072 ? 8 : 1;
-}
 
 // #24 graph-variant bitfield helper: `make_graph_variant()` + the named flag
 // constants + the boundary static_asserts now live in
 // "batch/graph_variant.hpp" (so they're unit-testable host-side).
-
-bool graph_single_gpu_argmax_enabled() {
-    static const bool enabled = [] {
-        const char* v = std::getenv("PIE_CUDA_GRAPH_ARGMAX");
-        if (v == nullptr || v[0] == '\0') return true;
-        return v[0] != '0';
-    }();
-    return enabled;
-}
 
 class CudaStreamOwner {
       public:
@@ -272,8 +231,6 @@ cudaGraphExec_t capture_forward_graph_exec(
     const std::int32_t* slot_ids_d,
     const std::int32_t* logit_row_indices_d,
     int num_logit_rows,
-    bool single_gpu_greedy_argmax,
-    bool tp_greedy_argmax,
     const std::uint32_t* w_page_d,
     const std::uint32_t* w_off_d,
     bool has_write_desc,
@@ -308,7 +265,6 @@ cudaGraphExec_t capture_forward_graph_exec(
         fwd_in.is_fresh_d          = pi.is_fresh.data();
         fwd_in.logit_row_indices_d = logit_row_indices_d;
         fwd_in.num_logit_rows      = num_logit_rows;
-        fwd_in.tp_greedy_argmax    = tp_greedy_argmax;
         fwd_in.w_page_d = w_page_d;
         fwd_in.w_off_d = w_off_d;
         fwd_in.row_valid_d = pi.row_valid.data();
@@ -317,29 +273,6 @@ cudaGraphExec_t capture_forward_graph_exec(
         engine.forward_fn.invoke_body(
             engine.ws, engine.kv_cache, engine.attn_ws, engine.cublas,
             fwd_in);
-    }
-    if (single_gpu_greedy_argmax) {
-        const int argmax_parts =
-            greedy_argmax_parts(engine.loaded_model.hf_config().vocab_size);
-        if (argmax_parts > 1 && !engine.ws.greedy_pairs_all.empty()) {
-            kernels::launch_argmax_bf16_partitioned_pairs(
-                engine.ws.logits.data(),
-                reinterpret_cast<std::uint64_t*>(
-                    engine.ws.greedy_pairs_all.data()),
-                N, engine.loaded_model.hf_config().vocab_size, argmax_parts,
-                cstream);
-            kernels::launch_select_global_argmax_pairs(
-                reinterpret_cast<const std::uint64_t*>(
-                    engine.ws.greedy_pairs_all.data()),
-                reinterpret_cast<std::int32_t*>(pi.sampled.data()),
-                N, argmax_parts, cstream);
-        } else {
-            kernels::launch_argmax_bf16(
-                engine.ws.logits.data(),
-                reinterpret_cast<std::int32_t*>(pi.sampled.data()),
-                N, engine.loaded_model.hf_config().vocab_size,
-                cstream);
-        }
     }
     CudaGraphOwner graph(capture_guard.end());
     if (engine.tp_comm != nullptr &&
@@ -381,16 +314,6 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
     auto& pi = engine.inputs;
     const int num_pages = std::max(1, engine.kv_cache.num_pages());
     std::size_t captured = 0;
-    const bool tp_greedy_argmax =
-        engine.tp_comm != nullptr &&
-        engine.tp_comm->world_size() <= 8 &&
-        engine.forward_fn.supports_tp_greedy_argmax;
-    const bool fwd_handles_argmax_precapture =
-        engine.forward_fn.supports_fused_lmhead_argmax &&
-        engine.tp_comm == nullptr;
-    const bool single_gpu_graph_argmax =
-        graph_single_gpu_argmax_enabled() && engine.tp_comm == nullptr &&
-        !fwd_handles_argmax_precapture;
     const bool log_rank =
         engine.verbose &&
         (engine.tp_comm == nullptr || engine.tp_comm->rank() == 0);
@@ -460,18 +383,11 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
         const std::uint32_t graph_layout =
             engine.forward_fn.invoke_graph_layout();
         const std::uint32_t graph_variant =
-            make_graph_variant(tp_greedy_argmax, single_gpu_graph_argmax,
-                               fwd_handles_argmax_precapture,
-                               /*small_spec=*/false, /*rs_verify=*/false,
+            make_graph_variant(/*small_spec=*/false, /*rs_verify=*/false,
                                graph_layout);
         const ForwardGraphKey key{R, N, graph_variant};
         if (engine.graph_cache->get(key) != nullptr) continue;
 
-        if (fwd_handles_argmax_precapture) {
-            engine.forward_fn.invoke_set_logits_argmax_only(true);
-            engine.forward_fn.invoke_set_fused_argmax_output(
-                reinterpret_cast<std::int32_t*>(pi.sampled.data()));
-        }
         tp_graph_capture_barrier(engine);
         cudaGraphExec_t exec = capture_forward_graph_exec(
             engine, qo.data(), kvpi.data(), kvpp.data(), kvlpl.data(),
@@ -479,14 +395,10 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
             /*slot_ids_h=*/nullptr, /*is_fresh_h=*/nullptr,
             engine.rs_cache != nullptr ? pi.slot_ids.data() : nullptr,
             /*logit_row_indices_d=*/nullptr,
-            /*num_logit_rows=*/0, single_gpu_graph_argmax,
-            tp_greedy_argmax,
+            /*num_logit_rows=*/0,
             pi.w_page.data(), pi.w_off.data(),
             /*has_write_desc=*/true,
             /*runtime_window_left=*/-2);
-        if (fwd_handles_argmax_precapture) {
-            engine.forward_fn.invoke_set_fused_argmax_output(nullptr);
-        }
         engine.graph_cache->put(key, exec);
         ++captured;
         tp_graph_capture_barrier(engine);
@@ -561,9 +473,6 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
             engine.forward_fn.invoke_graph_layout();
         const std::uint32_t graph_variant =
             make_graph_variant(
-                /*tp_greedy_argmax=*/false,
-                in.precompute_greedy_argmax,
-                /*fwd_handles=*/false,
                 /*small_spec=*/false,
                 /*rs_verify=*/false,
                 graph_layout);
@@ -588,8 +497,6 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
                 in.use_slots ? pi.slot_ids.data() : nullptr,
                 nullptr,
                 0,
-                in.precompute_greedy_argmax,
-                false,
                 pi.w_page.data(),
                 pi.w_off.data(),
                 /*has_write_desc=*/true,
@@ -640,9 +547,6 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
     fwd_in.logit_row_indices_d = nullptr;
     fwd_in.num_logit_rows      = 0;
     fwd_in.emit_logits         = in.num_sampling > 0;
-    // TP greedy-argmax fusion is a graph-capture-only fast path; direct PTIR
-    // launches leave the selected logits available to the stage program.
-    fwd_in.tp_greedy_argmax    = false;
     // Multimodal: image data for the encode+scatter (no-op if none).
     fwd_in.image_pixels_h            = in.image_pixels_h;
     fwd_in.image_pixel_byte_indptr_h = in.image_pixel_byte_indptr_h;
@@ -660,36 +564,6 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
     fwd_in.precomputed_embeddings       = in.precomputed_embeddings;
     fwd_in.stage_hooks                  = in.stage_hooks;
     forward_fn.invoke_body(ws, kv_cache, attn_ws, cublas, fwd_in);
-    if (in.precompute_greedy_argmax) {
-        const int parts = greedy_argmax_parts(
-            engine.loaded_model.hf_config().vocab_size);
-        if (parts > 1 && !engine.ws.greedy_pairs_all.empty()) {
-            kernels::launch_argmax_bf16_partitioned_pairs(
-                engine.ws.logits.data(),
-                reinterpret_cast<std::uint64_t*>(
-                    engine.ws.greedy_pairs_all.data()),
-                in.forward_N,
-                engine.loaded_model.hf_config().vocab_size,
-                parts,
-                cublas.stream());
-            kernels::launch_select_global_argmax_pairs(
-                reinterpret_cast<const std::uint64_t*>(
-                    engine.ws.greedy_pairs_all.data()),
-                reinterpret_cast<std::int32_t*>(
-                    pi.sampled.data()),
-                in.forward_N,
-                parts,
-                cublas.stream());
-        } else {
-            kernels::launch_argmax_bf16(
-                engine.ws.logits.data(),
-                reinterpret_cast<std::int32_t*>(
-                    pi.sampled.data()),
-                in.forward_N,
-                engine.loaded_model.hf_config().vocab_size,
-                cublas.stream());
-        }
-    }
 }
 
 }  // namespace pie_cuda_driver

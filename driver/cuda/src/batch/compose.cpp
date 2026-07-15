@@ -1252,11 +1252,6 @@ void handle_fire_batch(
             pi.sample_idx.copy_from_host(
                 std::span<const std::int32_t>(sample_rows));
         }
-        const bool precompute_greedy_argmax =
-            is_pure_decode &&
-            !sample_rows.empty() &&
-            engine.dispatch->has_precomputed_argmax_consumers(
-                dispatch_view);
         const MtpDraftPlan mtp_draft_plan =
             preflight_mtp_draft_logits(
                 engine, composed, sample_rows, mtp_draft_counts);
@@ -1413,7 +1408,6 @@ void handle_fire_batch(
                                 rs_is_fold ? 0 : mask_indptr_count,
                                 /*has_slot_ids=*/use_slots,
                                 !rs_is_fold && has_write_desc,
-                                /*tp_greedy_argmax=*/false,
                                 /*logit_rows=*/0,
                                 structured_window_left,
                                 rs_plan.mode,
@@ -1454,8 +1448,6 @@ void handle_fire_batch(
             attn_ws.end_plan_update(cublas.stream());
         }
 
-        forward_fn.invoke_set_logits_argmax_only(false);
-        forward_fn.invoke_set_fused_argmax_output(nullptr);
         const auto t_h2d_end = dbg_fire
             ? clock::now()
             : clock::time_point{};
@@ -1528,8 +1520,6 @@ void handle_fire_batch(
                 .num_sampling = num_sampling,
                 .is_pure_decode = is_pure_decode,
                 .have_custom_mask = have_custom_mask,
-                .precompute_greedy_argmax =
-                    precompute_greedy_argmax,
                 .structured_window_left = structured_window_left,
                 .has_write_desc = has_write_desc,
                 .use_slots = use_slots,
@@ -1619,10 +1609,6 @@ void handle_fire_batch(
             mtp_draft_plan.draft_starts,
             mtp_draft_counts,
             static_cast<std::uint32_t>(tensor_rows(engine.ws.logits)),
-            precompute_greedy_argmax
-                ? reinterpret_cast<const std::int32_t*>(
-                      pi.sampled.data())
-                : nullptr,
             pi.row_valid.data(),
             program_token_starts);
         if (dbg_fire) {

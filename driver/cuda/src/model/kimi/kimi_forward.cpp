@@ -845,16 +845,7 @@ void kimi_forward_paged(
             "post_moe", tp != nullptr ? tp->rank() : 0, stream);
     }
 
-    const bool use_tp_greedy =
-        fwd_cfg.tp_greedy_argmax && T > 1 && tp != nullptr &&
-        w.lm_head_tp_sharded &&
-        w.lm_head != nullptr &&
-        w.lm_head->shape().size() == 2 &&
-        w.lm_head->shape()[0] > 0 &&
-        fwd_cfg.greedy_pairs != nullptr &&
-        fwd_cfg.greedy_pairs_all != nullptr &&
-        T <= 8;
-    if (!fwd_cfg.emit_logits && !use_tp_greedy) {
+    if (!fwd_cfg.emit_logits) {
         profile.end(stream);
         maybe_print_profile(profile);
         return;
@@ -878,31 +869,9 @@ void kimi_forward_paged(
             final_in, w.final_norm->data(), kimi_ws.norm_y.data(),
             rows, H, eps, stream);
     });
-    if (use_tp_greedy) {
-        const int V_local = static_cast<int>(w.lm_head->shape()[0]);
-        profile_cuda_stage(&profile, &profile.lm_head_ms, stream, [&] {
-            ops::gemm_act_x_w(cublas.handle(),
-                kimi_ws.norm_y.data(), *w.lm_head, logits_out,
-                rows, V_local, H);
-            dump_top_logits(logits_out, rows, V_local,
-                tp != nullptr ? tp->rank() : 0,
-                w.lm_head_tp_vocab_offset, stream);
-            kernels::launch_argmax_bf16_tile_pair(
-                logits_out,
-                reinterpret_cast<std::uint64_t*>(fwd_cfg.greedy_pairs),
-                rows, V_local, w.lm_head_tp_vocab_offset, stream);
-            tp->all_gather_bytes(
-                fwd_cfg.greedy_pairs, fwd_cfg.greedy_pairs_all,
-                static_cast<std::size_t>(rows) * sizeof(std::uint64_t),
-                stream);
-        });
-        profile.end(stream);
-        maybe_print_profile(profile);
-        return;
-    }
     if (w.lm_head_tp_sharded) {
         throw std::runtime_error(
-            "kimi: sharded lm_head requires TP greedy argmax for logits");
+            "kimi: sharded lm_head cannot emit full-vocab logits");
     }
     profile_cuda_stage(&profile, &profile.lm_head_ms, stream, [&] {
         ops::gemm_act_x_w(cublas.handle(),
