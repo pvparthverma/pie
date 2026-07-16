@@ -973,9 +973,13 @@ void run_declared_phase_case(
     const std::uint64_t instance_id =
         fail_after_first_layer ? 2000 : 1000;
     PieInstanceBinding binding{};
+    // Classify-once: the staged program IS the decode envelope; the
+    // fixed-decode composer refuses host-classified lanes (the runtime
+    // ships the class on the wire and the driver trusts it after the
+    // bind-time verification below).
     expect(
         dispatch.bind_instance(
-            instance_id, hash, PIE_GEOMETRY_CLASS_HOST,
+            instance_id, hash, PIE_GEOMETRY_CLASS_DECODE_ENVELOPE,
             instance_id + 1, channel_ids,
             std::vector<PieChannelValueDesc>(
                 std::begin(seed_values), std::end(seed_values)),

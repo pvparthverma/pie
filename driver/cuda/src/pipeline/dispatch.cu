@@ -4064,6 +4064,10 @@ bool Dispatch::enqueue_fixed_decode(
         page_size == 0 ||
         device_pages == 0 ||
         buffers.dummy_page >= device_pages) {
+        if (err != nullptr) {
+            *err = "ptir fixed decode preconditions rejected the launch "
+                   "(lanes/staging/page shape)";
+        }
         return false;
     }
     if (buffers.token_ids == nullptr ||
@@ -4086,6 +4090,9 @@ bool Dispatch::enqueue_fixed_decode(
         view.kv_translation_indptr.data()[0] != 0 ||
         view.kv_translation_indptr.data()[programs] !=
             view.kv_translation.size()) {
+        if (err != nullptr) {
+            *err = "ptir fixed decode translation table is malformed";
+        }
         return false;
     }
     const bool has_write_bounds =
@@ -4094,6 +4101,9 @@ bool Dispatch::enqueue_fixed_decode(
     if ((!view.ptir_kv_write_lower_bounds.empty() ||
          !view.ptir_kv_write_upper_bounds.empty()) &&
         !has_write_bounds) {
+        if (err != nullptr) {
+            *err = "ptir fixed decode write bounds are incomplete";
+        }
         return false;
     }
 
@@ -4125,6 +4135,10 @@ bool Dispatch::enqueue_fixed_decode(
             found->second.program_hash !=
                 view.ptir_program_hashes.data()[program] ||
             found->second.geometry_class == PIE_GEOMETRY_CLASS_HOST) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode instance is unknown, stale, or "
+                       "host-classified";
+            }
             return false;
         }
         const Trace& trace = *found->second.trace;
@@ -4134,6 +4148,10 @@ bool Dispatch::enqueue_fixed_decode(
             if (binding.is_const) continue;
             if (binding.port > kPortAttnMask ||
                 program_ports.by_tag[binding.port] != nullptr) {
+                if (err != nullptr) {
+                    *err = "ptir fixed decode port bindings are out of "
+                           "range or duplicated";
+                }
                 return false;
             }
             program_ports.by_tag[binding.port] = &binding;
@@ -4141,10 +4159,20 @@ bool Dispatch::enqueue_fixed_decode(
         if (program_ports.by_tag[kPortEmbedIndptr] != nullptr ||
             program_ports.by_tag[kPortReadout] != nullptr ||
             program_ports.by_tag[kPortAttnMask] != nullptr) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode cannot compose embed-indptr, "
+                       "readout, or attention-mask ports";
+            }
             return false;
         }
         for (const std::uint8_t port : required_ports) {
-            if (program_ports.by_tag[port] == nullptr) return false;
+            if (program_ports.by_tag[port] == nullptr) {
+                if (err != nullptr) {
+                    *err = "ptir fixed decode is missing required geometry "
+                           "port " + std::to_string(port);
+                }
+                return false;
+            }
         }
         auto channel_numel = [&](std::uint8_t port) {
             const ChannelId channel =
@@ -4170,25 +4198,43 @@ bool Dispatch::enqueue_fixed_decode(
             channel_dtype(kPortKvLen) != DType::U32 ||
             channel_dtype(kPortWSlot) != DType::U32 ||
             channel_dtype(kPortWOff) != DType::U32) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode channel shapes or dtypes do not "
+                       "match the envelope";
+            }
             return false;
         }
         if (program_ports.by_tag[kPortPositions] != nullptr) {
             if (channel_numel(kPortPositions) != 1 ||
                 channel_dtype(kPortPositions) != DType::U32) {
+                if (err != nullptr) {
+                    *err = "ptir fixed decode positions channel is not a "
+                           "u32 scalar";
+                }
                 return false;
             }
         } else if (view.position_ids.size() != programs) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode positions are neither "
+                       "loop-carried nor wire-supplied";
+            }
             return false;
         }
         const ChannelId pages_channel =
             program_ports.by_tag[kPortPages]->channel;
         if (pages_channel >= trace.channels.size()) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode pages channel is out of range";
+            }
             return false;
         }
         const auto& page_dims =
             trace.channels[pages_channel].type.shape.dims;
         if (page_dims.size() != 1 &&
             (page_dims.size() != 2 || page_dims[0] != 1)) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode pages channel must be a vector";
+            }
             return false;
         }
         program_ports.pages_capacity = static_cast<std::uint32_t>(
@@ -4201,6 +4247,10 @@ bool Dispatch::enqueue_fixed_decode(
         if (translation_end < translation_begin ||
             translation_end > view.kv_translation.size() ||
             translation_end == translation_begin) {
+            if (err != nullptr) {
+                *err = "ptir fixed decode lane translation span is empty "
+                       "or out of bounds";
+            }
             return false;
         }
         program_ports.translation_begin = translation_begin;

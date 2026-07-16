@@ -164,7 +164,7 @@ int main() {
                     &err) == PIE_STATUS_INVALID_ARGUMENT,
                 "reject mismatched geometry classification")) return 1;
     if (!expect(
-            err.find("geometry classification mismatch") != std::string::npos,
+            err.find("cannot execute as a decode envelope") != std::string::npos,
             "geometry mismatch diagnostic")) return 1;
     const int bind_rc = dispatch.bind_instance(
         /*instance_id=*/77, program_hash, PIE_GEOMETRY_CLASS_HOST,
