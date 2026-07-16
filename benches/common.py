@@ -61,6 +61,11 @@ class RequestResult:
     output_tokens: int
     prompt_tokens: int | None = None
     error: str | None = None
+    # Populated only when the bench requests timing (--report-timing):
+    # ttft_s is launch-inclusive (client stamp on the engine's first-token
+    # signal); intertoken_us are gaps between successive token deliveries.
+    ttft_s: float | None = None
+    intertoken_us: list[int] | None = None
 
 
 @dataclass
@@ -81,6 +86,15 @@ class BenchSummary:
     latency_p95_ms: float | None
     latency_p99_ms: float | None
     config: dict[str, Any]
+    # Timing dimensions (present only when the bench collected them):
+    ttft_mean_ms: float | None = None
+    ttft_p50_ms: float | None = None
+    ttft_p95_ms: float | None = None
+    ttft_p99_ms: float | None = None
+    # Inter-token gaps pooled across all requests' accepted tokens.
+    intertoken_p50_ms: float | None = None
+    intertoken_p99_ms: float | None = None
+    intertoken_max_ms: float | None = None
 
 
 def percentile(xs: list[float], q: float) -> float | None:
@@ -109,6 +123,12 @@ def summarize(
     output_tokens = sum(r.output_tokens for r in ok)
     prompt_known = [r.prompt_tokens for r in ok if r.prompt_tokens is not None]
     prompt_tokens = sum(prompt_known) if len(prompt_known) == len(ok) else None
+    ttfts = [r.ttft_s for r in ok if getattr(r, "ttft_s", None) is not None]
+    gaps_ms = [
+        g / 1000.0
+        for r in ok
+        for g in (getattr(r, "intertoken_us", None) or [])
+    ]
     return BenchSummary(
         mode=mode,
         engine=engine,
@@ -126,6 +146,13 @@ def summarize(
         latency_p95_ms=(percentile(lats, 0.95) * 1000.0) if lats else None,
         latency_p99_ms=(percentile(lats, 0.99) * 1000.0) if lats else None,
         config=config,
+        ttft_mean_ms=(statistics.fmean(ttfts) * 1000.0) if ttfts else None,
+        ttft_p50_ms=(percentile(ttfts, 0.50) * 1000.0) if ttfts else None,
+        ttft_p95_ms=(percentile(ttfts, 0.95) * 1000.0) if ttfts else None,
+        ttft_p99_ms=(percentile(ttfts, 0.99) * 1000.0) if ttfts else None,
+        intertoken_p50_ms=percentile(gaps_ms, 0.50) if gaps_ms else None,
+        intertoken_p99_ms=percentile(gaps_ms, 0.99) if gaps_ms else None,
+        intertoken_max_ms=max(gaps_ms) if gaps_ms else None,
     )
 
 
@@ -145,6 +172,14 @@ def print_summary(s: BenchSummary) -> None:
     if s.latency_mean_ms is not None:
         print(f"lat mean/p50:      {s.latency_mean_ms:.1f} / {s.latency_p50_ms:.1f} ms")
         print(f"lat p95/p99:       {s.latency_p95_ms:.1f} / {s.latency_p99_ms:.1f} ms")
+    if s.ttft_mean_ms is not None:
+        print(f"ttft mean/p50:     {s.ttft_mean_ms:.1f} / {s.ttft_p50_ms:.1f} ms")
+        print(f"ttft p95/p99:      {s.ttft_p95_ms:.1f} / {s.ttft_p99_ms:.1f} ms")
+    if s.intertoken_p50_ms is not None:
+        print(
+            f"intertoken p50/p99/max: {s.intertoken_p50_ms:.2f} / "
+            f"{s.intertoken_p99_ms:.2f} / {s.intertoken_max_ms:.2f} ms"
+        )
     # Speculation counters live in the config blob, sourced from the
     # server's `model_status` query. Only printed when present so
     # baseline runs (no speculation capability) stay quiet.

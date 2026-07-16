@@ -567,6 +567,44 @@ Solo-shaped nsys artifacts: `v6-campaign/iter11-F.{nsys-rep,sqlite}`;
 engines `ab-engines/engine-F-argmax.so` (= new HEAD), A/B jsons
 `ab11-{F,E2}-{1..4}.json`.
 
+### Iteration 12 — make gate dimensions 2–5 measurable (attribution before code)
+
+Gate 1 sits at ~89 % with its two remaining levers blocked or thin:
+efficiency (82 → 95 %) awaits the operator's join-absorption answer,
+and the residual tail (~63 µs fused + ~45 µs settle/pull) is worth
+≲0.5 %. Dimensions 2–5 (TTFT, prefix-heavy, mixed-phase, per-token
+p99) have NEVER been measured — the highest-information unilateral
+move is making them measurable, then reading them.
+
+Measurement design (comparison-hygiene notes inline):
+
+- **TTFT vantage**: pie = client stamp on a `t0` session message the
+  inferlet sends when the first sampled token reaches guest code;
+  the clock starts at instance launch, so instantiation is included
+  (honest — that's pie's weak spot, and it is the thing the
+  join-absorption question affects). vLLM = per-request engine
+  metrics (first_token_time − arrival_time) from offline generate.
+  To kill the client-queueing asymmetry (pie's closed loop holds
+  back request 65+, vLLM's scheduler queues them internally), the
+  TTFT preset uses num_requests == concurrency == 64: every request
+  starts at t=0 on both engines.
+- **Per-token p99**: pie = in-guest drain timestamps per accepted
+  token (`intertoken_us` vector in the Return envelope) — the guest
+  IS the user for an inferlet. vLLM needs streamed tokens for the
+  same signal; offline metrics don't carry it.
+- **Prefix-heavy**: shared long prefix + short unique tails; pie
+  runs with the prefix cache ON (not PIE_KV_CACHE_ROOTS_MAX=0),
+  vLLM gets --prefix-caching.
+- **Mixed-phase**: half prefill-heavy (long prompt, short output),
+  half decode-heavy (short prompt, long output), same aggregate
+  budget; the gate is "no cliff" in tput and per-token p99.
+
+Plan: (1) inferlet `report_timing` + `t0` message + intertoken
+vector; (2) pie_bench client stamps + TTFT/ITL summaries; (3) vLLM
+metrics extraction (streaming fallback if offline metrics are
+absent); (4) presets in run_text_compare; (5) first 3-run readings
+of all four dimensions, recorded here.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys

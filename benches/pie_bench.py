@@ -512,6 +512,7 @@ async def run(args: argparse.Namespace):
                 "ignore_eos": args.ignore_eos,
                 "wasm_delay_us": args.wasm_delay_us,
                 "return_text": args.dump_first_text,
+                "report_timing": args.report_timing,
                 "wait_for_start": args.defer_start,
                 **(
                     {"system_speculation": args.system_speculation}
@@ -538,11 +539,17 @@ async def run(args: argparse.Namespace):
             if isinstance(launched, RequestResult):
                 return launched
             i, start, proc = launched
+            ttft_s: float | None = None
             try:
                 while True:
                     ev, msg = await asyncio.wait_for(
                         proc.recv(), timeout=args.request_timeout
                     )
+                    if ev == Event.Message and str(msg) == "t0":
+                        # Launch-inclusive first-token stamp (see inferlet's
+                        # report_timing contract).
+                        ttft_s = time.perf_counter() - start
+                        continue
                     if ev == Event.Return:
                         obj = json.loads(msg)
                         if i == 0 and first_output_text[0] is None:
@@ -552,6 +559,8 @@ async def run(args: argparse.Namespace):
                             time.perf_counter() - start,
                             int(obj["num_output_tokens"]),
                             int(obj["num_prompt_tokens"]),
+                            ttft_s=ttft_s,
+                            intertoken_us=obj.get("intertoken_us") or None,
                         )
                     if ev == Event.Error:
                         return RequestResult(False, time.perf_counter() - start, 0, error=str(msg))
@@ -954,6 +963,13 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Print the first request's full output text + its sha256 prefix. "
                  "Use to A/B-compare spec vs no-spec runs at temperature=0.",
+        )
+        sp.add_argument(
+            "--report-timing",
+            action="store_true",
+            help="Collect per-request TTFT (launch-inclusive, client-stamped on "
+                 "the inferlet's t0 message) and inter-token gap distributions; "
+                 "adds ttft/intertoken summaries to the output.",
         )
         sp.add_argument(
             "--pretokenized-prompts",

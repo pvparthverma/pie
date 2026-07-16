@@ -265,6 +265,129 @@ def run(args: argparse.Namespace):
     return summary, results
 
 
+def run_streaming(args: argparse.Namespace):
+    """tput with per-token client stamps via the AsyncLLM streaming engine.
+
+    Vantage mirrors pie's --report-timing client: a closed loop of
+    `concurrency` in-flight requests, TTFT stamped on the first token
+    delivery after submit, inter-token gaps stamped per delivery event.
+    """
+    import asyncio
+
+    from vllm import SamplingParams
+    from vllm.engine.arg_utils import AsyncEngineArgs
+    from vllm.v1.engine.async_llm import AsyncLLM
+
+    cpu_affinity = maybe_set_cpu_affinity(args, visible_cuda_devices(args.tp_size))
+    n = args.num_requests
+    prompts, prompt_counts = hf_chat_prompts_and_counts(
+        args.model, args.system, make_prompts(args, n + args.warmup)
+    )
+    if args.concurrency == 0:
+        max_num_seqs = max(1, args.num_requests)
+    else:
+        max_num_seqs = args.concurrency
+    engine_kwargs = {}
+    if args.enforce_eager:
+        engine_kwargs["enforce_eager"] = True
+    engine = AsyncLLM.from_engine_args(
+        AsyncEngineArgs(
+            model=args.model,
+            trust_remote_code=True,
+            gpu_memory_utilization=args.gpu_mem_util,
+            max_num_seqs=max_num_seqs,
+            max_num_batched_tokens=args.max_num_batched_tokens,
+            tensor_parallel_size=args.tp_size,
+            max_model_len=args.max_model_len,
+            enable_prefix_caching=args.prefix_caching,
+            disable_log_stats=False,
+            **engine_kwargs,
+        )
+    )
+    sampling = SamplingParams(
+        temperature=args.temperature,
+        top_p=args.top_p,
+        max_tokens=args.max_tokens,
+        ignore_eos=args.ignore_eos,
+    )
+
+    async def stream_one(request_id: str, prompt, prompt_count: int) -> RequestResult:
+        start = time.perf_counter()
+        ttft_s = None
+        last_tick = None
+        gaps_us: list[int] = []
+        n_tokens = 0
+        try:
+            async for out in engine.generate(prompt, sampling, request_id):
+                now = time.perf_counter()
+                new_total = len(out.outputs[0].token_ids)
+                if new_total > n_tokens:
+                    if ttft_s is None:
+                        ttft_s = now - start
+                    else:
+                        gaps_us.append(int((now - last_tick) * 1e6))
+                    last_tick = now
+                    n_tokens = new_total
+            return RequestResult(
+                True,
+                time.perf_counter() - start,
+                n_tokens,
+                prompt_count,
+                ttft_s=ttft_s,
+                intertoken_us=gaps_us or None,
+            )
+        except Exception as e:  # noqa: BLE001
+            return RequestResult(
+                False,
+                time.perf_counter() - start,
+                n_tokens,
+                prompt_count,
+                error=f"{type(e).__name__}: {e}",
+            )
+
+    async def drive() -> tuple[list[RequestResult], float]:
+        if args.warmup:
+            for j, p in enumerate(prompts[: args.warmup]):
+                await stream_one(f"warmup-{j}", p, prompt_counts[j])
+        limit = asyncio.Semaphore(max_num_seqs)
+
+        async def limited(i: int) -> RequestResult:
+            async with limit:
+                return await stream_one(
+                    f"req-{i}", prompts[args.warmup + i], prompt_counts[args.warmup + i]
+                )
+
+        start = time.perf_counter()
+        results = list(await asyncio.gather(*(limited(i) for i in range(n))))
+        return results, time.perf_counter() - start
+
+    try:
+        results, wall = asyncio.run(drive())
+    finally:
+        engine.shutdown()
+
+    summary = summarize(
+        mode=args.mode,
+        engine="vllm",
+        model=args.model,
+        results=results,
+        wall_s=wall,
+        config={
+            "streaming_client": True,
+            "enable_prefix_caching": args.prefix_caching,
+            "max_num_seqs": max_num_seqs,
+            "max_num_batched_tokens": args.max_num_batched_tokens,
+            "enforce_eager": args.enforce_eager,
+            "temperature": args.temperature,
+            "top_p": args.top_p,
+            "ignore_eos": args.ignore_eos,
+            "unique_prompts": args.unique_prompts,
+            "cpu affinity": cpu_affinity,
+        },
+    )
+    return summary, results
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="vLLM canonical latency/throughput benchmark")
     add_mode_subcommands(parser)
@@ -311,8 +434,20 @@ def main() -> None:
             action="store_true",
             help="Print the vLLM LLM kwargs used by the benchmark before loading.",
         )
+        sp.add_argument(
+            "--report-timing",
+            action="store_true",
+            help="Collect per-request TTFT and inter-token gap distributions. "
+                 "Switches tput mode to the AsyncLLM streaming engine with a "
+                 "closed-loop client (mirrors pie's client vantage: stamps on "
+                 "token delivery, all requests submitted at t=0 when "
+                 "num_requests == concurrency).",
+        )
     args = parser.parse_args()
-    summary, results = run(args)
+    if getattr(args, "report_timing", False) and args.mode == "tput":
+        summary, results = run_streaming(args)
+    else:
+        summary, results = run(args)
     finish(summary, results, args.json_out)
 
 

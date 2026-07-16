@@ -57,6 +57,12 @@ struct Input {
     system_speculation: Option<bool>,
     #[serde(default)]
     batch_concurrency: Option<usize>,
+    /// Report first-token and inter-token timing: send a `t0` session
+    /// message when the first sampled token reaches guest code (the client
+    /// stamps its arrival for launch-inclusive TTFT) and return per-token
+    /// drain gaps in the envelope. Single-request mode only.
+    #[serde(default)]
+    report_timing: bool,
 }
 
 fn default_max_tokens() -> usize {
@@ -90,6 +96,14 @@ struct Output {
     request_prompt_tokens: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     request_output_tokens: Vec<usize>,
+    /// Guest-clock first-token latency from run start (report_timing only).
+    /// The client-stamped `t0` message is the launch-inclusive number; this
+    /// one excludes instantiation and locates where the time went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ttft_us: Option<u64>,
+    /// Gaps between successive accepted-token drains (report_timing only).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    intertoken_us: Vec<u32>,
 }
 
 fn bx<T>(v: T) -> &'static T {
@@ -127,6 +141,8 @@ struct RunResult {
     num_prompt_tokens: usize,
     num_output_tokens: usize,
     tokens: Vec<u32>,
+    ttft_us: Option<u64>,
+    intertoken_us: Vec<u32>,
 }
 
 async fn run_one(
@@ -155,6 +171,9 @@ async fn run_one(
         session::send("ready");
         let _ = session::receive().await;
     }
+    // Timing origin: after the optional start handshake, mirroring the
+    // harness's client-side clock reset on `start`.
+    let run_start = std::time::Instant::now();
 
     let vocab = wit_model::output_vocab_size();
     let sampled_rng = (input.temperature > 0.0)
@@ -193,6 +212,15 @@ async fn run_one(
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
     prefill.close();
+
+    let ttft_us = input
+        .report_timing
+        .then(|| run_start.elapsed().as_micros() as u64);
+    if input.report_timing && honor_wait_for_start {
+        session::send("t0");
+    }
+    let mut intertoken_us: Vec<u32> = Vec::new();
+    let mut last_tick = run_start.elapsed();
 
     let wasm_delay = std::time::Duration::from_micros(input.wasm_delay_us);
     let mut generated: Vec<u32> = Vec::with_capacity(input.max_tokens);
@@ -259,6 +287,11 @@ async fn run_one(
             }
             emitted += 1;
             generated.push(t0 as u32);
+            if input.report_timing {
+                let now = run_start.elapsed();
+                intertoken_us.push((now - last_tick).as_micros() as u32);
+                last_tick = now;
+            }
             if input.wasm_delay_us > 0 {
                 std::thread::sleep(wasm_delay);
             }
@@ -276,6 +309,8 @@ async fn run_one(
         num_prompt_tokens,
         num_output_tokens: emitted,
         tokens: generated,
+        ttft_us,
+        intertoken_us,
     })
 }
 
@@ -367,6 +402,8 @@ async fn main(input: Input) -> Result<Output> {
             token_ids: first_tokens,
             request_prompt_tokens,
             request_output_tokens,
+            ttft_us: None,
+            intertoken_us: Vec::new(),
         });
     }
 
@@ -392,5 +429,7 @@ async fn main(input: Input) -> Result<Output> {
         token_ids: result.tokens,
         request_prompt_tokens: Vec::new(),
         request_output_tokens: Vec::new(),
+        ttft_us: result.ttft_us,
+        intertoken_us: result.intertoken_us,
     })
 }
