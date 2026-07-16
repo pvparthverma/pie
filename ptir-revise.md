@@ -939,3 +939,37 @@ Gate-3 lever queue, in order:
    export graft hit/miss/adopted-pages through model_status.
 2. The gate-1 decode gap (shared with gate 1's remaining levers).
 3. Prefill chunking (operator policy question, already raised).
+
+**Iteration 16, part 4 — the miss population is a reclaim
+oscillation.** New `prefix_graft` fire-timing event (fire.rs, emits
+outcome/pages/embed per canonical-prefill probe; engine
+`engine-H-graftev.so`). c64/8192-page census: 258 probes = 132 hit
+(all adopting exactly 27 pages) / 126 miss / 0 unverified / 0
+ineligible — eligibility and verification are NOT the problem.
+Bucketed by prefill order the outcomes alternate in BLOCKS:
+0–31 mostly miss, 32–63 ALL hit, 64–95 ALL miss (29/32), then
+alternating hit/miss runs. Mechanism:
+
+- Rung 1 of the contention ladder (`drop_unused_cache_leases`) is
+  ALL-OR-NOTHING: any pressure moment drops every unreachable root,
+  including the hot shared prefix.
+- Pressure is SELF-INFLICTED: each missed prefill computes an
+  independent 27-page copy of the prefix, and its release retains
+  that copy as another ~36-page root. At 256-root FIFO cap that is
+  up to ~9k retained pages against the 8,192 pool → rung 1 fires →
+  all roots (hot prefix included) drop → the next cohort misses →
+  more independent copies → oscillation. Sequential mode never
+  builds pressure, hence 100 % hits.
+
+Lever candidates (design next, ONE at a time):
+1. Retention dedupe: releasing a path whose full-page prefix is
+   already indexed should not retain duplicate physical pages
+   (adopt-on-release, or drop the redundant copy) — removes the
+   pressure amplifier at its source.
+2. Rung-1 partial reclaim (LRU / recently-adopted protection)
+   instead of drop-everything — memory POLICY, flag for operator
+   review alongside the join-absorption and chunked-prefill
+   questions.
+Block 0–31's ~22 misses (warm warmup roots, no pressure yet) remain
+unattributed — possibly a publication race at release vs the first
+concurrent probe burst; attribute before trusting any lever.

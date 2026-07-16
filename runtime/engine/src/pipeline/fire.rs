@@ -750,8 +750,11 @@ pub async fn submit_pass<C: FireContext>(
                 && (req.qo_indptr == [0, n as u32] || per_token_csr)
                 && req.position_ids.len() == n
                 && req.sampling_indptr.len() == req.qo_indptr.len();
+            let mut graft_outcome = if eligible { "unverified" } else { "ineligible" };
+            let mut graft_pages = 0u64;
             if eligible {
                 if let Some(toks) = toks_hash.as_deref() {
+                    graft_outcome = "miss";
                     // A sampled row must stay in the computed suffix: cap
                     // the probe so no adopted page covers one. Sampling
                     // indices are lane-relative — recover absolute rows
@@ -775,6 +778,8 @@ pub async fn submit_pass<C: FireContext>(
                     };
                     match adopted {
                         Ok(Some(pages)) if pages > 0 => {
+                            graft_outcome = "hit";
+                            graft_pages = pages;
                             let kts = pages as usize * ws.page_size as usize;
                             debug_assert!(kts < n && kts <= min_sample);
                             req.token_ids.drain(..kts);
@@ -815,10 +820,22 @@ pub async fn submit_pass<C: FireContext>(
                         }
                         Ok(_) => {}
                         Err(e) => {
+                            graft_outcome = "error";
                             tracing::debug!("pipeline prefix-cache probe miss: {e}");
                         }
                     }
                 }
+            }
+            if crate::scheduler::fire_timing_enabled() {
+                crate::scheduler::fire_timing_write(&serde_json::json!({
+                    "schema": 1,
+                    "source": "runtime",
+                    "event": "prefix_graft",
+                    "process_id": pid,
+                    "outcome": graft_outcome,
+                    "pages": graft_pages,
+                    "embed_tokens": n,
+                }));
             }
             (committed, toks_new, toks_hash)
         };
