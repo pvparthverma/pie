@@ -913,6 +913,13 @@ impl BatchScheduler {
         // throughput from run-ahead depth within it.
         let mut policy =
             quorum::WaitAllPolicy::new(limits.max_forward_requests, Some(Arc::clone(&stats)));
+        // Stall self-diagnosis: a scheduler that spins on the backstop with
+        // queued or in-flight work and zero progress is deadlocked from the
+        // caller's point of view, and every wait in this loop is silent. After
+        // 10s of that, print the full state dump so the wedge names itself
+        // (then re-print every 60s while it persists).
+        let mut stall_since: Option<std::time::Instant> = None;
+        let mut stall_dumps: u32 = 0;
 
         loop {
             let mut progress = false;
@@ -970,6 +977,7 @@ impl BatchScheduler {
                         &in_flight_launches,
                         &in_flight_control,
                         &active_preparations,
+                        &instances,
                         &policy,
                     ));
                     continue;
@@ -991,6 +999,8 @@ impl BatchScheduler {
             }
 
             if progress {
+                stall_since = None;
+                stall_dumps = 0;
                 continue;
             }
 
@@ -1053,6 +1063,31 @@ impl BatchScheduler {
                                 "completion retired by the backstop poll, not the nudge"
                             );
                         }
+                        let stalled_for = stall_since
+                            .get_or_insert_with(std::time::Instant::now)
+                            .elapsed();
+                        if stalled_for
+                            >= Duration::from_secs(10).saturating_add(
+                                Duration::from_secs(60) * stall_dumps,
+                            )
+                        {
+                            stall_dumps += 1;
+                            eprintln!(
+                                "[pie-sched] driver {driver_id} stalled for {stalled_for:?} \
+                                 (no progress, work queued or in flight); state:\n{}",
+                                Self::render_debug_dump(
+                                    &pending,
+                                    &blocked_preparations,
+                                    &frozen_pipelines,
+                                    &departed_pipelines,
+                                    &in_flight_launches,
+                                    &in_flight_control,
+                                    &active_preparations,
+                                    &instances,
+                                    &policy,
+                                ),
+                            );
+                        }
                         None
                     }
                     Err(crossbeam::channel::RecvTimeoutError::Disconnected) => {
@@ -1072,6 +1107,7 @@ impl BatchScheduler {
                         &in_flight_launches,
                         &in_flight_control,
                         &active_preparations,
+                        &instances,
                         &policy,
                     ));
                     continue;
@@ -1109,17 +1145,25 @@ impl BatchScheduler {
         in_flight_launches: &VecDeque<PendingLaunchBatch>,
         in_flight_control: &Option<PendingControl>,
         active_preparations: &HashSet<PreparationLane>,
+        instances: &HashMap<u64, TrackedInstance>,
         policy: &quorum::WaitAllPolicy,
     ) -> String {
         use std::fmt::Write as _;
         let mut out = String::new();
         let describe = |request: &PendingRequest| {
             format!(
-                "fire {} instance {} pipeline {:?} retries {}",
+                "fire {} instance {} pipeline {:?} retries {} tracked={} settled={} \
+                 cancelled={} retry_wait={}",
                 request.logical_fire_id,
                 request.instance_id,
                 request.pipeline_id,
                 request.retry_count,
+                instances.contains_key(&request.instance_id),
+                request.completion.is_settled(),
+                request.completion.cancel_requested(),
+                request
+                    .retry_after
+                    .is_some_and(|due| due > Instant::now()),
             )
         };
         let _ = writeln!(out, "pending ({}):", pending.len());
@@ -1540,9 +1584,6 @@ impl BatchScheduler {
         request.prelaunch_copy.is_some() || request.prelaunch_state_copy.is_some()
     }
 
-    /// Move one ready launch behind work that can make the current quorum
-    /// denser. Launch order remains stable because the whole launch prefix is
-    /// rotated in order on repeated calls.
     /// A standalone KV/state copy: suspend D2H, restore H2D, graft/CAS
     /// copies. These touch pages no queued fire references (suspend takes
     /// only unpinned drained pages; restore writes freshly reserved ones),
@@ -1579,6 +1620,19 @@ impl BatchScheduler {
             )
     }
 
+    /// Move held launches behind work that can make the current quorum
+    /// denser. The ENTIRE contiguous launch prefix rotates to the back in one
+    /// call: per-instance launch order is a dispatch invariant
+    /// (`launch_has_earlier_instance_member` defers an out-of-order head, and
+    /// a head whose earlier sibling sits beyond a non-launch item is
+    /// unreachable — a permanent stall), so a run-ahead sibling group must
+    /// never be split by a partial rotation.
+    ///
+    /// A `PreLaunchCopy` is valid rotate-target work under `allow_controls`:
+    /// it occupies the free control slot exactly like a lifecycle control.
+    /// Rotating front launches past it cannot break copy→consumer coupling —
+    /// a consumer launch is enqueued behind its copy and stays behind it (a
+    /// launch that reached the queue front has no queued copy left).
     fn rotate_launch_for_wave_work(
         pending: &mut VecDeque<QueuedItem>,
         allow_preparation: bool,
@@ -1609,11 +1663,16 @@ impl BatchScheduler {
             if !allow_preparation {
                 return false;
             }
-        } else if !(Self::standalone_copy(work) || (allow_controls && lifecycle_control(work))) {
+        } else if !(Self::standalone_copy(work)
+            || (allow_controls
+                && (lifecycle_control(work) || matches!(work, QueuedItem::PreLaunchCopy { .. }))))
+        {
             return false;
         }
-        let launch = pending.pop_front().expect("launch front");
-        pending.push_back(launch);
+        while matches!(pending.front(), Some(QueuedItem::Launch(_))) {
+            let launch = pending.pop_front().expect("launch front");
+            pending.push_back(launch);
+        }
         true
     }
 
@@ -5279,5 +5338,112 @@ mod tests {
 
         crate::scheduler::close_instance(&bound)?;
         Ok(())
+    }
+
+    fn dummy_launch_request(pipeline_id: ProcessId, instance_id: u64) -> PendingRequest {
+        PendingRequest::direct(
+            dummy_launch(),
+            instance_id,
+            WorkItemCompletion::deferred_with_guard(None),
+            0,
+            Some(pipeline_id),
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Rotating held launches behind wave work must move the WHOLE contiguous
+    /// launch prefix in one call. A partial rotation reorders a pipeline's
+    /// run-ahead siblings; dispatch then defers the out-of-order head
+    /// (`launch_has_earlier_instance_member`) and, with the earlier sibling
+    /// sitting beyond a non-launch item, can never reach it — a permanent
+    /// scheduler stall (the V5 benchmark deadlock, 2026-07-15).
+    #[test]
+    fn launch_rotation_preserves_per_instance_order() {
+        let pipeline_a = ProcessId::new_v4();
+        let pipeline_b = ProcessId::new_v4();
+        let mut pending = VecDeque::new();
+        pending.push_back(QueuedItem::Launch(dummy_launch_request(pipeline_a, 1)));
+        pending.push_back(QueuedItem::Launch(dummy_launch_request(pipeline_a, 1)));
+        pending.push_back(QueuedItem::Launch(dummy_launch_request(pipeline_b, 2)));
+        let (close_tx, _close_rx) = crossbeam::channel::bounded(1);
+        pending.push_back(QueuedItem::CloseInstance {
+            id: 9,
+            pacing_wait_id: 0,
+            response: close_tx,
+        });
+
+        assert!(BatchScheduler::rotate_launch_for_wave_work(
+            &mut pending,
+            false,
+            true
+        ));
+
+        assert!(
+            matches!(pending.front(), Some(QueuedItem::CloseInstance { .. })),
+            "the rotate-target work must reach the queue front"
+        );
+        let launches: Vec<(u64, u64)> = pending
+            .iter()
+            .filter_map(|item| match item {
+                QueuedItem::Launch(request) => {
+                    Some((request.instance_id, request.logical_fire_id))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            launches.iter().map(|(instance, _)| *instance).collect::<Vec<_>>(),
+            vec![1, 1, 2],
+            "rotation must not interleave the launch prefix"
+        );
+        assert!(
+            launches[0].1 < launches[1].1,
+            "same-instance run-ahead fires must stay FIFO across rotation"
+        );
+    }
+
+    /// A `PreLaunchCopy` queued behind held launches is dispatchable control
+    /// work: rotation must treat it as a valid target when controls are
+    /// allowed (it occupies the free control slot exactly like a lifecycle
+    /// control), or a held front launch starves the copy — and the copy's
+    /// consumer launch — forever.
+    #[test]
+    fn launch_rotation_reaches_a_pre_launch_copy() {
+        let make_pending = || {
+            let mut pending = VecDeque::new();
+            pending.push_back(QueuedItem::Launch(dummy_launch_request(
+                ProcessId::new_v4(),
+                1,
+            )));
+            pending.push_back(QueuedItem::PreLaunchCopy {
+                plan: PreLaunchCopy::Kv(crate::driver::KvCopyPlan::default()),
+                logical_completion: WorkItemCompletion::deferred_with_guard(None),
+                pipeline_id: Some(ProcessId::new_v4()),
+                credit_ready: false,
+            });
+            pending
+        };
+
+        let mut pending = make_pending();
+        assert!(
+            !BatchScheduler::rotate_launch_for_wave_work(&mut pending, false, false),
+            "a settling control slot (controls disallowed) must keep launch order"
+        );
+
+        let mut pending = make_pending();
+        assert!(BatchScheduler::rotate_launch_for_wave_work(
+            &mut pending,
+            false,
+            true
+        ));
+        assert!(
+            matches!(pending.front(), Some(QueuedItem::PreLaunchCopy { .. })),
+            "the copy must reach the front so it can occupy the control slot"
+        );
     }
 }
