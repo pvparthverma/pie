@@ -261,13 +261,44 @@ attachments). Only pool resizes still drain.
   change.
 - Clean ratio vs vLLM (18,765): **85.2%**.
 
-Ranking for iteration 4 (toward straggler_fires = 0, then the cadence
-floor):
+### Iteration 4 — lever refuted and reverted; a methodology finding
 
-1. Residual swap demotions (28–44): bind/register bursts still
-   monopolize the scheduler thread between waves (control-yield /
-   paced admission — design shapes (a)/(b) from before), plus the
-   startup ramp's share.
+Attribution (PIE_SCHED_TRACE per-wave dump, `iter4-trace.log`): the
+residual demotions fire in 3–4-wave bursts per swap, including
+degenerate 1–3-fire waves immediately after 61-fire waves — the wave
+window expires UNOBSERVED while the scheduler thread grinds a control
+burst, and PreparationFinished credit publications sit unprocessed in
+the channel; the next decide mass-demotes pipelines whose credits were
+in the mailbox (missing=61 with 93 launches queued).
+
+Lever tried: lifecycle controls yield to queued launches once per
+pass + at most ONE control dispatched per dispatch pass (so the outer
+loop drains arrivals between controls). REFUTED: demotions rose to
+56–80 (worst of any batch) and median fell ~8%. Mechanism: control
+THROUGHPUT at swaps matters more than interleaving granularity —
+one-per-pass stretched the swap, deepened the fleet dip, and made
+arrivals more ragged. Reverted (never committed); tree back at
+`9dcddec4`.
+
+Methodology finding from the reversion check: same-code batches
+~30 min apart drift by ~7% (iter3 code measured 15.7–16.7k in its own
+batch, 14.85–14.93k in the reversion batch; demotions 28–44 vs
+49–53). "Same box, same session" is NOT sufficient for aggregate
+lever verdicts — future levers need INTERLEAVED A/B (two prebuilt
+venvs, strict alternation, like the harness alternates pie/vLLM) plus
+the demotion-counter micro-verdict. Iteration 3's mechanism verdict
+stands (per-instance close gating is structurally correct and its
+micro-effect was direct); its +10.3% aggregate claim carries the
+cross-batch caveat.
+
+Ranking for iteration 5:
+
+1. Build the interleaved A/B measurement flow (infra, not a lever),
+   then re-attack residual swap demotions with a throughput-preserving
+   shape: drain the scheduler channel BETWEEN control dispatches
+   without ending the pass (credits publish mid-burst; control
+   back-to-back throughput preserved), and/or the off-thread bind
+   design question (operator input pending).
 2. Forward graph 2,795 µs vs vLLM's step (needs vLLM nsys) — the
    floor term that ultimately decides gate 1.
 3. Mid-run cudaGraphInstantiate (~43 ms over 47 shapes).
