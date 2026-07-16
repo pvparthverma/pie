@@ -213,13 +213,43 @@ Segmented wave-trace comparison across three instrumented runs
   (mixed-phase cliff) in miniature. Making the swap deterministic
   attacks three gates at once.
 
-Next steps (in order): (1) read scheduler demotion/wave counters per
-run to split demotion storms from structural narrowness; (2) time the
-bind+prefill pipeline ramp per cohort (control-slot serialization on
-the scheduler thread is suspect — 64 binds × ~1–3 ms each); (3) then
-pick ONE lever. Deferred candidates from iteration 1's ranking:
-vLLM-side nsys for the forward-graph comparison; mid-run
-cudaGraphInstantiate; the steady 235 µs PTIR tail.
+Demotion counters read per run (bench now exports
+`straggler_fires`/`cold_hold_fires`; four clean reps `var-1..4`):
+
+| tput | waves | straggler_fires | avg_missing |
+|------|-------|-----------------|-------------|
+| 15,672 | 566 | 39 | 1.24 |
+| 14,499 | 559 | 55 | 1.39 |
+| 14,489 | 557 | 55 | 1.45 |
+| 14,142 | 567 | 65 | 2.38 |
+
+**Monotonic: each ~13 extra straggler demotions ≈ −500 tok/s.** The
+run-to-run variance IS demotion count, and demotions concentrate at
+cohort swaps. Mechanism: closes + binds for the swapping cohort
+execute synchronously on the scheduler thread (~1–2 ms each ×
+~64), submissions queue behind them, new pipelines' first-decode
+credits arrive ragged, the barrier holds its 6 ms window and demotes
+— each demotion costs the held window plus a narrow wave, and storms
+compound. Cold-hold fires are 1/run (bootstrap only) — this is purely
+the steady-state demotion path.
+
+Lever candidates for iteration 3 (design question flagged to the
+operator before landing):
+
+- (a) Pace control admission: registrations/binds yield to
+  launch-ready wave work in the scheduler loop (bounded controls per
+  gap) — spreads the swap over more waves, no new threads, but
+  lengthens individual bind latency; net effect needs the experiment.
+- (b) Move driver bind/register execution off the scheduler thread —
+  strongest fix but a REAL design change (Dispatch thread-safety
+  assumptions; B1's quiesce leans on "the scheduler thread is the
+  only launcher").
+- (c) Join-grace in the barrier (a pipeline's first post-join wave
+  gets the cold-hold treatment instead of straggler accrual) —
+  smallest, but adds barrier policy surface.
+
+Deferred candidates: vLLM-side nsys forward-graph comparison; mid-run
+cudaGraphInstantiate; steady 235 µs PTIR tail.
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
 
 Measurement pitfalls found (recorded so they are never re-derived):

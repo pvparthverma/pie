@@ -867,7 +867,13 @@ async def run(args: argparse.Namespace):
                     if key in model_status:
                         engine_config[label] = model_status[key]
                 for key, value in model_status.items():
-                    if "wave" in key or "active_pipelines" in key or "missing_at_fire" in key:
+                    if (
+                        "wave" in key
+                        or "active_pipelines" in key
+                        or "missing_at_fire" in key
+                        or "straggler" in key
+                        or "cold_hold" in key
+                    ):
                         engine_config[key] = value
         except Exception:  # noqa: BLE001
             # Stats are advisory — never break a bench on a failed query.
