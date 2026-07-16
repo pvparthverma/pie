@@ -1,0 +1,218 @@
+# ptir-revise — campaign log
+
+Living log for the PTIR revise campaign. Phases R0–R5 (revision) and the
+verification campaign V1–V5 are complete; this document now tracks **V6:
+the iterative, profile-driven performance campaign** and its correctness
+prerequisites. Keep it updated: one entry per measurement/lever iteration.
+
+## Mission (V6)
+
+Beat vLLM on the reference setup (RTX 4090, Qwen3-0.6B, preset c64-o128:
+256 requests, concurrency 64, max_tokens 128, temp 0, ignore_eos, unique
+prompts) by a meaningful margin in EVERY measured dimension:
+
+1. steady-state decode throughput ≥ 110% of vLLM's
+2. TTFT not worse than vLLM
+3. prefix-heavy workload throughput (graft wins must show)
+4. mixed prefill/decode phases (no cliff vLLM doesn't have)
+5. p99 per-token latency (no tail vLLM doesn't have)
+
+The campaign ends when all five hold across 3 consecutive runs, recorded
+here.
+
+## The loop
+
+Measure (3 runs, medians, variance; `PIE_FIRE_TIMING=1` + nsys via
+`benches/analyze_nsys.py`) → attribute (write the ranking BEFORE touching
+code) → attack exactly the top contributor (one lever, one commit) →
+re-measure and gate (the lever must move its own attributed cost; full
+engine suite + CUDA tests stay green; a bench win never justifies a red
+test; a lever that didn't move its cost is reverted) → record here.
+
+Every perf change passes four litmus tests, answered in the commit
+message: universality (a new inferlet gets it automatically), structure
+not content (wire-contract facts only — never op patterns, node counts,
+program identity, sampler kind), deletion over bypass (make the slow path
+fast; never a recognized-subset fast path), expressiveness invariant
+(nothing becomes inexpressible or demoted to a slower class).
+
+Forbidden regardless of profile: op-pattern/node-count matchers, shape or
+program whitelists, backend-kind string forks, program identity in graph
+or cache keys, arrival-order scheduling in any disguise (including
+window floors near zero), capability bits the driver does not fully
+implement, silent fallbacks or caps, benchmark-workload detection.
+
+Magic numbers need a runtime derivation from a measured quantity, or a
+documented measurement at the definition site + env override + loud
+out-of-regime warning.
+
+Comparison hygiene: vLLM at its current release (0.22.0 in
+`~/vllm-bench-venv`), same model/quantization/workload generator, warm-up
+excluded both sides, same box, same session. Never compare numbers across
+different build flags (`PIE_CUDA_QWEN_ONLY=ON` release throughout).
+
+## State entering V6 (2026-07-16)
+
+Round-2 review blockers B1–B6 all closed (precondition for the first
+measurement):
+
+- B4 `b13d81ab` — wave-window knob floored at the cold-hold gather;
+  demotion counters (straggler/cold-hold) count in every build.
+- B6 `f63b79ba` — per-fire readiness-credit tracking (cancel-before-copy
+  no longer corrupts wave accounting); RETRY re-arm gets the departed
+  guard; the wave clock pauses under the depth cap.
+- B6c `8a88f52d` — multi-row masks without a row CSR reject at admission
+  instead of panicking the scheduler thread.
+- B5 `7ba88a38` — general-path KV containment clamps to device truth
+  (kv_len − live rows), unified with the composed kernel's clamp.
+- B3 `1fac840b` — pinned staging depth single-sourced in
+  `driver/cuda/src/runahead.hpp`; all three pools at run-ahead + 1
+  (DeviceBuffer's was 2 — suspected hypothesis #1 for the V5 gap).
+- B1 `9f1d61b7` — channel-registry grow quiesces the device (RV-27);
+  regression in the dispatch race stress via ballast + capacity stat.
+- B2 `f9b13676` — ATTN_MASK capability withdrawn on CUDA (RV-26): masked
+  envelopes take the loud Host fallback instead of dying at bind.
+
+Also landed (round-2 "before trusting V5" items): C2 `42dd6e30`
+(deferred-geometry exemption keyed per instance class), C3 `a1d8e71a`
+(RV-14 remnant: canonical KV demands its append geometry). Open: C1
+(evaluator↔device parity corpus), C4 (RV-6 finish), C5 (dummy-driver
+geometry oracle), #16 (KV translation contract for device-geometry
+envelope fires — 9 red e2e suites), #10, #14.
+
+Prior reference numbers (V5, 2026-07-16 pre-B-fixes, same build flags):
+
+- pie median **15,176 tok/s** (14,650–16,082, 6 reps, 0 failures)
+- vLLM median **18,720 tok/s** (18,607–18,757)
+- pie fire-timing: ~2.3 ms GPU + ~0.7 ms host residual per wave;
+  startup ramp ~400 ms of the ~13 s run; ceiling analysis ≈ 27k tok/s.
+- History: 11.4k → 15.2k during V5/V6-residual (wave window 2→6 ms,
+  grouped-stage staging depth, launch-rotation deadlock fix).
+
+Measurement-infrastructure gaps (to close early in the campaign; harness
+work, not levers):
+
+- TTFT: vllm_bench tput mode reports no latency fields; pie side has
+  p50/p99 request latency but not TTFT. Dimension 2 needs both.
+- Prefix-heavy and mixed prefill/decode presets: no preset exists yet.
+- p99 per-token latency: derive from fire timing / per-request traces.
+
+## V6 log
+
+### Iteration 0 — baseline after B-fixes (2026-07-16)
+
+Build: `a1d8e71a` (B1–B6 + C2 + C3), release, PIE_CUDA_QWEN_ONLY=ON.
+Run: `run_text_compare.py --preset c64-o128 --repetitions 3` → 6
+alternating reps/engine, fire timing on. Artifacts:
+`scratchpad/v6-campaign/iter0-baseline/20260716T050209Z/`.
+
+- pie **16,066 tok/s median** (15,836–16,502, spread 4.1%, 0 failures)
+- vLLM **18,722 tok/s median** (18,694–18,765)
+- ratio **85.8%** (was 81.1% at V5 pre-B-fixes → the B stack, most
+  plausibly B3's DeviceBuffer staging depth, bought ~+900 tok/s)
+- pie latency: p50 ≈ 1,290 ms, p99 ≈ 2,030 ms per request
+- Gate 1 target (110% of vLLM): 20,594 tok/s → need +28%.
+
+Fire-timing decomposition (rep 02-1, in-engine window 1,945 ms,
+harness elapsed 1,986 ms → only 41 ms outside the fire window):
+
+- 540 waves, steady batch locked at 64 (p50=p90=p99=64).
+- Steady cadence p50 **3,079 µs**/wave (≈20.8k tok/s instantaneous),
+  mean 3,224, p99 9,219.
+- Budget identity: 540 × p50 = 1,663 ms floor + **282 ms excess**, of
+  which **271 ms is 42 spike waves** (cadence > 2× p50) clustered at
+  the initial ramp (waves 0–14, ~100 ms) and the three cohort
+  turnovers (~460–560 ms, ~950–1,050 ms, ~1,450 ms) where prefill
+  mixes in (spike waves carry 300–500 tokens and batch dips to 41–54).
+- Host per wave: driver_submit p50 833 µs on the scheduler thread
+  (p99 4 ms), batch_build 14 µs, retire 89 µs; native_inflight p50
+  7.1 ms ≈ 2.3 cadences (pipe runs ~2.3 of 3 deep).
+
+Attribution ranking (nsys `--cuda-graph-trace=graph`, steady window
+skip-first 30 / skip-last 10; artifacts `iter0-nsys/`):
+
+1. **Steady cadence 3,079 µs = forward graph 2,795 (89%) + PTIR tail
+   kernels 235 (fused sampler ~128 + settle/pull/commit ~60 + compose
+   ~10) + true device idle 66.** The floor term is model-graph time;
+   moving it needs kernel-level comparison against vLLM's equivalent
+   step (not yet captured).
+2. **Cohort-turnover excess 271 ms** — now mechanically attributed via
+   fire-timing submit breakdowns (host clocks, profiler-free): mixed
+   prefill/decode waves pay `finish_epilogue` 3.0–5.4 ms (vs 140 µs
+   steady p50), scaling with wave tokens, ~10–15 waves per turnover ×
+   3 turnovers ≈ 120–150 ms; plus `forward_enqueue` 2.4–10 ms on
+   graph-shape misses (mid-run `cudaGraphInstantiate`, 47 × ~0.9 ms ≈
+   43 ms); plus occasional wire_compose/descriptor_resolve bursts.
+   Grouping is NOT the problem (mixed waves form exactly 2 groups,
+   2 body launches). Probe level 1 (assemble/group/execute split in
+   FinishBreakdown, `probe2.out`): assemble ≈ 8 µs, group ≈ 63 µs,
+   **execute 3.7–8.4 ms** — 98% inside `run_generated_stage`. Probe
+   level 2 (`probe3.out`): build ≈ 20 µs, workspace ≈ 2 µs, launch ≈
+   10 µs, **upload 3.3–5.2 ms** — the pinned staging arena's REGROW
+   path: `cudaFreeHost` synchronizes the whole device, so every
+   capacity ratchet on a bigger-than-before wave drained one full GPU
+   wave on the submit thread. The tokens-linearity was really
+   P(regrow): bigger metadata exceeds more slots' high-water marks.
+
+### Iteration 1 — lever: never free pinned staging on the hot path
+
+Probes `975f5ae7` (finish breakdown sectioned two levels deeper; rides
+fire timing, zero cost when off). Lever `5fa92266`:
+`PinnedUploadStaging::acquire` parks superseded blocks until
+destruction instead of cudaFreeHost (an in-flight upload keeps reading
+valid memory, so the regrow path sheds its event sync too) and grows
+geometrically (O(log) ratchets per slot per process; retained memory
+bounded ≈ 2× final capacity).
+
+- Lever moved its own cost: worst `finish_epilogue_execute_us`
+  **8,441 → 460 µs**; the 3–5 ms mixed-wave class vanished
+  (`lever1.out`).
+- Gates: ctest 41/41 green post-lever; workspace check green.
+- Clean A/B (direct pie runs, no instrumentation, back-to-back, same
+  session): with lever [14,281 / 15,535 / 15,531] median **15,531**;
+  without [15,396 / 14,734 / 15,143] median **15,143**. +2.6% on
+  medians but inside this box's noise band (below). VERDICT: **keep**
+  — the attributed cost moved decisively; aggregate gain is real but
+  under-resolved by the environment.
+
+**Environment finding that re-baselines everything (2026-07-16):**
+the box runs `intel_pstate` in **powersave**. pie's submit thread is
+bursty (~30% duty per 3 ms wave), so its cores drop clocks/C-states
+between waves; vLLM's engine loop self-heats and holds boost. Two
+consequences measured: (a) `PIE_FIRE_TIMING=1` makes pie ~+7% FASTER
+(the settlement-writer thread keeps the package hot) — so iteration
+0's 16,066 "baseline" and V5's 15,176 were instrumentation-flattered;
+honest clean pie is ≈ 14.3–15.6k with ±4–5% spread; (b) clean-run
+noise swamps single-lever aggregate effects. Ask the operator to pin
+the governor to `performance` (root) for gate runs; until then, gate
+comparisons need ≥3 reps and micro-attribution stays the primary
+verdict. A candidate engine-side lever (own iteration, own
+measurement): `cudaDeviceScheduleSpin` for the driver's sync
+primitives — cuts event-wake latency universally and holds clocks,
+the standard dedicated-server posture; must be measured under both
+governors before landing.
+
+Ranking for iteration 2 (re-attribute first — the turnover stall
+class is gone, so the mix shifted):
+
+1. Forward graph 2,795 µs — needs the vLLM-equivalent step time
+   (nsys on vLLM) to know how much is on the table.
+2. Remaining turnover excess: mid-run `cudaGraphInstantiate`
+   (~43 ms/run over 47 shapes) and prefill scheduling.
+3. Steady PTIR tail 235 µs/wave (overlap with next forward).
+4. CPU-clock sensitivity (ScheduleSpin lever, or operator pins the
+   governor).
+3. Outside-fire overhead is only 41 ms — not worth a lever yet.
+
+Measurement pitfalls found (recorded so they are never re-derived):
+
+- The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys
+  API table are **CUPTI's own activity-buffer churn** — an LD_PRELOAD
+  interposer (scratchpad `v6-campaign/pinshim/`) sees ~zero pinned
+  calls in identical un-profiled runs, with or without fire timing.
+  Never attribute host-API costs from an nsys capture without
+  cross-checking un-profiled.
+- Comparison hygiene: `run_text_compare --collect-fire-timing` runs
+  pie WITH instrumentation while vLLM runs clean. The gate runs must
+  use `--no-collect-fire-timing` for both; attribution runs keep it
+  and accept the overhead.
