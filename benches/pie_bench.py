@@ -26,6 +26,7 @@ from common import (
     hf_chat_token_ids_and_counts,
     make_prompts,
     maybe_set_cpu_affinity,
+    request_max_tokens,
     resolve_local_model,
     summarize,
     visible_cuda_devices,
@@ -522,6 +523,8 @@ async def run(args: argparse.Namespace):
             }
 
         async def launch_one(i: int, *, max_tokens: int | None = None):
+            if max_tokens is None and getattr(args, "mixed_phase", False):
+                max_tokens = request_max_tokens(args, i)
             inp = {
                 **common_input(max_tokens),
                 "prompt": prompts[i],

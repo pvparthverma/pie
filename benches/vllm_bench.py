@@ -311,14 +311,28 @@ def run_streaming(args: argparse.Namespace):
         ignore_eos=args.ignore_eos,
     )
 
-    async def stream_one(request_id: str, prompt, prompt_count: int) -> RequestResult:
+    def sampling_for(i: int) -> "SamplingParams":
+        if not getattr(args, "mixed_phase", False):
+            return sampling
+        return SamplingParams(
+            temperature=args.temperature,
+            top_p=args.top_p,
+            max_tokens=request_max_tokens(args, i),
+            ignore_eos=args.ignore_eos,
+        )
+
+    async def stream_one(
+        request_id: str, prompt, prompt_count: int, params=None
+    ) -> RequestResult:
         start = time.perf_counter()
         ttft_s = None
         last_tick = None
         gaps_us: list[int] = []
         n_tokens = 0
         try:
-            async for out in engine.generate(prompt, sampling, request_id):
+            async for out in engine.generate(
+                prompt, params or sampling, request_id
+            ):
                 now = time.perf_counter()
                 new_total = len(out.outputs[0].token_ids)
                 if new_total > n_tokens:
@@ -363,6 +377,7 @@ def run_streaming(args: argparse.Namespace):
                         f"req-{i}",
                         prompts[args.warmup + i],
                         prompt_counts[args.warmup + i],
+                        sampling_for(i),
                     )
                     for i in range(n)
                 )
