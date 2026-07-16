@@ -664,6 +664,51 @@ plausibly the same mechanism seen from the resident requests' side
 (waves stretched while joins/prefills are absorbed). One
 decomposition, three gates.
 
+### Iteration 13 — rolling-join decomposition (attribution, in progress)
+
+Fire-timing run at HEAD (`join-decomp.{out,json}`, tput 16,643 with
+instrumentation; per-fire lifecycle on one µs clock). Steady-window
+joins (processes 120–240 of 256), medians / p95:
+
+| segment (per process) | p50 | p95 |
+|---|---|---|
+| instantiate | 3.2 ms | 17.5 ms |
+| **instantiate→bind gap** | **457.8 ms** | 478.4 ms |
+| bind (compile+register+driver) | 5.7 ms | 16.4 ms |
+| bind→submit | 0.1 ms | 0.7 ms |
+| submit→ready (queue) | 1.0 ms | 7.0 ms |
+| ready→native complete (barrier wait) | 9.5 ms (≈3 waves) | 20.1 ms |
+| TTFT (engine-side) | 483.9 ms | 501.1 ms |
+
+The wave barrier is NOT the culprit: once the prefill pass is ready
+it rides within ~3 waves (9.5 ms). The entire join cost sits in the
+gap between instantiation finishing and the forward pass arriving to
+bind — i.e., in the guest prologue (configure, tokenize, reserve,
+channel setup) or a serialized runtime service it awaits.
+
+Ruled out so far:
+
+- **Control-slot starvation**: control occupancy is µs-scale
+  (register_channels p50 0.10 ms, bind_instance 0.04 ms,
+  close_channel ~0), control-to-control gaps p50 ≈ 0 — and ~90
+  OTHER instances bind inside one victim's 442 ms window. The wait
+  is per-process, not a shared-queue backlog.
+- **Executor thread starvation**: rerun with --worker-threads 8 →
+  gap_bind p50 448 ms, unchanged. Not CPU contention on the wasm
+  executor.
+
+Remaining suspects, in order: (a) working-set page-reserve
+admission (`ws.reserve`) holding new instances until capacity frees
+— endowment/oversubscription arithmetic, not wave mechanics; (b) a
+serialized singleton service round-trip in the guest prologue
+(tokenizer/chat-template/model-configure — the same actor found
+serializing instantiation in iteration 7). Next probe: locate the
+reserve/admission wait condition in the runtime and either find its
+existing counter or add a fire-timing event for admission wait; a
+64-endowment × 64-resident arithmetic check may already answer it.
+Cold-join (ttft-64 shape) only pays ~40 ms for the same prologue —
+whatever blocks is load-dependent, consistent with admission.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys
