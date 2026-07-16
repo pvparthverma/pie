@@ -377,14 +377,51 @@ Two structural findings from the failure:
    only after first participation, riding waves opportunistically
    until then — cold-hold already handles the bootstrap analog).
 
-Ranking for iteration 8:
+### Iteration 8 — graph-padding design (attributed, ready to build)
 
-1. The join-absorption design question (above) — gates both remaining
-   demotions (33–39) and every future join-latency lever.
-2. Mid-run cudaGraphInstantiate (~43 ms over 47 shapes) — independent
-   of the join question.
-3. Steady PTIR tail 235 µs/wave (~7% of cadence) — material for
-   gate 1 since kernels are at parity.
+Census at HEAD (`pie-iter6.sqlite`): 54 distinct forward graphs
+executed; ONE ran 467× (steady b64), warmup's ran 128×, and ~50 ran
+1–6× each — near-single-use captures at ~1 ms apiece on the submit
+thread (54 total ≈ 53 ms), clustered at ramp and swaps. Cause: the
+prewarm captures the full request lattice (`{R,R}` for R in
+1,2,4,8..64) but the runtime graph lookup keys on UNPADDED
+`{forward_R, forward_N}` — every off-lattice decode width (46, 53, …)
+misses and captures a throwaway graph. The R2 deletion `44492f63` was
+right (that gate lived on a dead non-PTIR path, `!has_write_desc` vs
+`has_write_desc` — contradictory); padding for the LIVE PTIR path
+never existed.
+
+Design (uses in-band validity as the general mechanism, per the
+plan's own precedent): for graph-eligible pure-decode waves, pad to
+`forward_graph_request_bucket(R)`:
+
+- host arrays for `invoke_prepare` + the persistent-input refill gain
+  pad rows: token 0, position 0, one KV page = `graph_pad_page`,
+  kvlpl 1, `w_page = graph_pad_page` with distinct `w_off`,
+  `slot_ids = graph_pad_slot` (the dead loop at compose.cpp:1229 is
+  the vestigial pattern), and **row_valid = 0** so the write path
+  treats pad rows as in-band-invalid;
+- device-composed waves need the same fill device-side for rows
+  R..bucket (extend `enqueue_fixed_decode`'s pad handling, which
+  already carries `dummy_page` + `row_valid`);
+- MUST verify the KV-write kernels fully gate on row_valid before
+  landing (the sacrificial pad page absorbs any residual write);
+- key becomes `{bucket, bucket, variant}` — always lattice-resident,
+  zero mid-run instantiates; the graph cache SHRINKS (54 → ~10 keys).
+
+Expected: ~53 ms submit-thread stalls gone plus their swap knock-on;
+also removes a run-to-run variance source (which shapes miss is
+phase-dependent).
+
+Ranking for iteration 8 (unchanged order):
+
+1. The join-absorption design question — gates both remaining
+   demotions (33–39) and every future join-latency lever (operator
+   input requested; two levers measured negative because the swap
+   relies on join smearing).
+2. Graph padding to the lattice (designed above — next lever to
+   build).
+3. Steady PTIR tail 235 µs/wave (~7% of cadence).
 4. Then the other gate dimensions need harness work (TTFT fields,
    prefix-heavy and mixed presets, per-token p99).
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
