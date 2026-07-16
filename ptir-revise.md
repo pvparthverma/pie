@@ -175,33 +175,51 @@ bounded ≈ 2× final capacity).
   — the attributed cost moved decisively; aggregate gain is real but
   under-resolved by the environment.
 
-**Environment finding that re-baselines everything (2026-07-16):**
-the box runs `intel_pstate` in **powersave**. pie's submit thread is
-bursty (~30% duty per 3 ms wave), so its cores drop clocks/C-states
-between waves; vLLM's engine loop self-heats and holds boost. Two
-consequences measured: (a) `PIE_FIRE_TIMING=1` makes pie ~+7% FASTER
-(the settlement-writer thread keeps the package hot) — so iteration
-0's 16,066 "baseline" and V5's 15,176 were instrumentation-flattered;
-honest clean pie is ≈ 14.3–15.6k with ±4–5% spread; (b) clean-run
-noise swamps single-lever aggregate effects. Ask the operator to pin
-the governor to `performance` (root) for gate runs; until then, gate
-comparisons need ≥3 reps and micro-attribution stays the primary
-verdict. A candidate engine-side lever (own iteration, own
-measurement): `cudaDeviceScheduleSpin` for the driver's sync
-primitives — cuts event-wake latency universally and holds clocks,
-the standard dedicated-server posture; must be measured under both
-governors before landing.
+**Environment / methodology findings (2026-07-16, corrected same
+day):** the box runs `intel_pstate` in powersave. An initial pair of
+runs suggested `PIE_FIRE_TIMING=1` makes pie ~+7% faster (observer
+effect); a matched re-test with per-core frequency sampling REFUTED
+this — clean 14,949 vs instrumented 15,024, identical frequency
+profiles. The real phenomenon: **pie's clean-run throughput varies
+14.3–15.7k (±5%) run to run while vLLM holds ±0.3%.** Single-lever
+aggregate effects (~1–2%) are unmeasurable until the variance is
+tamed; micro-attribution is the verdict mechanism meanwhile.
+**Operator directive: the governor stays as-is — vLLM does not need
+the box tuned, so pie may not ask.** Anything clock-related must be
+fixed in-engine or not at all.
 
-Ranking for iteration 2 (re-attribute first — the turnover stall
-class is gone, so the mix shifted):
+### Iteration 2 — attribution: the run-to-run variance IS the target
 
-1. Forward graph 2,795 µs — needs the vLLM-equivalent step time
-   (nsys on vLLM) to know how much is on the table.
-2. Remaining turnover excess: mid-run `cudaGraphInstantiate`
-   (~43 ms/run over 47 shapes) and prefill scheduling.
-3. Steady PTIR tail 235 µs/wave (overlap with next forward).
-4. CPU-clock sensitivity (ScheduleSpin lever, or operator pins the
-   governor).
+Segmented wave-trace comparison across three instrumented runs
+(`probe2` 16,369 / `probe3` 16,085 / `lever1` 15,296 tok/s):
+
+- Steady cadence is IDENTICAL across runs (p50 3,008 / 2,998 /
+  3,006 µs). The fast/slow difference lives entirely in the
+  turnover/swap regions: spike excess 283 / 316 / 355 ms and, most
+  telling, narrow-wave (batch < 55) bursts at late turnovers — the
+  slow run pays bursts of 35 and 38 narrow waves at ~1.4 s and
+  ~2.4 s where the fast run pays 7 and 4.
+- Interpretation: at cohort swap, ~30–60 pipelines leave and join
+  nearly simultaneously (uniform 128-token completions). While the
+  new cohort binds + prefills, the active fleet is structurally
+  small (narrow waves are partly unavoidable), but the DURATION and
+  raggedness of the swap varies wildly run to run — sometimes the
+  fleet re-coheres in a handful of waves, sometimes it drags for
+  dozens. Whether the ragged tail is straggler DEMOTION (barrier
+  splitting a full fleet) or structural small-fleet needs the
+  straggler/cold-hold counters (unconditional since B4) read per
+  run — next probe.
+- Gate relevance: this variance is also gate 5 (p99 tail) and gate 4
+  (mixed-phase cliff) in miniature. Making the swap deterministic
+  attacks three gates at once.
+
+Next steps (in order): (1) read scheduler demotion/wave counters per
+run to split demotion storms from structural narrowness; (2) time the
+bind+prefill pipeline ramp per cohort (control-slot serialization on
+the scheduler thread is suspect — 64 binds × ~1–3 ms each); (3) then
+pick ONE lever. Deferred candidates from iteration 1's ranking:
+vLLM-side nsys for the forward-graph comparison; mid-run
+cudaGraphInstantiate; the steady 235 µs PTIR tail.
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
 
 Measurement pitfalls found (recorded so they are never re-derived):
