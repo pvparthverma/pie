@@ -581,10 +581,12 @@ pub fn check_generation(captured: u32, current: u32) -> Result<(), PrepareError>
 /// exist so the fire-time gate can verify the pass attends the FULL context
 /// (a shorter span changes upper-layer KV).
 ///
-/// Explicit `Positions`/`Pages`/`WSlot`/`WOff` geometry does NOT reject:
+/// Explicit `Pages`/`PageIndptr`/`WSlot`/`WOff` geometry is REQUIRED:
 /// every SDK-lowered pass carries it, and the fire-time gate
 /// ([`canonical_hash_tokens`]) verifies the *evaluated values* form the
-/// canonical contiguous append. A channel-fed `EmbedIndptr` (dynamic lane
+/// canonical contiguous append. A geometry-less container offers nothing
+/// to verify that mapping against, so its KV rows must never carry
+/// semantic hashes (RV-14). A channel-fed `EmbedIndptr` (dynamic lane
 /// structure) still rejects; const CSRs are value-checked at fire time.
 pub fn canonical_kv_shape(container: &pie_ptir::container::TraceContainer) -> bool {
     use pie_ptir::container::PortSource;
@@ -594,10 +596,18 @@ pub fn canonical_kv_shape(container: &pie_ptir::container::TraceContainer) -> bo
         return false;
     }
     let mut has_kv_len = false;
+    let mut has_pages = false;
+    let mut has_page_indptr = false;
+    let mut has_w_slot = false;
+    let mut has_w_off = false;
     for binding in &container.ports {
         match binding.port {
             Port::AttnMask => return false,
             Port::KvLen => has_kv_len = true,
+            Port::Pages => has_pages = true,
+            Port::PageIndptr => has_page_indptr = true,
+            Port::WSlot => has_w_slot = true,
+            Port::WOff => has_w_off = true,
             Port::EmbedIndptr => {
                 if matches!(binding.source, PortSource::Channel(_)) {
                     return false;
@@ -607,6 +617,10 @@ pub fn canonical_kv_shape(container: &pie_ptir::container::TraceContainer) -> bo
         }
     }
     has_kv_len
+        && has_pages
+        && has_page_indptr
+        && has_w_slot
+        && has_w_off
         && !container
             .stages
             .iter()
@@ -748,55 +762,54 @@ pub fn canonical_hash_tokens(
         }
     }
 
-    // Explicit write geometry: the contiguous append mapping.
-    match (
+    // Explicit write geometry: the contiguous append mapping. REQUIRED —
+    // the bind-time shape demands the geometry ports (RV-14), so absent
+    // evidence means an append this gate cannot verify: no hash.
+    let (Some(pages), Some(page_indptr), Some(w_slot), Some(w_off)) = (
         &evidence.pages,
         &evidence.page_indptr,
         &evidence.w_slot,
         &evidence.w_off,
-    ) {
-        (None, None, None, None) => {}
-        (Some(pages), Some(page_indptr), Some(w_slot), Some(w_off)) => {
-            if w_slot.len() != n
-                || w_off.len() != n
-                || page_indptr.len() != lanes + 1
-                || page_indptr[0] != 0
-            {
-                return None;
-            }
-            for lane in 0..lanes {
-                let (start, end) = (page_indptr[lane] as usize, page_indptr[lane + 1] as usize);
-                if end < start || end > pages.len() {
-                    return None;
-                }
-                let lane_pages = &pages[start..end];
-                let required = evidence.kv_len[lane].div_ceil(page_size) as usize;
-                if required == 0
-                    || required > lane_pages.len()
-                    || lane_pages[..required]
-                        .iter()
-                        .collect::<std::collections::HashSet<_>>()
-                        .len()
-                        != required
-                {
-                    return None;
-                }
-            }
-            for index in 0..n {
-                let lane = if per_token { index } else { 0 };
-                let (start, end) = (page_indptr[lane] as usize, page_indptr[lane + 1] as usize);
-                let lane_pages = &pages[start..end];
-                let position = committed_tokens + index as u32;
-                let page = (position / page_size) as usize;
-                if page >= lane_pages.len()
-                    || w_slot[index] != lane_pages[page]
-                    || w_off[index] != position % page_size
-                {
-                    return None;
-                }
-            }
+    ) else {
+        return None;
+    };
+    if w_slot.len() != n
+        || w_off.len() != n
+        || page_indptr.len() != lanes + 1
+        || page_indptr[0] != 0
+    {
+        return None;
+    }
+    for lane in 0..lanes {
+        let (start, end) = (page_indptr[lane] as usize, page_indptr[lane + 1] as usize);
+        if end < start || end > pages.len() {
+            return None;
         }
-        _ => return None,
+        let lane_pages = &pages[start..end];
+        let required = evidence.kv_len[lane].div_ceil(page_size) as usize;
+        if required == 0
+            || required > lane_pages.len()
+            || lane_pages[..required]
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != required
+        {
+            return None;
+        }
+    }
+    for index in 0..n {
+        let lane = if per_token { index } else { 0 };
+        let (start, end) = (page_indptr[lane] as usize, page_indptr[lane + 1] as usize);
+        let lane_pages = &pages[start..end];
+        let position = committed_tokens + index as u32;
+        let page = (position / page_size) as usize;
+        if page >= lane_pages.len()
+            || w_slot[index] != lane_pages[page]
+            || w_off[index] != position % page_size
+        {
+            return None;
+        }
     }
 
     // Wire agreement — the driver must execute exactly what we hash. A
@@ -839,13 +852,19 @@ mod tests {
         }
     }
 
-    /// A minimal canonical decode container: embed tokens + kv-len +
-    /// epilogue. Channels: 0 tok (device-loop), 1 klen.
+    /// A minimal canonical decode container: embed tokens + kv-len + the
+    /// explicit append geometry every SDK-lowered pass carries (RV-14) +
+    /// epilogue. Channels: 0 tok (device-loop), 1 klen, 2 pages,
+    /// 3 page-indptr, 4 w_slot, 5 w_off.
     fn plain_decode_container() -> pie_ptir::container::TraceContainer {
         pie_ptir::container::TraceContainer {
             names: vec![],
             channels: vec![
                 ch(Shape::vector(1), DType::I32, HostRole::None),
+                ch(Shape::vector(1), DType::U32, HostRole::None),
+                ch(Shape::vector(4), DType::U32, HostRole::None),
+                ch(Shape::vector(2), DType::U32, HostRole::None),
+                ch(Shape::vector(1), DType::U32, HostRole::None),
                 ch(Shape::vector(1), DType::U32, HostRole::None),
             ],
             ports: vec![
@@ -856,6 +875,22 @@ mod tests {
                 PortBinding {
                     port: Port::KvLen,
                     source: pie_ptir::container::PortSource::Channel(1),
+                },
+                PortBinding {
+                    port: Port::Pages,
+                    source: pie_ptir::container::PortSource::Channel(2),
+                },
+                PortBinding {
+                    port: Port::PageIndptr,
+                    source: pie_ptir::container::PortSource::Channel(3),
+                },
+                PortBinding {
+                    port: Port::WSlot,
+                    source: pie_ptir::container::PortSource::Channel(4),
+                },
+                PortBinding {
+                    port: Port::WOff,
+                    source: pie_ptir::container::PortSource::Channel(5),
                 },
             ],
             stages: vec![StageProgram {
@@ -869,6 +904,21 @@ mod tests {
     #[test]
     fn canonical_shape_accepts_the_plain_decode() {
         assert!(canonical_kv_shape(&plain_decode_container()));
+    }
+
+    #[test]
+    fn canonical_shape_requires_the_explicit_append_geometry() {
+        // RV-14: a geometry-less container offers nothing to verify the
+        // append mapping against — its KV rows must never carry semantic
+        // hashes, so the shape gate demands every geometry port.
+        for port in [Port::Pages, Port::PageIndptr, Port::WSlot, Port::WOff] {
+            let mut c = plain_decode_container();
+            c.ports.retain(|p| p.port != port);
+            assert!(
+                !canonical_kv_shape(&c),
+                "a container without {port:?} must not be canonical"
+            );
+        }
     }
 
     #[test]
