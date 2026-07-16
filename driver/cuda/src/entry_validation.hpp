@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 
 #include <pie_driver_abi.h>
@@ -147,6 +148,10 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
     for (std::size_t i = 0; i < physical_pages.len; ++i) {
         if (physical_pages.ptr[i] >=
             static_cast<std::uint32_t>(device_pages)) {
+            std::fprintf(stderr,
+                         "[pie-driver-cuda] launch validation: physical page "
+                         "%u out of range (device has %d)\n",
+                         physical_pages.ptr[i], device_pages);
             return PIE_STATUS_INVALID_ARGUMENT;
         }
     }
@@ -167,10 +172,21 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
             launch.kv_page_indptr.ptr[request];
         const std::uint32_t last_len =
             launch.kv_last_page_lens.ptr[request];
+        // A deferred-PTIR request ships no wire pages — the driver resolves
+        // its geometry in-graph, and the wire `last_page_len` is engine-side
+        // append bookkeeping, not wire geometry. Nothing to cross-check.
+        if (deferred_ptir_geometry && !has_pages) {
+            continue;
+        }
         if ((!has_pages && last_len != 0) ||
             (has_pages &&
              (last_len == 0 ||
               last_len > static_cast<std::uint32_t>(page_size)))) {
+            std::fprintf(stderr,
+                         "[pie-driver-cuda] launch validation: request %zu "
+                         "page/last-len mismatch (pages=%u last_len=%u "
+                         "page_size=%d)\n",
+                         request, page_count, last_len, page_size);
             return PIE_STATUS_INVALID_ARGUMENT;
         }
         const std::uint32_t query_rows =
@@ -179,6 +195,11 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
         if (query_rows != 0) {
             if (!has_pages) {
                 if (deferred_ptir_geometry) continue;
+                std::fprintf(stderr,
+                             "[pie-driver-cuda] launch validation: request "
+                             "%zu has %u query rows but no KV pages and no "
+                             "deferred PTIR geometry\n",
+                             request, query_rows);
                 return PIE_STATUS_INVALID_ARGUMENT;
             }
             const std::uint64_t kv_len =
@@ -186,6 +207,12 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
                     static_cast<std::uint32_t>(page_size) +
                 last_len;
             if (kv_len < query_rows) {
+                std::fprintf(stderr,
+                             "[pie-driver-cuda] launch validation: request "
+                             "%zu kv_len %llu < query rows %u\n",
+                             request,
+                             static_cast<unsigned long long>(kv_len),
+                             query_rows);
                 return PIE_STATUS_INVALID_ARGUMENT;
             }
         }

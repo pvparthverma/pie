@@ -1402,7 +1402,12 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
     std::vector<pie_cuda_driver::pipeline::InstanceRecord> launch_instances;
     const int resolve_status =
         registry_->resolve_instances(launch.instance_ids, &launch_instances);
-    if (resolve_status != PIE_STATUS_OK) return resolve_status;
+    if (resolve_status != PIE_STATUS_OK) {
+        std::cerr << "[pie-driver-cuda] launch rejected: instance resolve "
+                     "failed with status "
+                  << resolve_status << "\n";
+        return resolve_status;
+    }
     const int resource_status = pie_cuda_driver::abi::validate_launch_resources(
         launch,
         kv_cache_->num_pages(),
@@ -1412,20 +1417,27 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
             ? executor_->rs_cache->rs_buffer_num_slots()
             : 0,
         multimodal_limits_);
-    if (resource_status != PIE_STATUS_OK) return resource_status;
+    if (resource_status != PIE_STATUS_OK) {
+        std::cerr << "[pie-driver-cuda] launch rejected: resource validation "
+                     "failed with status "
+                  << resource_status << "\n";
+        return resource_status;
+    }
     LaunchScratch scratch;
     pie_native::LaunchView view = scratch.build(launch, launch_instances);
     const bool has_ptir_launch = !view.ptir_program_hashes.empty();
     if (!has_ptir_launch) {
+        std::cerr << "[pie-driver-cuda] launch rejected: no PTIR program on "
+                     "the batch\n";
         return PIE_STATUS_INVALID_ARGUMENT;
     }
     std::string ptir_error;
     const int ptir_status = registry_->validate_launch(view, &ptir_error);
     if (ptir_status != PIE_STATUS_OK) {
-        if (!ptir_error.empty()) {
-            std::cerr << "[pie-driver-cuda] launch rejected: "
-                      << ptir_error << "\n";
-        }
+        std::cerr << "[pie-driver-cuda] launch rejected: "
+                  << (ptir_error.empty() ? "(validator gave no reason)"
+                                         : ptir_error)
+                  << "\n";
         return ptir_status;
     }
     try {
