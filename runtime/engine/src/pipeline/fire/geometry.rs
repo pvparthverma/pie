@@ -931,6 +931,18 @@ mod tests {
             0,
             "a masked envelope demands the mask descriptor port"
         );
+        // RV-26: the geometry ports alone must NOT satisfy a masked
+        // envelope. A driver that advertises geometry ports but cannot
+        // execute per-lane masks in its envelope compose (CUDA today)
+        // routes masked envelopes through the loud Host fallback — a
+        // driver that CLAIMS the mask port turns that fallback into a
+        // bind error, which is why claiming it demands real execution.
+        let required = envelope_required_ports(&envelope);
+        assert_ne!(
+            required & pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS,
+            required,
+            "geometry ports alone must not admit a masked envelope"
+        );
 
         // A non-bool mask channel is a classification error, not a fallback.
         let bad = container.channels.len() as u32 - 1;

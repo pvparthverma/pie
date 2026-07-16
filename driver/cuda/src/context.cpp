@@ -1333,8 +1333,20 @@ int Context::Impl::load_model(
         {"has_mtp_logits", has_usable_mtp_logits},
         {"has_mtp_drafts", false},
         {"has_value_head", false},
-        {"device_geometry_port_mask",
-         PIE_DEVICE_GEOMETRY_PORTS | PIE_DEVICE_PORT_ATTN_MASK},
+        // RV-26: PIE_DEVICE_PORT_ATTN_MASK is deliberately NOT advertised.
+        // The runtime classifies masked device-carried decode into the
+        // DecodeEnvelope class exactly when this mask claims the port, but
+        // this driver cannot execute that class: the envelope verifier
+        // (is_decode_envelope_trace) has no AttnMask arm and both envelope
+        // compose paths (enqueue_fixed_decode / enqueue_decode_envelopes)
+        // carry no per-lane mask state — so a claimed mask port turned the
+        // classifier's loud Host fallback into a bind error. Re-advertise
+        // only together with all three: a verifier arm for the port,
+        // per-lane mask state through both composes, and per-row mask
+        // application in the composed decode attention. (The general
+        // resolved path does consume masks, but an envelope-class batch
+        // must compose — there is no per-fire fallback past composition.)
+        {"device_geometry_port_mask", PIE_DEVICE_GEOMETRY_PORTS},
         {"max_forward_tokens", mem_plan.capacity.max_forward_tokens},
         {"max_forward_requests", max_forward_requests_caps},
         {"max_page_refs", mem_plan.capacity.max_page_refs},
