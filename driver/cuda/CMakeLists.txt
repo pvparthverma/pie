@@ -345,6 +345,7 @@ add_library(pie_driver_cuda_lib STATIC
   # kernels/ -- fused kernels
   src/kernels/add_bias.cu
   src/kernels/argmax.cu
+  src/kernels/graph_pad.cu
   src/kernels/causal_conv1d.cu
   ${PIE_CUDA_CUSTOM_ALL_REDUCE_SOURCE}
   src/kernels/deinterleave.cu

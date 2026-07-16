@@ -12,6 +12,17 @@ PersistentInputs PersistentInputs::allocate(
     int max_mtp_draft_rows)
 {
     PersistentInputs p;
+    // Graph-lattice padding headroom: a graph-eligible wave pads to the
+    // next request bucket (`forward_graph_request_bucket`, gaps ≤ 16), so
+    // every per-token / per-request / per-page buffer carries slack for
+    // the pad lanes. For device-composed waves the page total is
+    // device-only knowledge, so the page-array bound cannot be checked
+    // host-side per wave — the slack makes the pad-fill kernel's writes
+    // in-bounds by construction.
+    constexpr int kGraphPadSlack = 16;
+    max_workspace_tokens += kGraphPadSlack;
+    max_requests += kGraphPadSlack;
+    max_kv_pages += kGraphPadSlack;
     p.tokens             = DeviceBuffer<std::uint32_t>::alloc(max_workspace_tokens);
     p.positions          = DeviceBuffer<std::uint32_t>::alloc(max_workspace_tokens);
     p.sampled            = DeviceBuffer<std::int32_t >::alloc(max_workspace_tokens);

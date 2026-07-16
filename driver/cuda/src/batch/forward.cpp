@@ -444,6 +444,37 @@ ForwardInputViews make_forward_input_views(
     };
 }
 
+bool forward_graph_replay_eligible(
+    const BatchEngine& engine,
+    bool is_pure_decode,
+    bool have_custom_mask,
+    bool rs_buffer_write,
+    bool rs_buffer_fold,
+    bool has_write_desc,
+    int structured_window_left,
+    bool use_slots,
+    const std::uint8_t* is_fresh_h_data,
+    int forward_R,
+    int num_images,
+    int num_clips,
+    bool has_stage_hooks) {
+    return engine.graph_cache != nullptr &&
+        engine.forward_fn.graph_safe &&
+        is_pure_decode &&
+        !have_custom_mask &&
+        !rs_buffer_write &&
+        !rs_buffer_fold &&
+        has_write_desc &&
+        structured_window_left == -2 &&
+        graph_replay_has_no_host_resets(
+            use_slots,
+            is_fresh_h_data,
+            static_cast<std::size_t>(std::max(forward_R, 0))) &&
+        num_images == 0 &&
+        num_clips == 0 &&
+        !has_stage_hooks;
+}
+
 void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) {
     auto& ws = engine.ws;
     auto& kv_cache = engine.kv_cache;
@@ -452,22 +483,20 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
     auto& pi = engine.inputs;
     auto& forward_fn = engine.forward_fn;
 
-    const bool graph_eligible =
-        engine.graph_cache != nullptr &&
-        engine.forward_fn.graph_safe &&
-        in.is_pure_decode &&
-        !in.have_custom_mask &&
-        !in.rs_buffer_write &&
-        !in.rs_buffer_fold &&
-        in.has_write_desc &&
-        in.structured_window_left == -2 &&
-        graph_replay_has_no_host_resets(
-            in.use_slots,
-            in.is_fresh_h_data,
-            static_cast<std::size_t>(std::max(in.forward_R, 0))) &&
-        in.num_images == 0 &&
-        in.num_clips == 0 &&
-        in.stage_hooks == nullptr;
+    const bool graph_eligible = forward_graph_replay_eligible(
+        engine,
+        in.is_pure_decode,
+        in.have_custom_mask,
+        in.rs_buffer_write,
+        in.rs_buffer_fold,
+        in.has_write_desc,
+        in.structured_window_left,
+        in.use_slots,
+        in.is_fresh_h_data,
+        in.forward_R,
+        in.num_images,
+        in.num_clips,
+        in.stage_hooks != nullptr);
     if (graph_eligible) {
         const std::uint32_t graph_layout =
             engine.forward_fn.invoke_graph_layout();

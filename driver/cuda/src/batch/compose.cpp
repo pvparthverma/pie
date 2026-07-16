@@ -24,6 +24,7 @@
 #include "cuda_check.hpp"
 #include "device_buffer.hpp"
 #include "kernels/argmax.hpp"
+#include "kernels/graph_pad.hpp"
 #include "kernels/pack_dense_mask.hpp"
 #include "model/loaded_model.hpp"
 #include "model/stage_hooks.hpp"
@@ -1204,6 +1205,67 @@ void handle_fire_batch(
             has_write_desc = true;
         }
 
+        // Graph-lattice padding decision (V6 iterations 8–9). The prewarm
+        // captures forward graphs for every request-lattice bucket, but an
+        // off-lattice pure-decode width (a cohort swap's 46, 53, …) used to
+        // miss the cache and capture a throwaway single-use graph (~1 ms on
+        // the submit thread; ~50 per c64 run). Eligible waves now pad to
+        // `forward_graph_request_bucket`. Pad lanes are in-band-invalid
+        // (`row_valid = 0` — the KV-write kernels in split_packed.cu skip
+        // them) and their device CSR rows are written COHERENTLY by the
+        // pad-fill kernel below; stale device rows are NOT acceptable for
+        // CSRs (a stale indptr below the real total wraps the per-row page
+        // count negative — the iteration-8 hang). Shares
+        // run_forward_dispatch's eligibility predicate so padded waves
+        // always match cached keys.
+        const bool has_attention_stages =
+            engine.dispatch->launch_has_attention_stages(dispatch_view);
+        int graph_pad_requests = 0;
+        {
+            // `is_fresh` is passed as nullptr: for RS models the shared
+            // predicate then answers conservatively (no padding, exact-shape
+            // keys — exactly today's behavior), while every non-RS model
+            // pads. RS-model padding can follow once RS graphs matter.
+            const bool eligible = forward_graph_replay_eligible(
+                engine,
+                is_pure_decode,
+                have_custom_mask,
+                rs_is_write,
+                rs_is_fold,
+                has_write_desc,
+                structured_window_left,
+                use_slots,
+                nullptr,
+                forward_R,
+                img_num_images,
+                aud_num_clips,
+                has_attention_stages);
+            if (eligible && engine.graph_pad_page >= 0) {
+                const int max_requests = std::min(
+                    engine.max_forward_requests, engine.max_workspace_tokens);
+                const int bucket =
+                    forward_graph_request_bucket(forward_R, max_requests);
+                const int padding = bucket - forward_R;
+                const std::size_t padded_tokens =
+                    static_cast<std::size_t>(forward_N) +
+                    static_cast<std::size_t>(std::max(padding, 0));
+                const bool fits = padding > 0 &&
+                    padded_tokens <= pi.tokens.size() &&
+                    padded_tokens <= pi.row_valid.size() &&
+                    padded_tokens <=
+                        static_cast<std::size_t>(tensor_rows(ws.logits)) &&
+                    static_cast<std::size_t>(bucket) + 1 <=
+                        pi.qo_indptr.size() &&
+                    static_cast<std::size_t>(bucket) + 1 <=
+                        pi.kv_page_indptr.size() &&
+                    static_cast<std::size_t>(bucket) <=
+                        pi.kv_last_page_lens.size();
+                if (fits) {
+                    graph_pad_requests = padding;
+                }
+            }
+        }
+
         // Linear-attention rs_cache slots. Runtime owns slot assignment;
         // RS-capable models must receive one slot id per request.
         std::vector<std::int32_t> slot_ids_h;
@@ -1307,8 +1369,6 @@ void handle_fire_batch(
             ? clock::now()
             : clock::time_point{};
         dbg_ft.plan_end = t_plan_end;
-        const bool has_attention_stages =
-            engine.dispatch->launch_has_attention_stages(dispatch_view);
         if (rs_is_fold && has_attention_stages) {
             throw std::runtime_error(
                 "state-only buffered RS fold cannot execute anatomical PTIR "
@@ -1435,6 +1495,57 @@ void handle_fire_batch(
                 static_cast<std::size_t>(forward_R), page);
             h_kvpp_forward = plan_kv_page_indptr.data();
             h_kvlpl_forward = plan_kv_last_lens.data();
+        }
+
+        // Apply the graph-lattice padding decided above. Padded COPIES of
+        // the host CSRs feed the flashinfer plan / TP broadcast / graph
+        // key, while the pad-fill kernel writes the pad lanes' device rows
+        // coherently — the page CSR continues from the DEVICE-resident
+        // total, which for a device-composed wave the host does not know
+        // (a host-side copy left those rows stale and hung the attention
+        // kernel; V6 iteration 8). Runs on the launch stream after every
+        // real-row write, before the forward.
+        std::vector<std::uint32_t> pad_qo_indptr;
+        std::vector<std::uint32_t> pad_kv_page_indices;
+        std::vector<std::uint32_t> pad_kv_page_indptr;
+        std::vector<std::uint32_t> pad_kv_last_page_lens;
+        if (graph_pad_requests > 0) {
+            pad_qo_indptr.assign(
+                h_qo_forward, h_qo_forward + forward_R + 1);
+            pad_kv_page_indptr.assign(
+                h_kvpp_forward, h_kvpp_forward + forward_R + 1);
+            const std::size_t pages = pad_kv_page_indptr.back();
+            pad_kv_page_indices.assign(
+                h_kvpi_forward, h_kvpi_forward + pages);
+            pad_kv_last_page_lens.assign(
+                h_kvlpl_forward, h_kvlpl_forward + forward_R);
+            for (int r = 0; r < graph_pad_requests; ++r) {
+                pad_qo_indptr.push_back(pad_qo_indptr.back() + 1);
+                pad_kv_page_indices.push_back(
+                    static_cast<std::uint32_t>(engine.graph_pad_page));
+                pad_kv_page_indptr.push_back(
+                    pad_kv_page_indptr.back() + 1);
+                pad_kv_last_page_lens.push_back(1);
+            }
+            launch_graph_pad_rows(
+                reinterpret_cast<std::uint32_t*>(pi.qo_indptr.data()),
+                reinterpret_cast<std::uint32_t*>(pi.kv_page_indptr.data()),
+                reinterpret_cast<std::uint32_t*>(pi.kv_page_indices.data()),
+                reinterpret_cast<std::uint32_t*>(pi.kv_last_page_lens.data()),
+                reinterpret_cast<std::uint32_t*>(pi.tokens.data()),
+                reinterpret_cast<std::uint32_t*>(pi.positions.data()),
+                reinterpret_cast<std::uint8_t*>(pi.row_valid.data()),
+                forward_R,
+                forward_N,
+                graph_pad_requests,
+                static_cast<std::uint32_t>(engine.graph_pad_page),
+                cublas.stream());
+            h_qo_forward = pad_qo_indptr.data();
+            h_kvpi_forward = pad_kv_page_indices.data();
+            h_kvpp_forward = pad_kv_page_indptr.data();
+            h_kvlpl_forward = pad_kv_last_page_lens.data();
+            forward_R += graph_pad_requests;
+            forward_N += graph_pad_requests;
         }
 
         // TP fan-out. Rank 0 broadcasts the per-fire payload (header +

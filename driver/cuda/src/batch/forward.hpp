@@ -553,6 +553,26 @@ struct ForwardDispatchInputs {
     const model::StageHooks* stage_hooks = nullptr;
 };
 
+// Whether a dispatch with these properties replays/captures a forward CUDA
+// graph. ONE predicate shared by the dispatcher (which keys the graph cache)
+// and the composer (which pads eligible waves to the request lattice) — if
+// the two drift, padded waves stop matching cached graphs. `forward_R` and
+// `is_fresh_h_data` describe the REAL (pre-padding) rows.
+bool forward_graph_replay_eligible(
+    const BatchEngine& engine,
+    bool is_pure_decode,
+    bool have_custom_mask,
+    bool rs_buffer_write,
+    bool rs_buffer_fold,
+    bool has_write_desc,
+    int structured_window_left,
+    bool use_slots,
+    const std::uint8_t* is_fresh_h_data,
+    int forward_R,
+    int num_images,
+    int num_clips,
+    bool has_stage_hooks);
+
 // Run the per-fire forward body directly against `forward_fn.body`. See
 // `ForwardDispatchInputs` for why this is not a graph-replay dispatcher.
 void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in);
