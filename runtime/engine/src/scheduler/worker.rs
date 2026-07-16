@@ -2175,7 +2175,14 @@ impl BatchScheduler {
                             item,
                         );
                         progress = true;
-                        continue;
+                        // One synchronous control per pass: the outer loop
+                        // drains the scheduler channel between controls, so
+                        // a cohort-swap burst cannot let readiness credits
+                        // pile up unread while the wave window ages — the
+                        // post-burst decide then sees a dense fleet instead
+                        // of mass-demoting pipelines whose credits sat in
+                        // the mailbox (V6 iteration 5).
+                        break;
                     }
                     // Busy: rotate the close behind the queue so the fires
                     // that will quiesce it (and everything unrelated) keep
@@ -2212,6 +2219,10 @@ impl BatchScheduler {
                         item,
                     );
                     progress = true;
+                    // One synchronous control per pass (see the close arm):
+                    // credits publish between controls instead of piling up
+                    // behind a burst.
+                    break;
                 }
             }
         }
@@ -4875,6 +4886,72 @@ mod tests {
         );
         timeout(Duration::from_secs(5), launch).await??;
         Ok(())
+    }
+
+    /// Exactly ONE synchronous control dispatches per dispatch pass, so a
+    /// control burst (cohort swap: dozens of closes + binds) interleaves
+    /// with the outer loop's channel draining — readiness credits publish
+    /// between controls instead of piling up while the wave window ages.
+    #[test]
+    fn one_synchronous_control_dispatches_per_pass() {
+        let (tx_a, rx_a) = crossbeam::channel::bounded(1);
+        let (tx_b, rx_b) = crossbeam::channel::bounded(1);
+        let mut pending = VecDeque::from([
+            QueuedItem::CloseInstance {
+                id: 71,
+                pacing_wait_id: 0,
+                response: tx_a,
+            },
+            QueuedItem::CloseInstance {
+                id: 72,
+                pacing_wait_id: 0,
+                response: tx_b,
+            },
+        ]);
+        let mut driver: Option<DriverBackend> = None;
+        let mut instances = HashMap::new();
+        let mut channels = HashSet::new();
+        let mut blocked_preparations = VecDeque::new();
+        let frozen_pipelines = HashSet::new();
+        let mut in_flight_launches = VecDeque::new();
+        let mut in_flight_control = None;
+        let (preparation_tx, _preparation_rx) = crossbeam::channel::unbounded();
+        let mut active_preparations = HashSet::new();
+        let limits = SchedulerLimits {
+            max_forward_requests: 64,
+            max_forward_tokens: 64,
+            max_page_refs: 64,
+        };
+        let stats = Arc::new(SchedulerStats::default());
+        let mut policy = quorum::WaitAllPolicy::new(limits.max_forward_requests, None);
+
+        let (progress, _) = BatchScheduler::dispatch_ready_items(
+            &mut driver,
+            &mut instances,
+            &mut channels,
+            &mut pending,
+            &mut blocked_preparations,
+            &frozen_pipelines,
+            &mut in_flight_launches,
+            &mut in_flight_control,
+            &preparation_tx,
+            &mut active_preparations,
+            16,
+            limits,
+            &stats,
+            &mut policy,
+            false,
+        );
+        assert!(progress);
+        assert!(
+            rx_a.try_recv().is_ok(),
+            "the first close dispatches this pass"
+        );
+        assert!(
+            rx_b.try_recv().is_err(),
+            "the second control waits for the next pass"
+        );
+        assert_eq!(pending.len(), 1);
     }
 
     #[test]
