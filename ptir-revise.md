@@ -452,16 +452,43 @@ Kept levers so far: per-instance close gating (iter 3, `9dcddec4`),
 one-control-per-pass (iter 5, `59888f2d`), rotation-reaches-controls
 (iter 6, `940be123`), graph-lattice padding (iter 9, `7d2f54f2`).
 
-Ranking for iteration 10:
+### Iteration 10 — census after padding, and the gate-1 decomposition
 
-1. The join-absorption design question — still the biggest unlock
-   (last demotions 30–42 + un-blocks join-latency levers; operator
-   input requested).
-2. Steady PTIR tail 235 µs/wave (~7% of cadence) — with instantiates
-   gone and swaps tamed, the steady term is back on top.
-3. Re-run the nsys graph census to confirm mid-run instantiates ≈ 0
-   and re-measure occupancy (expect >0.9); re-derive the remaining
-   idle map.
+Fresh nsys census at `7d2f54f2` (under profiler load, tput 15,470):
+
+- Distinct forward graphs **54 → 28** (steady 480×, warmup 129×, a
+  handful of 6–9× stragglers remain — some shapes still escape
+  padding; not yet worth the hunt).
+- Device occupancy **0.816 → 0.867** despite profiler overhead;
+  inter-graph idle mean 800 → 541 µs.
+- Steady terms unchanged: graph p50 2,843 µs, cycle 3,148 µs,
+  between-graph device work 234 µs.
+
+**Gate-1 decomposition, now quantitative.** Instantaneous rates:
+pie 64/3.148 ms = 20.3k tok/s; vLLM 64/3.230 ms = 19.8k. Harness
+efficiency (harness ÷ instantaneous): pie 16.6/20.3 = **82%**, vLLM
+18.8/19.8 = **95%**. The 110% gate (20.6k) therefore needs BOTH:
+
+- efficiency 82% → ~95% — entirely the ramp/swap/join story, gated on
+  the join-absorption design question (operator input still
+  requested); at vLLM-level efficiency pie lands ~19.3k (103%);
+- instantaneous headroom: cycle 3.148 → ~2.98 ms, i.e. the tail
+  234 → ~85 µs. The tail breakdown at HEAD: the generated fused
+  sampler `ptir_fused_86c6…` is **128.5 µs/wave** — a 64-lane greedy
+  argmax over the 151k vocab whose memory traffic rooflines at
+  ~19 µs (64×151k×2 B at ~1 TB/s), so the generated reduction runs
+  ~6.7× off roofline. Settle/pull/commit are 21/17/7 µs — already
+  lean. THE steady lever is the generated argmax/selection kernel's
+  parallelization (improving the GENERATOR improves every program —
+  universal and structural by construction).
+
+Ranking for iteration 11:
+
+1. Generated sampler kernel efficiency (128.5 → ~30 µs/wave, ~+3%
+   aggregate and required for the gate-1 instantaneous half).
+2. The join-absorption design question (the efficiency half — the
+   single biggest unlock, operator input requested).
+3. Chase the remaining off-lattice graph stragglers (28 → ~12 keys).
 4. Gate-dimension harness work (TTFT fields, prefix-heavy and mixed
    presets, per-token p99).
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
