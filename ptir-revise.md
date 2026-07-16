@@ -345,17 +345,48 @@ median 15,390 vs 14,869 (+3.5%); straggler demotions **33–39 vs
 
 Demotion trajectory across the campaign: 39–65 → 28–49 → 33–39.
 
-Ranking for iteration 7 (all orchestration now):
+### Iteration 7 — pre-instantiation lever refuted; the join frontier
 
-1. Remaining swap/ramp idle: join-chain latency is now bounded by the
-   guest turnaround + prefill; next probe is the ramp cluster
-   (~120 ms before/at first waves) and whether instantiation
-   (1.4–2.6 ms × 256 WASM processes) serializes anywhere hot.
-2. Residual demotions 33–39 → 0 (fleet-transition holds; possibly
-   quorum join semantics — RV-7-sensitive, needs care).
-3. Mid-run cudaGraphInstantiate (~43 ms over 47 shapes).
-4. Steady PTIR tail 235 µs/wave (~7% of cadence) — now material for
+Attribution: instantiations arrive in bursts (128 at run start, 56–64
+per swap) exactly aligned with the wave-count dips. The linker service
+had an InstancePre cache but `PIE_LINKER_PREINSTANTIATE` defaulted OFF
+and the full linker was built before the cache was consulted.
+
+Lever tried: cache-first fast path + pre-instantiation default-ON.
+REFUTED twice over (interleaved A/B, 4 pairs): lost ALL four paired
+positions (median 15,828 vs 16,066) with demotions consistently higher
+(37–44 vs 30–40) — and the mechanism check showed instantiate
+round-trips did NOT drop (p50 4.4 ms, p90 22 ms): the serialized
+singleton-actor round-trip dominates, not the linker build. Reverted.
+
+Two structural findings from the failure:
+
+1. Instantiation latency is queue-wait through a one-message-at-a-time
+   actor; the fix shape is instantiating OUTSIDE the actor with a
+   cloned InstancePre (actor only manages the cache) — worth doing for
+   its own sake but see (2).
+2. The swap currently RELIES on join smearing: any change that makes
+   joins arrive more simultaneously (faster instantiation, faster
+   binds) worsens demotions. The binding constraint is the barrier's
+   absorption of simultaneous joins — the same RV-7-sensitive quorum
+   join-semantics question flagged in iterations 5–6. Until that is
+   settled, join-latency levers measure NEGATIVE. This is the design
+   question for the operator: how should the wait-all barrier treat a
+   cohort of pipelines that have joined but never yet fired (today:
+   awaited immediately, demoted after one window; alternative: awaited
+   only after first participation, riding waves opportunistically
+   until then — cold-hold already handles the bootstrap analog).
+
+Ranking for iteration 8:
+
+1. The join-absorption design question (above) — gates both remaining
+   demotions (33–39) and every future join-latency lever.
+2. Mid-run cudaGraphInstantiate (~43 ms over 47 shapes) — independent
+   of the join question.
+3. Steady PTIR tail 235 µs/wave (~7% of cadence) — material for
    gate 1 since kernels are at parity.
+4. Then the other gate dimensions need harness work (TTFT fields,
+   prefix-heavy and mixed presets, per-token p99).
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
 
 Measurement pitfalls found (recorded so they are never re-derived):
