@@ -2024,9 +2024,17 @@ impl BatchScheduler {
                         break;
                     }
                     if in_flight_launches.len() >= quorum::configured_max_in_flight() {
+                        // Depth-capped: launches cannot dispatch anyway, so
+                        // held wave work rotates back to reach ANY
+                        // dispatchable control — including lifecycle
+                        // controls with the pipe full. They are
+                        // pipe-concurrent and ~100 µs, and making a
+                        // transitioning pipeline's register→bind round
+                        // trips wait a full wave each was the cohort-swap
+                        // join-latency tail (V6 iteration 6).
                         let allow_preparation =
                             Self::has_available_preparation(pending, active_preparations);
-                        if Self::rotate_launch_for_wave_work(pending, allow_preparation, false) {
+                        if Self::rotate_launch_for_wave_work(pending, allow_preparation, true) {
                             progress = true;
                             continue;
                         }
@@ -2043,12 +2051,18 @@ impl BatchScheduler {
                         ) {
                             quorum::WaveDecision::Wait(hold) => {
                                 wait_hint = Some(hold);
+                                // A holding wave yields the thread to any
+                                // dispatchable control regardless of pipe
+                                // depth (see the depth-cap branch): the
+                                // hold is exactly when a transitioning
+                                // pipeline's bind/register round trips must
+                                // not wait a wave each.
                                 let allow_preparation =
                                     Self::has_available_preparation(pending, active_preparations);
                                 if Self::rotate_launch_for_wave_work(
                                     pending,
                                     allow_preparation,
-                                    in_flight_launches.is_empty(),
+                                    true,
                                 ) {
                                     progress = true;
                                     continue;
