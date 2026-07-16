@@ -233,23 +233,45 @@ credits arrive ragged, the barrier holds its 6 ms window and demotes
 compound. Cold-hold fires are 1/run (bootstrap only) — this is purely
 the steady-state demotion path.
 
-Lever candidates for iteration 3 (design question flagged to the
-operator before landing):
+Operator insight that reframed the lever (2026-07-16): inferlets
+submit their passes upfront, so demotions should be ~ZERO for healthy
+fleets — any demotion is the engine's own doing. Re-reading the
+dispatch loop with that lens found the true top contributor:
+**CloseInstance was not pipe-concurrent** — a front close stalled every
+launch queued behind it until the whole run-ahead pipe drained. With
+~64 closes per swap, the fleet stop-started; run-to-run variance was
+how the closes clustered.
 
-- (a) Pace control admission: registrations/binds yield to
-  launch-ready wave work in the scheduler loop (bounded controls per
-  gap) — spreads the swap over more waves, no new threads, but
-  lengthens individual bind latency; net effect needs the experiment.
-- (b) Move driver bind/register execution off the scheduler thread —
-  strongest fix but a REAL design change (Dispatch thread-safety
-  assumptions; B1's quiesce leans on "the scheduler thread is the
-  only launcher").
-- (c) Join-grace in the barrier (a pipeline's first post-join wave
-  gets the cold-hold treatment instead of straggler accrual) —
-  smallest, but adds barrier policy surface.
+### Iteration 3 — lever: per-instance close gating (`9dcddec4`)
 
-Deferred candidates: vLLM-side nsys forward-graph comparison; mid-run
-cudaGraphInstantiate; steady 235 µs PTIR tail.
+A close dispatches as soon as ITS instance is quiesced (no queued
+fires, in_flight == 0) and overlaps other instances' launches; busy
+closes rotate behind the queue (bounded, backward-only — never past
+their own instance's work). CloseChannel is pipe-concurrent outright
+(protocol-ordered after its instance closes; driver rejects live
+attachments). Only pool resizes still drain.
+
+- Clean A/B, 4 reps each, same session:
+  - tput median **14,494 → 15,983 (+10.3%)**; min 15,693 beats the
+    previous MAX 15,672.
+  - straggler_fires 39–65 → **28–44**; spread 11% → 6%.
+  - request p99 ~2,150 → ~2,030 ms (gate 5 direction).
+- Gates: engine suite 306 green (2 new tests; the same-instance
+  close-ordering test unchanged); workspace check green. Engine-only
+  change.
+- Clean ratio vs vLLM (18,765): **85.2%**.
+
+Ranking for iteration 4 (toward straggler_fires = 0, then the cadence
+floor):
+
+1. Residual swap demotions (28–44): bind/register bursts still
+   monopolize the scheduler thread between waves (control-yield /
+   paced admission — design shapes (a)/(b) from before), plus the
+   startup ramp's share.
+2. Forward graph 2,795 µs vs vLLM's step (needs vLLM nsys) — the
+   floor term that ultimately decides gate 1.
+3. Mid-run cudaGraphInstantiate (~43 ms over 47 shapes).
+4. Steady PTIR tail 235 µs/wave.
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
 
 Measurement pitfalls found (recorded so they are never re-derived):
