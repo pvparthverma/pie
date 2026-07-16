@@ -2229,6 +2229,25 @@ impl BatchScheduler {
         (progress, wait_hint)
     }
 
+    /// Static item-kind label for the control-occupancy fire-timing probe.
+    const fn item_kind(item: &QueuedItem) -> &'static str {
+        match item {
+            QueuedItem::Launch(_) => "launch",
+            QueuedItem::Prepare(_) => "prepare",
+            QueuedItem::PreLaunchCopy { .. } => "pre_launch_copy",
+            QueuedItem::RegisterProgram { .. } => "register_program",
+            QueuedItem::RegisterChannel { .. } => "register_channel",
+            QueuedItem::RegisterChannels { .. } => "register_channels",
+            QueuedItem::BindInstance { .. } => "bind_instance",
+            QueuedItem::CopyKv { .. } => "copy_kv",
+            QueuedItem::CopyKvTracked { .. } => "copy_kv_tracked",
+            QueuedItem::CopyState { .. } => "copy_state",
+            QueuedItem::ResizePool { .. } => "resize_pool",
+            QueuedItem::CloseInstance { .. } => "close_instance",
+            QueuedItem::CloseChannel { .. } => "close_channel",
+        }
+    }
+
     fn dispatch_ordered_item(
         driver: &mut Option<DriverBackend>,
         instances: &mut HashMap<u64, TrackedInstance>,
@@ -2236,6 +2255,12 @@ impl BatchScheduler {
         in_flight_control: &mut Option<PendingControl>,
         item: QueuedItem,
     ) {
+        // Control-occupancy probe (fire-timing only): how long this control
+        // holds the scheduler thread — the wave train's pacer — separating
+        // driver-call occupancy from the queue-wait the guest-side bind
+        // latencies conflate.
+        let control_timing = super::fire_timing_enabled()
+            .then(|| (Self::item_kind(&item), super::fire_timing_now_us()));
         match item {
             QueuedItem::Launch(_) | QueuedItem::Prepare(_) => unreachable!(),
             QueuedItem::PreLaunchCopy {
@@ -2486,6 +2511,17 @@ impl BatchScheduler {
                 };
                 let _ = response.send(result);
             }
+        }
+        if let Some((kind, started_us)) = control_timing {
+            let finished_us = super::fire_timing_now_us();
+            super::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "scheduler",
+                "event": "control_dispatched",
+                "kind": kind,
+                "started_us": started_us,
+                "occupancy_us": finished_us.saturating_sub(started_us),
+            }));
         }
     }
 
