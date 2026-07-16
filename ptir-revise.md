@@ -911,3 +911,31 @@ or the retained-root release path forces per-request
 canonicalization work. Next: fire-timing + class attribution on the
 sequential graft run; this is THE gate-3 blocker and an engine bug,
 not a harness artifact.
+
+**Iteration 16, part 3 — RETRACTION and the real gate-3 picture.**
+The "graft path is 3.8× slower" conclusion in part 2 was WRONG — it
+came from a single run, violating the campaign's own 3-run rule.
+Repeated alternating discriminators (2× each): roots ON 337–347 ms
+per request, OFF 361–370 ms — the graft consistently HELPS
+sequentially, saving ≈ the full prefill compute (~25 ms). The
+1,387 ms run was a one-off anomaly (unreproduced; suspect transient
+box state). Lesson re-recorded: no verdicts from n=1, even for
+"obvious" discriminators.
+
+The real c64 picture (instrumented, 8192 pages, warm roots from
+warmup): prefill-carrying waves show **52.8k prefill tokens vs 114k
+(no graft) / 12.6k (perfect graft)** — ~103 of 256 requests
+prefill FULL despite roots existing from warmup, i.e. a ~40 % miss
+rate under concurrency (sequential hit rate ≈ 100 %). tput 8.7k vs
+vLLM 13.6k. Even at perfect graft, ideal pie ≈ ~11.7k on this
+shape: gate 3 stacks the gate-1 decode gap (17k vs 18.7k at c64)
+on top of the miss rate and vLLM's chunked prefill scheduling.
+
+Gate-3 lever queue, in order:
+1. Attribute the concurrent-miss population (why ~40 % of probes
+   miss with warm roots — race on root publication at release vs
+   probe time? adoption contention on the store mutex? eligibility
+   gate failing under concurrent shapes?). Fire-side counter needed:
+   export graft hit/miss/adopted-pages through model_status.
+2. The gate-1 decode gap (shared with gate 1's remaining levers).
+3. Prefill chunking (operator policy question, already raised).
