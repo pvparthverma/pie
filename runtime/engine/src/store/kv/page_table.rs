@@ -199,6 +199,13 @@ pub struct KvPageTable {
     cache_roots: HashMap<NodeId, u32>,
     /// In-flight snapshot pins (pin counts) from fires binding a terminal.
     pins: HashMap<NodeId, u32>,
+    /// Page locations whose backings are mid-swap (suspend/restore copy in
+    /// flight). Unlike `pins` — collection anchors keyed by terminal — this
+    /// set is PRECISE: only the locations a swap transaction is actually
+    /// replacing. Its sole consumer is adoption (`page_location_pinned`):
+    /// a resident page not being moved stays adoptable even while some
+    /// working set on the same path is suspending.
+    swap_locations: HashMap<TriePageLocation, u32>,
 }
 
 impl KvPageTable {
@@ -1465,9 +1472,29 @@ impl KvPageTable {
     }
 
     pub fn page_location_pinned(&self, location: TriePageLocation) -> bool {
-        self.pins
-            .keys()
-            .any(|terminal| self.anchor_locations(*terminal).contains(&location))
+        self.swap_locations.contains_key(&location)
+    }
+
+    /// Mark the exact locations a swap transaction is replacing; overlapping
+    /// transactions stack (counted).
+    pub fn pin_swap_locations<I: IntoIterator<Item = TriePageLocation>>(&mut self, locations: I) {
+        for location in locations {
+            *self.swap_locations.entry(location).or_insert(0) += 1;
+        }
+    }
+
+    pub fn unpin_swap_locations<I: IntoIterator<Item = TriePageLocation>>(
+        &mut self,
+        locations: I,
+    ) {
+        for location in locations {
+            if let Some(count) = self.swap_locations.get_mut(&location) {
+                *count -= 1;
+                if *count == 0 {
+                    self.swap_locations.remove(&location);
+                }
+            }
+        }
     }
 
     pub fn replace_backings(

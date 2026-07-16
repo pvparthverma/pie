@@ -1000,3 +1000,42 @@ policy change), universal, and it breaks the two-defect interaction
 (pin-miss → independent copies → pressure → more swaps → more
 pins). Verify with the same census: cas_blocked ≈ 0, hit rate
 → ~100 %, then the 3-run gate-3 reading.
+
+### Iteration 17 — precise swap pins (KEPT): gate 3 flips to a win
+
+Lever: `page_location_pinned` — whose only consumer is prefix
+adoption — now consults a PRECISE set of the page locations a
+suspend/restore transaction is actually replacing
+(`swap_locations`, counted for overlap), instead of expanding every
+pinned terminal's full anchor path. Terminal pins keep their
+collection-anchor role untouched; all six commit/abort exits unpin
+symmetrically. A resident page not being moved stays adoptable even
+while a working set sharing its path is mid-swap.
+
+Verification chain:
+- Census (instrumented, c64/8192): probes 256 hit / 2 miss (the two
+  warmup prefills — correct, no roots yet), cas_blocked 0, prefill
+  mass 52.8k → **4.9k tokens**, tput 8,290 → 13,333 (+61 % with
+  instrumentation on).
+- Correctness: graft-on vs graft-off outputs bitwise-identical
+  (sha `28935ae4ee4399e0`, temp 0); engine lib 307/307.
+- **Official gate-3 reading (3 interleaved clean runs)**:
+  pie 14,157 / 13,154 / 14,060 vs vLLM 13,549 / 13,553 / 13,574 —
+  median **103.7 %, pie wins 2/3 runs** (was 43–64 %). ITL p50 pie
+  wins (3.53–3.59 vs 4.54–4.56 ms); ITL p99 still loses (15–20 vs
+  7 ms — the known tail, shared with gate 5); TTFT p95 within
+  4–9 % (tracks the queue/tput ratio).
+- Standard-shape regression pair: I 17,518 vs G 16,154 — no
+  regression (single pair; the +8 % is within documented
+  cross-batch drift, not claimed).
+
+Litmus: universal (any inferlet's adoption benefits); structural
+(swap-target locations are wire-level facts, no content); the fix
+REPLACES an over-approximation with the exact set (deletion-over-
+bypass in spirit — the coarse path-expansion check is gone);
+expressiveness unchanged. Engine `engine-I-precisepin.so`.
+
+Gate-3 remaining: the ITL p99 tail (15–20 ms — cohort churn +
+prefill floods, same causes as gate 5; chunked-prefill policy
+question still with the operator), and turning 2/3 into 3
+consecutive wins once the tail narrows.

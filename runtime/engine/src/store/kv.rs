@@ -1243,7 +1243,7 @@ impl KvStore {
                 return Err(error.into());
             }
         };
-        let pages = pages
+        let pages: Vec<SuspendPage> = pages
             .into_iter()
             .zip(host_slots)
             .map(|((location, gpu_id), host_slot)| SuspendPage {
@@ -1252,6 +1252,8 @@ impl KvStore {
                 host_slot,
             })
             .collect();
+        self.table
+            .pin_swap_locations(pages.iter().map(|page| page.location));
         Ok(KvSuspendPrepare::Prepared(KvSuspendTxn {
             working_sets: working_sets.clone(),
             pages,
@@ -1303,6 +1305,8 @@ impl KvStore {
             .collect();
         if let Err(error) = self.table.replace_backings(&replacements) {
             self.table.unpin_terminals(&txn.pinned);
+            self.table
+                .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
             self.host_pool
                 .release_reserved(txn.pages.iter().map(|page| page.host_slot).collect());
             let freed = self.table.collect_backings();
@@ -1312,6 +1316,8 @@ impl KvStore {
             return Err(error.into());
         }
         self.table.unpin_terminals(&txn.pinned);
+        self.table
+            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
         for ws in txn.working_sets {
             self.invalidate_flat(ws);
         }
@@ -1326,6 +1332,8 @@ impl KvStore {
 
     pub fn abort_suspend(&mut self, txn: KvSuspendTxn) {
         self.table.unpin_terminals(&txn.pinned);
+        self.table
+            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
         self.host_pool
             .release_reserved(txn.pages.into_iter().map(|page| page.host_slot).collect());
         let freed = self.table.collect_backings();
@@ -1374,7 +1382,7 @@ impl KvStore {
                 return Err(error.into());
             }
         };
-        let pages = swapped
+        let pages: Vec<RestorePage> = swapped
             .into_iter()
             .zip(gpu_pages)
             .map(|((location, host_slot), gpu_id)| RestorePage {
@@ -1383,6 +1391,8 @@ impl KvStore {
                 gpu_id,
             })
             .collect();
+        self.table
+            .pin_swap_locations(pages.iter().map(|page| page.location));
         Ok(KvRestoreTxn {
             working_sets: working_sets.clone(),
             pages,
@@ -1404,6 +1414,8 @@ impl KvStore {
             .collect();
         if let Err(error) = self.table.replace_backings(&replacements) {
             self.table.unpin_terminals(&txn.pinned);
+            self.table
+                .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
             self.pool
                 .release_reserved(txn.pages.iter().map(|page| page.gpu_id).collect());
             let freed = self.table.collect_backings();
@@ -1413,6 +1425,8 @@ impl KvStore {
             return Err(error.into());
         }
         self.table.unpin_terminals(&txn.pinned);
+        self.table
+            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
         for ws in txn.working_sets {
             self.invalidate_flat(ws);
         }
@@ -1424,6 +1438,8 @@ impl KvStore {
 
     pub fn abort_restore(&mut self, txn: KvRestoreTxn) {
         self.table.unpin_terminals(&txn.pinned);
+        self.table
+            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
         self.pool
             .release_reserved(txn.pages.into_iter().map(|page| page.gpu_id).collect());
         let freed = self.table.collect_backings();
