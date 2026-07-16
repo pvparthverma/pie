@@ -895,3 +895,19 @@ Also landed: `--mixed-phase` preset plumbing in the harness
 (per-request max_tokens via `request_max_tokens`; long/short
 alternation) — pie_bench/vllm_bench wiring still pending, gate-4
 readings after gate-3's diagnosis resolves.
+
+**Iteration 16 diagnosis, part 2.** Pool-size theory insufficient:
+--kv-pages 8192 (memory-parity with vLLM's fraction) still lands at
+7,748 tok/s. Then the sharp discriminator — sequential c1/n8
+prefix-heavy, roots ON vs OFF: **ON = 1,387 ms/request, OFF =
+361 ms/request (3.8× SLOWER with the cache)**. The graft is not
+merely failing to help; the graft/continuation path itself costs
+~1 s per request. (Also corrected: match_prefix IS wired into the
+prefill path — fire.rs:774 with full pass trim; the kv.rs doc
+comment claiming "store tests only" is stale.) Prime suspect: the
+trimmed continuation fire (committed=400, new≈47) falls out of the
+device envelope class into the Host class (the task-#13 pattern),
+or the retained-root release path forces per-request
+canonicalization work. Next: fire-timing + class attribution on the
+sequential graft run; this is THE gate-3 blocker and an engine bug,
+not a harness artifact.
