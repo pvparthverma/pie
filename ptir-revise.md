@@ -413,14 +413,33 @@ Expected: ~53 ms submit-thread stalls gone plus their swap knock-on;
 also removes a run-to-run variance source (which shapes miss is
 phase-dependent).
 
-Ranking for iteration 8 (unchanged order):
+**Iteration 8 build attempt — reverted with the constraint named.**
+A first implementation (shared eligibility predicate + host-CSR
+padding + row_valid pad memset) passed ctest 41/41 but HUNG the GPU at
+100% on the first padded wave. Root cause, fully diagnosed: padding
+only the HOST arrays leaves the DEVICE CSR rows beyond the real-R
+boundary stale, and at the boundary `kvpp[R_real+1](stale) −
+kvpp[R_real](real)` can go negative → unsigned wrap → the attention
+kernel walks ~2^32 pages. "Stale device rows are bounded garbage" is
+FALSE for CSR rows — differences across the pad boundary are
+unbounded. The complete lever therefore requires coherent device-side
+pad CSRs: re-upload the padded host CSRs for wire-geometry waves
+(cheap, they exist) AND a small pad-fill extension in the
+fixed-decode compose path for device-composed waves (kvpp continuation
+is device-only knowledge there). Both pieces are specified; neither is
+landable as a patch on the other. Reverted cleanly (predicate
+extraction included — it ships with the complete lever).
+
+Ranking for iteration 9:
 
 1. The join-absorption design question — gates both remaining
    demotions (33–39) and every future join-latency lever (operator
    input requested; two levers measured negative because the swap
    relies on join smearing).
-2. Graph padding to the lattice (designed above — next lever to
-   build).
+2. Graph padding to the lattice — build the COMPLETE version (host
+   re-upload + device-composed pad fill in enqueue_fixed_decode; see
+   the constraint above). Verify with a solo padded-wave run BEFORE
+   any A/B (the hang mode is silent in batch runs).
 3. Steady PTIR tail 235 µs/wave (~7% of cadence).
 4. Then the other gate dimensions need harness work (TTFT fields,
    prefix-heavy and mixed presets, per-token p99).
