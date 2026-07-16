@@ -252,21 +252,77 @@ inline bool validate_kv_write_containment(
         }
         return false;
     }
-    for (std::size_t row = 0; row < geometry.w_page.size(); ++row) {
+    const auto row_in_bounds = [&](std::size_t row,
+                                   std::uint64_t effective_lower) {
         if (geometry.token_ids[row] ==
             std::numeric_limits<std::uint32_t>::max()) {
-            continue;
+            return true;
         }
         const std::uint64_t token =
             static_cast<std::uint64_t>(geometry.w_page[row]) * page_size +
             geometry.w_off[row];
-        if (token < lower || token >= upper) {
+        if (token < effective_lower || token >= upper) {
             if (error != nullptr) {
                 *error =
                     "ptir: resolved KV write escapes containment bounds";
             }
             return false;
         }
+        return true;
+    };
+    // No-reclaim ledger (RV-2): the host floor is a monotonic containment
+    // bound that over-counts under in-band -1 skips; the device-carried
+    // length is the only truth for write positions. Clamp the floor to the
+    // request's first live write (kv_len minus its live rows) so a
+    // successor legitimately writing below a stale host floor (its
+    // predecessor under-used the envelope) is not fail-stopped — the same
+    // clamp the composed fixed-decode kernel applies per lane.
+    const std::size_t requests =
+        geometry.qo_indptr.size() >= 2 ? geometry.qo_indptr.size() - 1 : 0;
+    const bool kv_shapes_cohere = requests > 0 &&
+        geometry.kv_page_indptr.size() == requests + 1 &&
+        geometry.kv_last_page_lens.size() == requests &&
+        geometry.qo_indptr.front() == 0 &&
+        geometry.qo_indptr.back() == geometry.token_ids.size();
+    if (kv_shapes_cohere) {
+        for (std::size_t request = 0; request < requests; ++request) {
+            const std::uint32_t row_begin = geometry.qo_indptr[request];
+            const std::uint32_t row_end = geometry.qo_indptr[request + 1];
+            if (row_begin > row_end || row_end > geometry.w_page.size()) {
+                if (error != nullptr) {
+                    *error = "ptir: invalid resolved query CSR";
+                }
+                return false;
+            }
+            const std::uint32_t page_count =
+                geometry.kv_page_indptr[request + 1] -
+                geometry.kv_page_indptr[request];
+            const std::uint64_t kv_len = page_count == 0
+                ? 0
+                : static_cast<std::uint64_t>(page_count - 1) * page_size +
+                      geometry.kv_last_page_lens[request];
+            std::uint64_t live = 0;
+            for (std::uint32_t row = row_begin; row < row_end; ++row) {
+                if (geometry.token_ids[row] !=
+                    std::numeric_limits<std::uint32_t>::max()) {
+                    ++live;
+                }
+            }
+            const std::uint64_t first_live_write =
+                kv_len > live ? kv_len - live : 0;
+            const std::uint64_t effective_lower =
+                lower < first_live_write ? lower : first_live_write;
+            for (std::uint32_t row = row_begin; row < row_end; ++row) {
+                if (!row_in_bounds(row, effective_lower)) return false;
+            }
+        }
+        return true;
+    }
+    // KV geometry absent or malformed: enforce the raw wire bounds per row
+    // (`validate_fire_geometry` rejects malformed shapes loudly right after
+    // this check on the dispatch path).
+    for (std::size_t row = 0; row < geometry.w_page.size(); ++row) {
+        if (!row_in_bounds(row, lower)) return false;
     }
     return true;
 }

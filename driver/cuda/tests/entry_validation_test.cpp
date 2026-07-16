@@ -384,14 +384,28 @@ int main() {
     if (!expect(pie_native::ptir::validate_fire_geometry(
                     geometry, 4, 16),
                 "resolved device geometry accepts valid descriptor")) return 1;
+    // Device extent kv_len=20 with one live row: the lane's first live
+    // write sits at 19, and the write descriptor resolves to exactly that.
+    geometry.kv_page_indices = {0, 1};
+    geometry.kv_page_indptr = {0, 2};
+    geometry.kv_last_page_lens = {4};
     geometry.w_page = {1};
     geometry.w_off = {3};
     if (!expect(pie_native::ptir::validate_kv_write_containment(
                     geometry, 16, 19, 20),
                 "resolved write accepts the containment floor")) return 1;
+    // RV-2: the host floor over-counts when a predecessor under-used its
+    // envelope (in-band -1 skips). The device-carried extent is the truth:
+    // a write below a stale floor is accepted when the extent vouches for
+    // it — the same clamp the composed fixed-decode kernel applies.
+    if (!expect(pie_native::ptir::validate_kv_write_containment(
+                    geometry, 16, 25, 26),
+                "resolved write clamps a stale floor to device truth")) return 1;
+    geometry.w_off = {2};
     if (!expect(!pie_native::ptir::validate_kv_write_containment(
-                    geometry, 16, 20, 21),
-                "resolved write rejects a token below the floor")) return 1;
+                    geometry, 16, 25, 26),
+                "resolved write rejects a token below the device extent")) return 1;
+    geometry.w_off = {3};
     if (!expect(!pie_native::ptir::validate_kv_write_containment(
                     geometry, 16, 18, 19),
                 "resolved write rejects the exclusive upper bound")) return 1;
@@ -400,6 +414,9 @@ int main() {
                     geometry, 16, 20, 20),
                 "sentinel rows do not consume the containment range")) return 1;
     geometry.token_ids = {1};
+    geometry.kv_page_indices = {0};
+    geometry.kv_page_indptr = {0, 1};
+    geometry.kv_last_page_lens = {1};
     geometry.w_page = {0};
     geometry.w_off = {0};
     geometry.structured_mask = {
