@@ -70,29 +70,45 @@ class PinnedUploadStaging {
             if (done_[slot] != nullptr) cudaEventDestroy(done_[slot]);
             if (data_[slot] != nullptr) cudaFreeHost(data_[slot]);
         }
+        // Superseded blocks parked by hot-path growth. Their uploads were
+        // enqueued before the slot events synchronized above on the same
+        // stream, so they have retired by now.
+        for (std::uint8_t* block : retired_) {
+            if (block != nullptr) cudaFreeHost(block);
+        }
     }
 
     PinnedUploadLease acquire(std::size_t bytes) {
         const std::size_t slot = next_slot_;
         next_slot_ = (next_slot_ + 1) % data_.size();
-        if (pending_[slot]) {
+        if (capacity_[slot] < bytes) {
+            // Growing NEVER frees on the hot path: cudaFreeHost
+            // synchronizes the entire device, so a capacity ratchet on a
+            // prefill-mixed wave stalled the submitting thread for a full
+            // GPU wave (measured 3–5 ms per regrow, ~10 waves per cohort
+            // turnover on the c64 workload — V6 iteration 1). The
+            // superseded block is parked until destruction — an in-flight
+            // upload keeps reading valid memory, so no event sync is
+            // needed either — and capacity grows geometrically so each
+            // slot ratchets O(log) times per process.
+            if (data_[slot] != nullptr) {
+                retired_.push_back(data_[slot]);
+                data_[slot] = nullptr;
+            }
+            const std::size_t grown = std::max(
+                {bytes, capacity_[slot] * 2, std::size_t{4096}});
+            CUDA_CHECK(cudaMallocHost(
+                reinterpret_cast<void**>(&data_[slot]), grown));
+            capacity_[slot] = grown;
+        } else if (pending_[slot]) {
+            // Reusing the buffer in place: the previous upload from this
+            // slot must have left the pinned block before we overwrite it.
             CUDA_CHECK(cudaEventSynchronize(done_[slot]));
             pending_[slot] = false;
         }
         if (done_[slot] == nullptr) {
             CUDA_CHECK(cudaEventCreateWithFlags(
                 &done_[slot], cudaEventDisableTiming));
-        }
-        if (capacity_[slot] < bytes) {
-            if (data_[slot] != nullptr) {
-                CUDA_CHECK(cudaFreeHost(data_[slot]));
-                data_[slot] = nullptr;
-                capacity_[slot] = 0;
-            }
-            CUDA_CHECK(cudaMallocHost(
-                reinterpret_cast<void**>(&data_[slot]),
-                std::max<std::size_t>(bytes, 1)));
-            capacity_[slot] = bytes;
         }
         return {data_[slot], slot};
     }
@@ -116,6 +132,10 @@ class PinnedUploadStaging {
     std::array<std::size_t, kDepth> capacity_{};
     std::array<cudaEvent_t, kDepth> done_{};
     std::array<bool, kDepth> pending_{};
+    // Blocks superseded by growth, parked until destruction (bounded:
+    // geometric growth retires O(log) blocks per slot, and a retired
+    // block is never larger than the slot's final capacity).
+    std::vector<std::uint8_t*> retired_;
     std::size_t next_slot_ = 0;
 };
 
