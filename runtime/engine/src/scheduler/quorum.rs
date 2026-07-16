@@ -47,7 +47,15 @@ fn cold_hold() -> Duration {
 
 /// Steady-state straggler window: how long a gathering wave may hold the
 /// barrier for awaited absentees before demoting them and firing narrow.
-const WAVE_WINDOW_US: u64 = 2_000;
+///
+/// The window must exceed one dense-wave cadence (dispatch-to-dispatch,
+/// ~3ms on the reference RTX 4090 decode workload), or the barrier can
+/// never re-merge phase-shifted lane groups: each group's window expires
+/// just before the other group's fires arrive, demotion locks the split
+/// in, and the fleet decoheres into parallel narrow-wave trains
+/// (measured: 915 waves instead of ~520 and −35% throughput at 2ms;
+/// dense-throughout at 6ms; over-holding regresses again by 12ms).
+const WAVE_WINDOW_US: u64 = 6_000;
 
 fn wave_window() -> Duration {
     static WINDOW: OnceLock<Duration> = OnceLock::new();
