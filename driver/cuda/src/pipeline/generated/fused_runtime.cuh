@@ -18,6 +18,7 @@
 #include <cuda.h>
 #include <cuda_runtime.h>
 
+#include "batch/fire_timing.hpp"
 #include "cuda_check.hpp"
 #include "pipeline/generated/module_cache.hpp"
 #include "pipeline/grouped_runtime.cuh"
@@ -805,6 +806,11 @@ inline GroupedLaunchResult run_generated_stage(
     if (!generated_stage_supported(executable, stage, &support_error)) {
         throw std::runtime_error(support_error);
     }
+    const bool timing = options.time_sections;
+    const auto t_section_start = timing
+        ? fire_timing::Clock::now()
+        : fire_timing::Clock::time_point{};
+    auto section_mark = t_section_start;
     const std::uint32_t lane_count =
         static_cast<std::uint32_t>(lanes.size());
     const std::uint32_t channel_count =
@@ -1401,6 +1407,12 @@ inline GroupedLaunchResult run_generated_stage(
     }
     const std::size_t total_scratch_bytes =
         nucleus_workspace_offset + nucleus_workspace_bytes;
+    std::int64_t t_build_us = -1;
+    if (timing) {
+        const auto now = fire_timing::Clock::now();
+        t_build_us = fire_timing::duration_us(section_mark, now);
+        section_mark = now;
+    }
     auto device_workspace = runtime.acquire_device_workspace(
         executable.runtime_id,
         stream,
@@ -1426,6 +1438,12 @@ inline GroupedLaunchResult run_generated_stage(
                     static_cast<std::size_t>(lane) * scratch_stride +
                     host_offsets[value]);
         }
+    }
+    std::int64_t t_workspace_us = -1;
+    if (timing) {
+        const auto now = fire_timing::Clock::now();
+        t_workspace_us = fire_timing::duration_us(section_mark, now);
+        section_mark = now;
     }
     auto& metadata_staging =
         runtime.metadata_staging(executable.runtime_id, stream);
@@ -1464,6 +1482,12 @@ inline GroupedLaunchResult run_generated_stage(
         cudaMemcpyHostToDevice,
         stream));
     metadata_staging.record(metadata_lease.slot, stream);
+    std::int64_t t_upload_us = -1;
+    if (timing) {
+        const auto now = fire_timing::Clock::now();
+        t_upload_us = fire_timing::duration_us(section_mark, now);
+        section_mark = now;
+    }
     auto pointer = [&](const Segment& segment) -> std::uint8_t* {
         return segment.bytes == 0
             ? nullptr
@@ -1928,6 +1952,13 @@ inline GroupedLaunchResult run_generated_stage(
     }
     if (device_workspace.has_value()) {
         device_workspace->record();
+    }
+    if (timing) {
+        result.t_build_us = t_build_us;
+        result.t_workspace_us = t_workspace_us;
+        result.t_upload_us = t_upload_us;
+        result.t_launch_us = fire_timing::duration_us(
+            section_mark, fire_timing::Clock::now());
     }
     return result;
 }

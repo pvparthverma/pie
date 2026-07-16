@@ -2679,7 +2679,12 @@ void execute_declared_phase(
     std::uint32_t query_rows,
     std::uint32_t query_columns,
     std::uint32_t layer,
-    cudaStream_t stream) {
+    cudaStream_t stream,
+    Dispatch::FinishBreakdown* breakdown = nullptr) {
+    const bool probing = breakdown != nullptr;
+    std::int64_t assemble_total = 0;
+    std::int64_t group_total = 0;
+    std::int64_t execute_total = 0;
     if (!launch.active || launch.failed) {
         throw std::runtime_error("PTIR staged launch is not active");
     }
@@ -2740,6 +2745,9 @@ void execute_declared_phase(
     for (std::size_t occurrence = 0;
          occurrence < max_occurrences;
          ++occurrence) {
+        const auto t_assemble_begin = probing
+            ? fire_timing::Clock::now()
+            : fire_timing::Clock::time_point{};
         struct Task {
             StagedLane* lane = nullptr;
             const plan::StagePlan* plan = nullptr;
@@ -2807,6 +2815,13 @@ void execute_declared_phase(
             });
         }
 
+        const auto t_group_begin = probing
+            ? fire_timing::Clock::now()
+            : fire_timing::Clock::time_point{};
+        if (probing) {
+            assemble_total +=
+                fire_timing::duration_us(t_assemble_begin, t_group_begin);
+        }
         struct ExecutionGroup {
             Task* first = nullptr;
             std::vector<Task*> members;
@@ -2868,6 +2883,7 @@ void execute_declared_phase(
             .reset_commits = false,
             .pull_tickets = false,
             .finalize = false,
+            .time_sections = probing,
         };
         auto execute_group = [&](ExecutionGroup& group,
                                  cudaStream_t target_stream) {
@@ -2889,6 +2905,18 @@ void execute_declared_phase(
                     launch.owner->generated_runtime,
                     target_stream,
                     execution_options);
+            if (probing && result.t_build_us >= 0) {
+                auto bump = [](std::int64_t& total, std::int64_t part) {
+                    total = (total < 0 ? 0 : total) + part;
+                };
+                bump(breakdown->epilogue_exec_build_us, result.t_build_us);
+                bump(breakdown->epilogue_exec_workspace_us,
+                     result.t_workspace_us);
+                bump(breakdown->epilogue_exec_upload_us,
+                     result.t_upload_us);
+                bump(breakdown->epilogue_exec_launch_us,
+                     result.t_launch_us);
+            }
             if (result.device_tickets != nullptr) {
                 CUDA_CHECK(cudaFreeAsync(
                     result.device_tickets, target_stream));
@@ -2945,8 +2973,19 @@ void execute_declared_phase(
             prior_group_slots.insert(
                 group_slots.begin(), group_slots.end());
         }
+        const auto t_execute_begin = probing
+            ? fire_timing::Clock::now()
+            : fire_timing::Clock::time_point{};
+        if (probing) {
+            group_total +=
+                fire_timing::duration_us(t_group_begin, t_execute_begin);
+        }
         if (!independent) {
             for (auto& group : groups) execute_group(group, stream);
+            if (probing) {
+                execute_total += fire_timing::duration_us(
+                    t_execute_begin, fire_timing::Clock::now());
+            }
             continue;
         }
 
@@ -2994,11 +3033,20 @@ void execute_declared_phase(
                 launch.owner->signature_streams[
                     index % used_streams]);
         }
+        if (probing) {
+            execute_total += fire_timing::duration_us(
+                t_execute_begin, fire_timing::Clock::now());
+        }
         {
             std::lock_guard<std::mutex> lock(
                 launch.owner->stats_mutex);
             launch.owner->stats.overlapped_groups += groups.size();
         }
+    }
+    if (probing) {
+        breakdown->epilogue_assemble_us = assemble_total;
+        breakdown->epilogue_group_us = group_total;
+        breakdown->epilogue_execute_us = execute_total;
     }
 }
 
@@ -3413,7 +3461,8 @@ bool Dispatch::finish(
             0,
             0,
             0,
-            stream);
+            stream,
+            trace_fire_timing ? breakdown : nullptr);
     } catch (...) {
         state.failed = true;
         throw;

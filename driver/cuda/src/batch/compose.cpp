@@ -525,6 +525,24 @@ void handle_fire_batch(
                            << R"(,"finish_settle_prep_us":)"
                            << finish_breakdown.settle_prep_us;
                 }
+                if (finish_breakdown.epilogue_assemble_us >= 0) {
+                    output << R"(,"finish_epilogue_assemble_us":)"
+                           << finish_breakdown.epilogue_assemble_us
+                           << R"(,"finish_epilogue_group_us":)"
+                           << finish_breakdown.epilogue_group_us
+                           << R"(,"finish_epilogue_execute_us":)"
+                           << finish_breakdown.epilogue_execute_us;
+                }
+                if (finish_breakdown.epilogue_exec_build_us >= 0) {
+                    output << R"(,"finish_exec_build_us":)"
+                           << finish_breakdown.epilogue_exec_build_us
+                           << R"(,"finish_exec_workspace_us":)"
+                           << finish_breakdown.epilogue_exec_workspace_us
+                           << R"(,"finish_exec_upload_us":)"
+                           << finish_breakdown.epilogue_exec_upload_us
+                           << R"(,"finish_exec_launch_us":)"
+                           << finish_breakdown.epilogue_exec_launch_us;
+                }
                 if (finish_groups >= 0) {
                     output << R"(,"finish_groups":)" << finish_groups
                            << R"(,"finish_grouped_lanes":)"

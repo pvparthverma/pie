@@ -184,6 +184,20 @@ class Dispatch {
         std::int64_t epilogue_us = -1;
         std::int64_t settle_lock_us = -1;
         std::int64_t settle_prep_us = -1;
+        // One level into the epilogue phase (fire-timing only): per-lane
+        // task/binding assembly, signature grouping + independence check,
+        // and generated-stage execution (metadata upload + body launches).
+        std::int64_t epilogue_assemble_us = -1;
+        std::int64_t epilogue_group_us = -1;
+        std::int64_t epilogue_execute_us = -1;
+        // Sections inside the generated-stage execution, summed across
+        // groups: host table build, device workspace acquisition
+        // (including the budget-fallback cudaMallocAsync path), staging
+        // pack + H2D upload, and the launch region.
+        std::int64_t epilogue_exec_build_us = -1;
+        std::int64_t epilogue_exec_workspace_us = -1;
+        std::int64_t epilogue_exec_upload_us = -1;
+        std::int64_t epilogue_exec_launch_us = -1;
     };
 
     bool finish(

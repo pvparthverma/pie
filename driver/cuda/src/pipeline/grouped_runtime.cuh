@@ -77,6 +77,8 @@ struct GroupedExecutionOptions {
     bool reset_commits = true;
     bool pull_tickets = true;
     bool finalize = true;
+    // Fire-timing probe: fill GroupedLaunchResult's section times.
+    bool time_sections = false;
 };
 
 struct GroupedLaunchResult {
@@ -88,6 +90,15 @@ struct GroupedLaunchResult {
     bool used_selection_library = false;
     std::uint32_t body_op_launches = 0;
     bool large_nucleus_scalable = false;
+    // Section times (µs), filled only under
+    // GroupedExecutionOptions::time_sections: host-side lane/value table
+    // build, device workspace acquisition (including the fallback
+    // cudaMallocAsync path), staging pack + H2D upload, and the launch
+    // region (readiness, body kernels, settlement wiring).
+    std::int64_t t_build_us = -1;
+    std::int64_t t_workspace_us = -1;
+    std::int64_t t_upload_us = -1;
+    std::int64_t t_launch_us = -1;
 };
 
 struct GroupedReadinessLane {
