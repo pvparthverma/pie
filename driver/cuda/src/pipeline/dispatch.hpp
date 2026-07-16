@@ -172,6 +172,16 @@ class Dispatch {
         cudaStream_t stream,
         bool query_is_f32 = false);
 
+    // Fire-timing sub-breakdown of `finish` (microseconds; -1 = not
+    // measured): per-lane epilogue kernel enqueue, settlement-mutex
+    // acquisition (contention with the settlement callback thread), and
+    // settlement/publish preparation + enqueue.
+    struct FinishBreakdown {
+        std::int64_t epilogue_us = -1;
+        std::int64_t settle_lock_us = -1;
+        std::int64_t settle_prep_us = -1;
+    };
+
     bool finish(
         StagedLaunch& launch,
         const pie_native::LaunchView& view,
@@ -184,7 +194,8 @@ class Dispatch {
         std::span<const std::uint32_t> mtp_draft_row_counts = {},
         std::uint32_t direct_bf16_row_capacity = 0,
         const std::uint8_t* row_valid = nullptr,
-        std::span<const std::uint32_t> row_valid_offsets = {});
+        std::span<const std::uint32_t> row_valid_offsets = {},
+        FinishBreakdown* breakdown = nullptr);
 
     void abort(StagedLaunch& launch, cudaStream_t stream) noexcept;
 

@@ -431,6 +431,11 @@ void handle_fire_batch(
         fire_timing::Clock::time_point h2d_end{};
         fire_timing::Clock::time_point forward_enqueue_end{};
         fire_timing::Clock::time_point settlement_enqueue_end{};
+        pipeline::Dispatch::FinishBreakdown finish_breakdown{};
+        std::int64_t finish_groups = -1;
+        std::int64_t finish_grouped_lanes = -1;
+        std::int64_t finish_body_launches = -1;
+        std::int64_t finish_shared_exclusions = -1;
         const int& requests;
         const int& tokens;
         int images;
@@ -511,6 +516,23 @@ void handle_fire_batch(
                            << fire_timing::duration_us(
                                   forward_enqueue_end,
                                   settlement_enqueue_end);
+                }
+                if (finish_breakdown.epilogue_us >= 0) {
+                    output << R"(,"finish_epilogue_us":)"
+                           << finish_breakdown.epilogue_us
+                           << R"(,"finish_settle_lock_us":)"
+                           << finish_breakdown.settle_lock_us
+                           << R"(,"finish_settle_prep_us":)"
+                           << finish_breakdown.settle_prep_us;
+                }
+                if (finish_groups >= 0) {
+                    output << R"(,"finish_groups":)" << finish_groups
+                           << R"(,"finish_grouped_lanes":)"
+                           << finish_grouped_lanes
+                           << R"(,"finish_body_launches":)"
+                           << finish_body_launches
+                           << R"(,"finish_shared_exclusions":)"
+                           << finish_shared_exclusions;
                 }
                 output << R"(,"host_total_us":)"
                        << fire_timing::duration_us(t0, now) << '}';
@@ -1605,6 +1627,9 @@ void handle_fire_batch(
         // (`n_prog + 1` entries), not the per-request sampling CSR (the two
         // coincided only while every batched program was exactly one wire
         // request).
+        const pipeline::DispatchStats stats_before = dbg_fire
+            ? engine.dispatch->stats()
+            : pipeline::DispatchStats{};
         engine.dispatch->finish(
             *staged_launch, dispatch_view, nullptr, vocab,
             engine.cublas.stream(),
@@ -1615,9 +1640,23 @@ void handle_fire_batch(
             mtp_draft_counts,
             static_cast<std::uint32_t>(tensor_rows(engine.ws.logits)),
             pi.row_valid.data(),
-            program_token_starts);
+            program_token_starts,
+            dbg_fire ? &dbg_ft.finish_breakdown : nullptr);
         if (dbg_fire) {
             dbg_ft.settlement_enqueue_end = clock::now();
+            const pipeline::DispatchStats stats_after =
+                engine.dispatch->stats();
+            dbg_ft.finish_groups = static_cast<std::int64_t>(
+                stats_after.generated_fused_groups -
+                stats_before.generated_fused_groups);
+            dbg_ft.finish_grouped_lanes = static_cast<std::int64_t>(
+                stats_after.grouped_lanes - stats_before.grouped_lanes);
+            dbg_ft.finish_body_launches = static_cast<std::int64_t>(
+                stats_after.grouped_body_op_launches -
+                stats_before.grouped_body_op_launches);
+            dbg_ft.finish_shared_exclusions = static_cast<std::int64_t>(
+                stats_after.shared_slot_exclusions -
+                stats_before.shared_slot_exclusions);
         }
         return;
 

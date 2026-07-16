@@ -3295,7 +3295,8 @@ bool Dispatch::finish(
     std::span<const std::uint32_t> mtp_draft_row_counts,
     std::uint32_t direct_bf16_row_capacity,
     const std::uint8_t* row_valid,
-    std::span<const std::uint32_t> row_valid_offsets) {
+    std::span<const std::uint32_t> row_valid_offsets,
+    FinishBreakdown* breakdown) {
     const bool trace_fire_timing = fire_timing::enabled();
     if (trace_fire_timing) {
         fire_timing::ensure_settlement_writer();
@@ -3416,9 +3417,21 @@ bool Dispatch::finish(
         state.failed = true;
         throw;
     }
+    const auto t_epilogue_done = (trace_fire_timing && breakdown != nullptr)
+        ? fire_timing::Clock::now()
+        : fire_timing::Clock::time_point{};
     cudaStream_t callback_stream = stream;
     std::unique_lock<std::mutex> settlement_lock(
         impl_->settlement_mutex);
+    const auto t_lock_acquired = (trace_fire_timing && breakdown != nullptr)
+        ? fire_timing::Clock::now()
+        : fire_timing::Clock::time_point{};
+    if (trace_fire_timing && breakdown != nullptr) {
+        breakdown->epilogue_us =
+            fire_timing::duration_us(fire_timing_started, t_epilogue_done);
+        breakdown->settle_lock_us =
+            fire_timing::duration_us(t_epilogue_done, t_lock_acquired);
+    }
     NotifyContext* notify = acquire_notify_context(*impl_);
     NotifyContextLease notify_lease(
         notify,
@@ -3624,6 +3637,10 @@ bool Dispatch::finish(
                 "[pie-driver-cuda] settlement callback drain failed: %s\n",
                 cudaGetErrorString(sync_status));
         }
+    }
+    if (trace_fire_timing && breakdown != nullptr) {
+        breakdown->settle_prep_us = fire_timing::duration_us(
+            t_lock_acquired, fire_timing::Clock::now());
     }
     notify_lease.release();
     state.active = false;
