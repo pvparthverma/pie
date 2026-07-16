@@ -153,8 +153,9 @@ pub struct QuorumProbes {
     /// `wave_fires` = the denominator. `avg_active = wave_active_sum /
     /// wave_fires` discriminates a PERSISTENT wait-set (converges to fleet
     /// width ⇒ waves should be dense) from a TRANSIENT one (stuck ≈1 ⇒
-    /// singleton waves). `wave_missing_sum` is retained for status-schema
-    /// compatibility and remains zero under pure wait-all.
+    /// singleton waves). `wave_missing_sum` counts absentees at fire time:
+    /// non-zero only through straggler demotion (narrow fires after the
+    /// wave window expires).
     pub wave_active_sum: AtomicU64,
     pub wave_missing_sum: AtomicU64,
     pub wave_fires: AtomicU64,

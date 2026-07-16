@@ -57,16 +57,42 @@ fn cold_hold() -> Duration {
 /// dense-throughout at 6ms; over-holding regresses again by 12ms).
 const WAVE_WINDOW_US: u64 = 6_000;
 
+/// Resolves the wave window from the raw env value, flooring at the
+/// cold-hold gather window. A window below the floor would make the
+/// steady-state barrier less patient than bootstrap — and at ≈0 every
+/// wave fires with whatever happened to arrive, which is arrival-order
+/// scheduling reintroduced through a knob. Wait-all is the design, not
+/// a config option, so the knob tunes patience above the floor and
+/// cannot disable the barrier. Returns the window and whether the
+/// requested value was clamped (the caller warns loudly: a clamped
+/// config is a misconfiguration, not a tuning).
+fn resolve_wave_window(raw: Option<&str>, floor: Duration) -> (Duration, bool) {
+    let requested = Duration::from_micros(
+        raw.and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(WAVE_WINDOW_US),
+    );
+    if requested < floor {
+        (floor, true)
+    } else {
+        (requested, false)
+    }
+}
+
 fn wave_window() -> Duration {
     static WINDOW: OnceLock<Duration> = OnceLock::new();
     *WINDOW.get_or_init(|| {
-        Duration::from_micros(
-            std::env::var("PIE_SCHED_WAVE_WINDOW_US")
-                .ok()
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(WAVE_WINDOW_US)
-                .max(1),
-        )
+        let raw = std::env::var("PIE_SCHED_WAVE_WINDOW_US").ok();
+        let floor = cold_hold();
+        let (window, clamped) = resolve_wave_window(raw.as_deref(), floor);
+        if clamped {
+            eprintln!(
+                "[pie-sched] PIE_SCHED_WAVE_WINDOW_US={} is below the cold-hold floor \
+                 ({floor:?}); clamping to the floor — a near-zero wave window would \
+                 disable the wait-all barrier (arrival-order scheduling)",
+                raw.as_deref().unwrap_or("<unset>"),
+            );
+        }
+        window
     })
 }
 
@@ -511,13 +537,15 @@ impl WaitAllPolicy {
     }
 
     fn record_clause(&self, clause: FireClause) {
-        #[cfg(feature = "profile-fire")]
         if let Some(stats) = &self.stats {
             use std::sync::atomic::Ordering::Relaxed;
             match clause {
                 // Bootstrap gathers and straggler demotions are recorded
                 // separately; dense/capacity waves are the ordinary quorum
-                // path.
+                // path. Unconditional (like `record_wave`): stats export
+                // these counters in every build, and a default build that
+                // reports zero while actively demoting is exactly the
+                // silently-wrong stat this scheduler bans.
                 FireClause::ColdHold => {
                     stats.fire.quorum.cold_hold_fires.fetch_add(1, Relaxed);
                 }
@@ -527,7 +555,6 @@ impl WaitAllPolicy {
                 _ => {}
             }
         }
-        let _ = (clause, &self.stats);
     }
 
     fn record_wave(&self, missing: usize) {
@@ -563,6 +590,35 @@ mod tests {
         assert_eq!(parse_max_in_flight(Some("4")), MAX_IN_FLIGHT);
         assert_eq!(parse_max_in_flight(Some("invalid")), DEFAULT_MAX_IN_FLIGHT);
         assert!(configured_max_in_flight() >= 1);
+    }
+
+    #[test]
+    fn wave_window_floors_at_cold_hold() {
+        let floor = Duration::from_micros(COLD_HOLD_US);
+        // The greedy backdoor: a near-zero request clamps to the floor
+        // (and the production caller warns loudly).
+        assert_eq!(resolve_wave_window(Some("0"), floor), (floor, true));
+        assert_eq!(resolve_wave_window(Some("1"), floor), (floor, true));
+        assert_eq!(
+            resolve_wave_window(Some("1999"), floor),
+            (floor, true)
+        );
+        // At or above the floor the request passes through untouched.
+        assert_eq!(resolve_wave_window(Some("2000"), floor), (floor, false));
+        assert_eq!(
+            resolve_wave_window(Some("12000"), floor),
+            (Duration::from_micros(12_000), false)
+        );
+        // Unset or unparseable values fall back to the default, which
+        // clears any sane floor.
+        assert_eq!(
+            resolve_wave_window(None, floor),
+            (Duration::from_micros(WAVE_WINDOW_US), false)
+        );
+        assert_eq!(
+            resolve_wave_window(Some("not-a-number"), floor),
+            (Duration::from_micros(WAVE_WINDOW_US), false)
+        );
     }
 
     /// Drives a fresh `policy` through its bootstrap cold-hold (arm at `t0`,

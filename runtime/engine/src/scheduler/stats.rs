@@ -213,9 +213,12 @@ pub struct FireStats {
 }
 
 /// Quorum-rule probe averages/counters (overview §7.2; thrust-2 §3 F1–F6).
-/// Zero unless built with `profile-fire`. Populated by the quorum core
-/// (thrust-2 phase S5); scaffolding lands in S0. Mirrors
-/// `crate::scheduler::probe::QuorumProbes`.
+/// The wave counters (`wave_*`, `cold_hold_fires`, `straggler_fires`)
+/// populate in EVERY build — they are behavior counters, and a default
+/// build reporting zero while demoting would be a silently-wrong stat.
+/// The latency probes (bubble/quorum-latency sums, escape/submit-ahead)
+/// still require `profile-fire`. Populated by the quorum core (thrust-2
+/// phase S5). Mirrors `crate::scheduler::probe::QuorumProbes`.
 #[derive(Debug, Default, serde::Serialize)]
 pub struct QuorumStats {
     /// Mean device idle between a batch retiring and the next launching (F1).
