@@ -973,3 +973,30 @@ Lever candidates (design next, ONE at a time):
 Block 0–31's ~22 misses (warm warmup roots, no pressure yet) remain
 unattributed — possibly a publication race at release vs the first
 concurrent probe burst; attribute before trusting any lever.
+
+**Iteration 16, part 5 — the misses are PIN rejections, not index
+decay.** CAS diagnostics (`cas_prune` / `cas_blocked` events,
+engine `engine-H2-casdiag.so`): zero prunes — the split/compaction
+hypothesis is refuted, the index stays valid. Instead 3,456
+`cas_blocked` events, ALL `(resident=true, pinned=true)` ≈ 27
+blocked boundary probes × 130 missed prefills. Mechanism:
+
+- `lookup_cached_page` rejects a valid, RESIDENT page if its
+  location is pinned (swap-safety guard).
+- Pins come from `pin_working_sets` (suspend/resume swap paths
+  only), which pins the terminal and `page_location_pinned` expands
+  to the FULL ANCHOR PATH — so suspending ONE working set pins the
+  shared 27-page prefix for everyone, even though the swap is
+  actually moving only that suspendee's unique tail pages.
+- Under this shape the contention orchestrator's swap activity is
+  near-continuous (pressure from miss-copies again), so the shared
+  prefix is pinned at almost every probe → 50 % miss rate.
+
+Lever candidate (iteration 17): make the pin set PRECISE — pin the
+actual swap-target page locations instead of whole anchor paths
+(pin_working_sets currently over-approximates by terminal). A
+resident page not being moved must stay adoptable. Structural (no
+policy change), universal, and it breaks the two-defect interaction
+(pin-miss → independent copies → pressure → more swaps → more
+pins). Verify with the same census: cas_blocked ≈ 0, hit rate
+→ ~100 %, then the 3-run gate-3 reading.
