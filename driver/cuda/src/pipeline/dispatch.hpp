@@ -90,6 +90,10 @@ struct DispatchStats {
     std::uint64_t decode_envelope_batches = 0;
     std::uint64_t decode_envelope_lanes = 0;
     std::uint64_t decode_envelope_chain_kills = 0;
+    // Channel-registry slot capacity: starts at kInitialChannelSlots and
+    // doubles on demand (each doubling quiesces the device — RV-27). Lets
+    // tests assert that a growth actually happened under their load.
+    std::uint64_t channel_slot_capacity = 0;
 };
 
 struct FixedDecodeDeviceBuffers {

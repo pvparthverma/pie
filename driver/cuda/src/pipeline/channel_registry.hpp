@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 #include <unordered_map>
@@ -283,6 +284,9 @@ class DeviceChannelRegistry {
     std::uint8_t*  d_full() { return d_full_; }
     std::uint32_t* d_head() { return d_head_; }
     std::uint32_t* d_tail() { return d_tail_; }
+
+    // Current shared-array capacity in slots (grows by doubling; RV-27).
+    std::uint32_t capacity_slots() const { return cap_slots_; }
     std::uint32_t* d_cap1() { return d_cap1_; }
     std::uint32_t  slot_capacity() const { return cap_slots_; }
 
@@ -802,12 +806,43 @@ class DeviceChannelRegistry {
     void grow(std::uint32_t new_cap) {
         settle_initialization();
         // Reallocate the shared device arrays, preserving live slot state.
+        //
+        // RV-27: in-flight fires bake these array pointers into their launch
+        // params, and their kernels (plus the settlement stream's
+        // commit-bump/settle kernels) advance the head/tail/full words
+        // through them. Reallocating live arrays races those writers — the
+        // device-to-device snapshot misses updates that land after it, and
+        // the free is a use-after-free. Quiesce the device first: the
+        // scheduler thread is the only launcher and it is here, so nothing
+        // new is enqueued while we swap. Growth doubles from
+        // kInitialChannelSlots, so this drain is paid a handful of times
+        // per process; non-growing registrations keep overlapping in-flight
+        // launches.
+        if (cap_slots_ > 0) {
+            CUDA_CHECK(cudaDeviceSynchronize());
+        }
         std::uint8_t*  nf = nullptr;
         std::uint32_t *nh = nullptr, *nt = nullptr, *nc = nullptr;
-        cudaMalloc(&nf, (std::size_t)new_cap * kMaxRing);
-        cudaMalloc(&nh, new_cap * sizeof(std::uint32_t));
-        cudaMalloc(&nt, new_cap * sizeof(std::uint32_t));
-        cudaMalloc(&nc, new_cap * sizeof(std::uint32_t));
+        const bool allocated =
+            cudaMalloc(&nf, (std::size_t)new_cap * kMaxRing) == cudaSuccess &&
+            cudaMalloc(&nh, new_cap * sizeof(std::uint32_t)) == cudaSuccess &&
+            cudaMalloc(&nt, new_cap * sizeof(std::uint32_t)) == cudaSuccess &&
+            cudaMalloc(&nc, new_cap * sizeof(std::uint32_t)) == cudaSuccess;
+        if (!allocated) {
+            // Keep the old arrays: capacity stays unchanged, so the caller
+            // fails the registration loudly (`alloc_slot` -> kBadSlot)
+            // instead of memsetting a null allocation.
+            if (nf != nullptr) cudaFree(nf);
+            if (nh != nullptr) cudaFree(nh);
+            if (nt != nullptr) cudaFree(nt);
+            if (nc != nullptr) cudaFree(nc);
+            std::fprintf(
+                stderr,
+                "[pie-driver-cuda] channel registry grow to %u slots failed: "
+                "out of device memory\n",
+                new_cap);
+            return;
+        }
         cudaMemset(nf, 0, (std::size_t)new_cap * kMaxRing);
         cudaMemset(nh, 0, new_cap * sizeof(std::uint32_t));
         cudaMemset(nt, 0, new_cap * sizeof(std::uint32_t));

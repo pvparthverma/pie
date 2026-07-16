@@ -1624,9 +1624,13 @@ impl BatchScheduler {
 
     /// Controls that dispatch without draining in-flight launches. The
     /// registrations are synchronous and create entities nothing in flight
-    /// can reference yet. The copies (standalone and pre-launch) address
-    /// only committed or quiesced extents, which in-flight launches never
-    /// rewrite (append-only ledger) — a copy's coupled consumer launch
+    /// can reference yet — with one caveat: a channel registration that
+    /// grows the driver's shared slot table would reallocate arrays whose
+    /// pointers in-flight kernels hold, so the CUDA registry quiesces the
+    /// device inside `grow()` (RV-27; capacity is driver knowledge, so the
+    /// drain lives there, not here). The copies (standalone and pre-launch)
+    /// address only committed or quiesced extents, which in-flight launches
+    /// never rewrite (append-only ledger) — a copy's coupled consumer launch
     /// still holds behind `in_flight_control` until the copy settles.
     /// Pool resizes and closes keep the empty-pipe requirement: drain IS
     /// their ordering mechanism.
