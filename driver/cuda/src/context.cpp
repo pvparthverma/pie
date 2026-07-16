@@ -1420,6 +1420,11 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
                   << resolve_status << "\n";
         return resolve_status;
     }
+    std::vector<std::uint32_t> program_geometry_classes;
+    program_geometry_classes.reserve(launch_instances.size());
+    for (const auto& record : launch_instances) {
+        program_geometry_classes.push_back(record.geometry_class);
+    }
     const int resource_status = pie_cuda_driver::abi::validate_launch_resources(
         launch,
         kv_cache_->num_pages(),
@@ -1428,7 +1433,9 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
         executor_->rs_cache != nullptr
             ? executor_->rs_cache->rs_buffer_num_slots()
             : 0,
-        multimodal_limits_);
+        multimodal_limits_,
+        program_geometry_classes.data(),
+        program_geometry_classes.size());
     if (resource_status != PIE_STATUS_OK) {
         std::cerr << "[pie-driver-cuda] launch rejected: resource validation "
                      "failed with status "

@@ -137,7 +137,9 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
                                      int page_size,
                                      int rs_slots,
                                      int rs_buffer_slots,
-                                     const MultimodalLimits& multimodal) noexcept {
+                                     const MultimodalLimits& multimodal,
+                                     const std::uint32_t* program_geometry_classes,
+                                     std::size_t program_count) noexcept {
     if (device_pages < 0 || page_size <= 0) {
         return PIE_STATUS_DRIVER_ERROR;
     }
@@ -157,10 +159,33 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
     }
     const std::size_t wire_rows =
         launch.qo_indptr.len == 0 ? 0 : launch.qo_indptr.len - 1;
-    const bool deferred_ptir_geometry =
+    // Row -> owning program -> the runtime's ACK'd geometry class. Only a
+    // row whose INSTANCE is device-resolved (non-Host) may defer its wire
+    // geometry to in-graph resolution; a Host-class row that lost its
+    // pages is exactly the engine bug the pages/last-len rule exists to
+    // catch. The old exemption was a batch-level "this batch is PTIR"
+    // shape sniff, which waved those rows through too (C2).
+    const bool has_program_row_map =
         launch.instance_ids.len != 0 &&
         launch.ptir_program_row_indptr.len ==
-            launch.instance_ids.len + 1;
+            launch.instance_ids.len + 1 &&
+        program_geometry_classes != nullptr &&
+        program_count == launch.instance_ids.len;
+    const auto row_defers_geometry =
+        [&](std::size_t request) noexcept -> bool {
+        if (!has_program_row_map) return false;
+        for (std::size_t p = 0; p < program_count; ++p) {
+            const std::uint32_t begin =
+                launch.ptir_program_row_indptr.ptr[p];
+            const std::uint32_t end =
+                launch.ptir_program_row_indptr.ptr[p + 1];
+            if (request >= begin && request < end) {
+                return program_geometry_classes[p] !=
+                       PIE_GEOMETRY_CLASS_HOST;
+            }
+        }
+        return false;
+    };
     for (std::size_t request = 0;
          request < wire_rows && launch.kv_page_indptr.len != 0;
          ++request) {
@@ -172,10 +197,11 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
             launch.kv_page_indptr.ptr[request];
         const std::uint32_t last_len =
             launch.kv_last_page_lens.ptr[request];
-        // A deferred-PTIR request ships no wire pages — the driver resolves
-        // its geometry in-graph, and the wire `last_page_len` is engine-side
-        // append bookkeeping, not wire geometry. Nothing to cross-check.
-        if (deferred_ptir_geometry && !has_pages) {
+        // A device-resolved request ships no wire pages — the driver
+        // resolves its geometry in-graph, and the wire `last_page_len` is
+        // engine-side append bookkeeping, not wire geometry. Nothing to
+        // cross-check.
+        if (row_defers_geometry(request) && !has_pages) {
             continue;
         }
         if ((!has_pages && last_len != 0) ||
@@ -194,11 +220,11 @@ inline int validate_launch_resources(const PieLaunchDesc& launch,
             launch.qo_indptr.ptr[request];
         if (query_rows != 0) {
             if (!has_pages) {
-                if (deferred_ptir_geometry) continue;
+                if (row_defers_geometry(request)) continue;
                 std::fprintf(stderr,
                              "[pie-driver-cuda] launch validation: request "
                              "%zu has %u query rows but no KV pages and no "
-                             "deferred PTIR geometry\n",
+                             "device-resolved geometry class\n",
                              request, query_rows);
                 return PIE_STATUS_INVALID_ARGUMENT;
             }

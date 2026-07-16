@@ -203,7 +203,7 @@ int main() {
                     PIE_STATUS_OK &&
                 pie_cuda_driver::abi::validate_launch_resources(
                     device_geometry_rs, 4, 16, 8, 8,
-                    pie_cuda_driver::abi::MultimodalLimits{}) ==
+                    pie_cuda_driver::abi::MultimodalLimits{}, nullptr, 0) ==
                     PIE_STATUS_OK,
             "solo instance accepts B=2 resolved folded RS rows")) {
         return 1;
@@ -301,7 +301,8 @@ int main() {
         .len = 1,
     };
     if (!expect(pie_cuda_driver::abi::validate_launch_resources(
-                    resource_launch, 4, 16, 0, 0, no_multimodal) ==
+                    resource_launch, 4, 16, 0, 0, no_multimodal,
+                    nullptr, 0) ==
                     PIE_STATUS_INVALID_ARGUMENT,
                 "CUDA launch rejects out-of-range KV page")) return 1;
 
@@ -318,7 +319,8 @@ int main() {
         .len = 2,
     };
     if (!expect(pie_cuda_driver::abi::validate_launch_resources(
-                    resource_launch, 4, 16, 0, 0, no_multimodal) ==
+                    resource_launch, 4, 16, 0, 0, no_multimodal,
+                    nullptr, 0) ==
                     PIE_STATUS_INVALID_ARGUMENT,
                 "CUDA launch rejects oversized last page")) return 1;
     const std::uint32_t oversized_query_indptr[] = {0, 2};
@@ -331,7 +333,8 @@ int main() {
         .len = 2,
     };
     if (!expect(pie_cuda_driver::abi::validate_launch_resources(
-                    resource_launch, 4, 16, 0, 0, no_multimodal) ==
+                    resource_launch, 4, 16, 0, 0, no_multimodal,
+                    nullptr, 0) ==
                     PIE_STATUS_INVALID_ARGUMENT,
                 "CUDA launch rejects KV shorter than query span")) return 1;
     const std::uint32_t out_of_range_rs_slot[] = {2};
@@ -343,7 +346,8 @@ int main() {
         .len = 1,
     };
     if (!expect(pie_cuda_driver::abi::validate_launch_resources(
-                    resource_launch, 4, 16, 2, 0, no_multimodal) ==
+                    resource_launch, 4, 16, 2, 0, no_multimodal,
+                    nullptr, 0) ==
                     PIE_STATUS_INVALID_ARGUMENT,
                 "CUDA launch rejects out-of-range recurrent slot")) return 1;
     const std::uint32_t image_grid[] = {1, 1, 1};
@@ -364,9 +368,42 @@ int main() {
     gemma4_limits.gemma4_pool_kernel = 1;
     gemma4_limits.gemma4_position_table = 16;
     if (!expect(pie_cuda_driver::abi::validate_launch_resources(
-                    image_launch, 4, 16, 0, 0, gemma4_limits) ==
+                    image_launch, 4, 16, 0, 0, gemma4_limits,
+                    nullptr, 0) ==
                     PIE_STATUS_INVALID_ARGUMENT,
                 "Gemma4 launch requires two positions per patch")) return 1;
+
+    // C2: the deferred-geometry exemption is keyed on the OWNING
+    // INSTANCE's ACK'd class, never on "this batch is PTIR". A
+    // device-resolved row may ship empty wire pages (the driver resolves
+    // its geometry in-graph); a Host-class row with query rows and no
+    // pages is exactly the engine bug the pages/last-len rule catches.
+    const std::uint32_t empty_page_indptr[] = {0, 0};
+    const std::uint32_t zero_last_page_len[] = {0};
+    const std::uint32_t one_program_row_indptr[] = {0, 1};
+    PieLaunchDesc deferred_launch{};
+    deferred_launch.instance_ids = {.ptr = &instance_id, .len = 1};
+    deferred_launch.ptir_program_row_indptr = {
+        .ptr = one_program_row_indptr,
+        .len = 2,
+    };
+    deferred_launch.kv_page_indptr = {.ptr = empty_page_indptr, .len = 2};
+    deferred_launch.kv_last_page_lens = {
+        .ptr = zero_last_page_len,
+        .len = 1,
+    };
+    deferred_launch.qo_indptr = {.ptr = unit_query_indptr, .len = 2};
+    const std::uint32_t envelope_class[] = {
+        PIE_GEOMETRY_CLASS_DECODE_ENVELOPE};
+    const std::uint32_t host_class[] = {PIE_GEOMETRY_CLASS_HOST};
+    if (!expect(pie_cuda_driver::abi::validate_launch_resources(
+                    deferred_launch, 4, 16, 0, 0, no_multimodal,
+                    envelope_class, 1) == PIE_STATUS_OK,
+                "device-resolved row defers its wire geometry")) return 1;
+    if (!expect(pie_cuda_driver::abi::validate_launch_resources(
+                    deferred_launch, 4, 16, 0, 0, no_multimodal,
+                    host_class, 1) == PIE_STATUS_INVALID_ARGUMENT,
+                "host-class row without pages rejects")) return 1;
 
     pie_native::ptir::FireGeometry geometry;
     geometry.token_ids = {1};
