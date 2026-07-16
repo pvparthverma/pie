@@ -66,6 +66,9 @@ class RequestResult:
     # signal); intertoken_us are gaps between successive token deliveries.
     ttft_s: float | None = None
     intertoken_us: list[int] | None = None
+    # pie only: guest prologue step durations in us, ordered
+    # [main_pre, tokenize, setup, reserve, build_submit].
+    prologue_us: list[int] | None = None
 
 
 @dataclass

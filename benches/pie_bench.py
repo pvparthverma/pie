@@ -561,6 +561,7 @@ async def run(args: argparse.Namespace):
                             int(obj["num_prompt_tokens"]),
                             ttft_s=ttft_s,
                             intertoken_us=obj.get("intertoken_us") or None,
+                            prologue_us=obj.get("prologue_us") or None,
                         )
                     if ev == Event.Error:
                         return RequestResult(False, time.perf_counter() - start, 0, error=str(msg))

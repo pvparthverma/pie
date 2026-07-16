@@ -349,16 +349,25 @@ def run_streaming(args: argparse.Namespace):
         if args.warmup:
             for j, p in enumerate(prompts[: args.warmup]):
                 await stream_one(f"warmup-{j}", p, prompt_counts[j])
-        limit = asyncio.Semaphore(max_num_seqs)
 
-        async def limited(i: int) -> RequestResult:
-            async with limit:
-                return await stream_one(
-                    f"req-{i}", prompts[args.warmup + i], prompt_counts[args.warmup + i]
-                )
-
+        # Submit ALL requests at t=0 — concurrency is enforced engine-side by
+        # max_num_seqs, exactly like pie's tput client (all launch_process at
+        # once, engine admission = concurrency). A client-side semaphore here
+        # would stop the TTFT clock during queueing that pie's clock counts,
+        # making the comparison asymmetric.
         start = time.perf_counter()
-        results = list(await asyncio.gather(*(limited(i) for i in range(n))))
+        results = list(
+            await asyncio.gather(
+                *(
+                    stream_one(
+                        f"req-{i}",
+                        prompts[args.warmup + i],
+                        prompt_counts[args.warmup + i],
+                    )
+                    for i in range(n)
+                )
+            )
+        )
         return results, time.perf_counter() - start
 
     try:

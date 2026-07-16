@@ -104,6 +104,11 @@ struct Output {
     /// Gaps between successive accepted-token drains (report_timing only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     intertoken_us: Vec<u32>,
+    /// Guest prologue step durations in µs, ordered
+    /// [main_pre (configure+stop_tokens), tokenize, setup (vocab/rng/ws),
+    /// reserve, build_submit] (report_timing only) — locates pre-bind time.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    prologue_us: Vec<u64>,
 }
 
 fn bx<T>(v: T) -> &'static T {
@@ -143,6 +148,7 @@ struct RunResult {
     tokens: Vec<u32>,
     ttft_us: Option<u64>,
     intertoken_us: Vec<u32>,
+    prologue_us: Vec<u64>,
 }
 
 async fn run_one(
@@ -152,7 +158,19 @@ async fn run_one(
     stop_tokens: &[u32],
     honor_wait_for_start: bool,
     rng_seed: u32,
+    main_pre_us: Option<u64>,
 ) -> Result<RunResult> {
+    let mut prologue_us: Vec<u64> = Vec::new();
+    if input.report_timing {
+        prologue_us.push(main_pre_us.unwrap_or(0)); // [0] main_pre
+    }
+    let mut step_clock = std::time::Instant::now();
+    let mut step = |v: &mut Vec<u64>, on: bool| {
+        if on {
+            v.push(step_clock.elapsed().as_micros() as u64);
+        }
+        step_clock = std::time::Instant::now();
+    };
     // Prompt: explicit pre-tokenized tokens (the batch path) or chat-template
     // system+user+cue.
     let prompt_vec: Vec<u32> = if let Some(tokens) = prompt_tokens {
@@ -162,6 +180,7 @@ async fn run_one(
         p.extend(chat::cue());
         p
     };
+    step(&mut prologue_us, input.report_timing); // [1] tokenize
     let num_prompt_tokens = prompt_vec.len();
     if prompt_vec.is_empty() {
         return Err("empty prompt".into());
@@ -186,8 +205,10 @@ async fn run_one(
     let ws: &'static WorkingSet = bx(WorkingSet::new());
     let n = prompt_vec.len() as u32;
     let max_pages = (n + input.max_tokens as u32 + 1).div_ceil(ws.page_size());
+    step(&mut prologue_us, input.report_timing); // [2] setup (vocab/rng/ws)
     ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
+    step(&mut prologue_us, input.report_timing); // [3] reserve
 
     // ── 1. PREFILL FIRE (N-wide): sample token #1 from the prompt's logits.
     let prompt_i32: Vec<i32> = prompt_vec.iter().map(|&t| t as i32).collect();
@@ -206,6 +227,7 @@ async fn run_one(
     fwd_p
         .submit(&prefill)
         .map_err(|e| format!("prefill submit: {e}"))?;
+    step(&mut prologue_us, input.report_timing); // [4] build_submit
     let g0 = g0_ch
         .take()
         .get::<i32>()
@@ -311,11 +333,13 @@ async fn run_one(
         tokens: generated,
         ttft_us,
         intertoken_us,
+        prologue_us,
     })
 }
 
 #[inferlet::main]
 async fn main(input: Input) -> Result<Output> {
+    let main_start = std::time::Instant::now();
     let vocab = wit_model::output_vocab_size();
     // Real-driver metadata (Qwen3 page size / depth; inert on the mock).
     model::configure(vocab, 16, 28);
@@ -374,6 +398,7 @@ async fn main(input: Input) -> Result<Output> {
                     &stop_tokens,
                     false,
                     0x51ed_0001u32.wrapping_add(i as u32),
+                    None,
                 )
             });
             for (j, result) in futures::future::join_all(futures)
@@ -404,6 +429,7 @@ async fn main(input: Input) -> Result<Output> {
             request_output_tokens,
             ttft_us: None,
             intertoken_us: Vec::new(),
+            prologue_us: Vec::new(),
         });
     }
 
@@ -414,6 +440,7 @@ async fn main(input: Input) -> Result<Output> {
         &stop_tokens,
         true,
         0x51ed_0000,
+        Some(main_start.elapsed().as_micros() as u64),
     )
     .await?;
     let text = if input.return_text {
@@ -431,5 +458,6 @@ async fn main(input: Input) -> Result<Output> {
         request_output_tokens: Vec::new(),
         ttft_us: result.ttft_us,
         intertoken_us: result.intertoken_us,
+        prologue_us: result.prologue_us,
     })
 }

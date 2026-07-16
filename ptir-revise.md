@@ -709,6 +709,48 @@ existing counter or add a fire-timing event for admission wait; a
 Cold-join (ttft-64 shape) only pays ~40 ms for the same prologue —
 whatever blocks is load-dependent, consistent with admission.
 
+**Resolution — and a correction to the readings above.** Guest
+prologue instrumentation (`prologue_us` in the bench inferlet,
+segments [main_pre, tokenize, setup, reserve, build_submit]) pinned
+the whole gap on ONE call: `ws.reserve` p50 459 ms; every other
+segment ≈ 0. Reading the engine: `reserve` awaits
+`ensure_execution_admitted` — the strict-admission semaphore
+(`max_concurrent_processes`), whose permit releases the moment a
+finishing process's main returns. Endowment size is irrelevant
+(hence the endow16 null result). Then the real finding: pie_bench's
+tput client launches ALL requests at t=0 — concurrency is enforced
+ENGINE-side by admission. The 459 ms is FIFO queue wait under
+submit-all load, by design, with the TTFT clock (correctly)
+running from launch.
+
+The vLLM streaming client I wrote, however, used a client-side
+semaphore — it WITHHELD submission, so vLLM's TTFT clock excluded
+exactly the queue wait pie's included. **The "43× rolling-join gap"
+in the previous entry was my measurement asymmetry, not an engine
+defect.** vllm_bench now submits all requests at t=0 (engine
+max_num_seqs caps concurrency, mirroring pie). Symmetric rerun,
+c64-o128:
+
+- vLLM TTFT p50/p95: 650 / 1,291 ms (tput 18,767).
+- pie TTFT p50/p95: 722–774 / 1,427–1,529 ms (from the 3-run table).
+- Honest rolling TTFT gap: **~1.11–1.18×, tracking the tput ratio.**
+  At matched throughput the queues match; gate 2 reduces to gate 1
+  plus the cold-join constant (ttft-64 shape: 59–70 ms vs 19–20 ms,
+  ≈ 45 ms absolute — instantiate 3 + bind 6 + queue/wave ~10 +
+  spawn/linker ramp for the rest).
+- ITL conclusion unchanged: p99 10.5–13.5 vs 4.9 ms (~2.5×), p50
+  pie wins.
+
+Iteration-14 ranking (one decomposition first): the ITL p99 tail —
+what stretches ~1 % of waves to 10–13 ms? Prime suspect: prefill
+absorption (a joining request's N-wide prefill rides a decode wave
+→ off-lattice graph bucket / eager path → slow wave), which would
+ALSO be the residual gate-1 efficiency loss (wave stretching plus
+the ~16 ms per-slot join bubble ≈ the 82 vs 95 % harness-efficiency
+gap). `scheduler_wave` events carry batch_size/tokens + phase
+timings — correlate slow waves with mixed prefill+decode
+composition before touching anything.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys
