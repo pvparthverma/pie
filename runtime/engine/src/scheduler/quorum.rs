@@ -251,14 +251,20 @@ impl WaitAllPolicy {
     }
 
     /// A queued request that had already contributed a readiness credit will
-    /// never dispatch (cancellation, stale instance, or synchronous rejection).
+    /// never dispatch (cancellation, stale instance, or synchronous
+    /// rejection). CONTRACT: callers invoke this only for a request that
+    /// holds an unconsumed credit (`PendingRequest::credit_published` in the
+    /// worker) — a fire cancelled before its pre-launch copy retires never
+    /// published one, and giving back a credit it never held would eat a
+    /// sibling's.
     pub fn on_request_dropped(&mut self, pid: Option<ProcessId>) {
         match pid {
             Some(pid) => {
                 if let Some(state) = self.active.get_mut(&pid) {
                     debug_assert!(
                         state.wave_ready > 0,
-                        "dropped pipeline request has no readiness credit"
+                        "dropped pipeline request has no readiness credit \
+                         (caller must gate on credit_published)"
                     );
                     state.wave_ready = state.wave_ready.saturating_sub(1);
                 } else {
@@ -369,8 +375,15 @@ impl WaitAllPolicy {
         // Run-ahead depth cap (R10): the pipe is full — hold; the completion
         // channel preempts the wait the instant a batch retires. Misses are
         // NOT counted while capped: a straggler can't be blamed for a wave
-        // that couldn't fire anyway.
+        // that couldn't fire anyway. The wave clock pauses for the same
+        // reason — restarting it on every capped decide means the straggler
+        // window measures only time the wave could actually fire, so the
+        // first post-cap wave can't demote absentees for a hold no
+        // participation could have ended.
         if self.in_flight >= configured_max_in_flight() {
+            if self.wave_started.is_some() {
+                self.wave_started = Some(now);
+            }
             return WaveDecision::Wait(Duration::from_micros(QUORUM_POLL_US));
         }
         // Structural capacity cap — a full batch fires immediately, no miss
@@ -618,6 +631,64 @@ mod tests {
         assert_eq!(
             resolve_wave_window(Some("not-a-number"), floor),
             (Duration::from_micros(WAVE_WINDOW_US), false)
+        );
+    }
+
+    /// While the run-ahead depth cap holds, no participation can end the
+    /// wave — so no absentee may age toward demotion (the no-blame rule).
+    /// The wave clock restarts on every capped decide; the straggler
+    /// window then measures only time the wave could actually fire.
+    #[test]
+    fn depth_cap_pauses_the_straggler_clock() {
+        let mut policy = WaitAllPolicy::new(64, None);
+        let ready = pid();
+        let absent = pid();
+        let t0 = Instant::now();
+        policy.on_pipeline_request(Some(ready), t0);
+        policy.on_pipeline_request(Some(absent), t0);
+        let now = bootstrap_fire(&mut policy, 2, t0);
+
+        // Fill the run-ahead depth with dense waves from both pipelines.
+        let mut epochs = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT {
+            policy.on_pipeline_request(Some(ready), now);
+            policy.on_pipeline_request(Some(absent), now);
+            assert_eq!(
+                policy.decide_wave_at(2, now),
+                WaveDecision::Fire {
+                    missing: Vec::new()
+                }
+            );
+            epochs.push(policy.on_wave_dispatched(&[Some(ready), Some(absent)], now));
+        }
+
+        // A new wave gathers with only `ready` while the pipe is full.
+        // Far past the wave window, the capped decide still holds — and
+        // restarts the wave clock.
+        policy.on_pipeline_request(Some(ready), now);
+        let capped_until = now + Duration::from_micros(10 * WAVE_WINDOW_US);
+        assert_eq!(
+            policy.decide_wave_at(1, capped_until),
+            WaveDecision::Wait(Duration::from_micros(QUORUM_POLL_US))
+        );
+
+        // Release the cap: the wave is young again, so the barrier keeps
+        // waiting for `absent` instead of demoting it for time it spent
+        // depth-capped.
+        policy.on_wave_retired(&epochs[0]);
+        let shortly_after = capped_until + Duration::from_micros(QUORUM_POLL_US);
+        assert!(matches!(
+            policy.decide_wave_at(1, shortly_after),
+            WaveDecision::Wait(_)
+        ));
+
+        // Demotion still works, counted from the release.
+        let past_fresh_window = capped_until + Duration::from_micros(WAVE_WINDOW_US + 100);
+        assert_eq!(
+            policy.decide_wave_at(1, past_fresh_window),
+            WaveDecision::Fire {
+                missing: vec![absent]
+            }
         );
     }
 

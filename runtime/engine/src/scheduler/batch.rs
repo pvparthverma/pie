@@ -216,6 +216,7 @@ mod tests {
             preparation: None,
             retry_classifier: None,
             preparation_retries: 0,
+            credit_published: false,
             timing: None,
         }
     }

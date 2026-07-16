@@ -115,6 +115,13 @@ pub(crate) struct PendingRequest {
     pub(crate) preparation: Option<LaunchPreparation>,
     pub(crate) retry_classifier: Option<RetryClassifier>,
     pub(crate) preparation_retries: u32,
+    /// Whether this request currently holds an unconsumed readiness credit
+    /// in the quorum wait-set. Published at admission (or, for a fire behind
+    /// a pre-launch copy, when the copy retires), consumed by the wave
+    /// dispatch, re-published on a RETRY re-arm. Drop paths give the credit
+    /// back through `on_request_dropped` ONLY when this is set — a fire
+    /// cancelled before its copy retires never had one (RV-20).
+    pub(crate) credit_published: bool,
     pub(super) timing: Option<FireTimingState>,
 }
 
@@ -193,6 +200,7 @@ impl PendingRequest {
             preparation,
             retry_classifier,
             preparation_retries: 0,
+            credit_published: false,
             timing: super::fire_timing_enabled().then(FireTimingState::new),
         }
     }
@@ -929,6 +937,7 @@ impl BatchScheduler {
                 &mut pending,
                 &stats,
                 &mut policy,
+                &departed_pipelines,
                 stopping,
             );
             progress |=
@@ -1306,6 +1315,7 @@ impl BatchScheduler {
                             if !Self::request_needs_prelaunch(&request) {
                                 policy.on_pipeline_join(request.pipeline_id);
                                 policy.on_pipeline_request(request.pipeline_id, Instant::now());
+                                request.credit_published = true;
                                 // A straggler of a departed pipeline must not
                                 // re-arm the barrier on a ghost: drop it back
                                 // out so its credit rides untracked (RV-20).
@@ -1421,6 +1431,7 @@ impl BatchScheduler {
                     policy.on_pipeline_join(launch.pipeline_id);
                     if !Self::request_needs_prelaunch(&launch) {
                         policy.on_pipeline_request(launch.pipeline_id, Instant::now());
+                        launch.credit_published = true;
                         if let Some(timing) = launch.timing.as_mut() {
                             timing.ready_us = Some(super::fire_timing_now_us());
                         }
@@ -1510,7 +1521,7 @@ impl BatchScheduler {
                         .completion
                         .reject_unsubmitted("pipeline terminated while queued"),
                     QueuedItem::Launch(request) => {
-                        policy.on_request_dropped(request.pipeline_id);
+                        Self::drop_request_credit(policy, &request);
                         request
                             .completion
                             .reject_unsubmitted("pipeline terminated while queued");
@@ -1582,6 +1593,17 @@ impl BatchScheduler {
 
     fn request_needs_prelaunch(request: &PendingRequest) -> bool {
         request.prelaunch_copy.is_some() || request.prelaunch_state_copy.is_some()
+    }
+
+    /// Returns a dropped request's readiness credit to the barrier, if it
+    /// holds one. A fire that never published (still awaiting its pre-launch
+    /// copy) or whose credit a dispatched wave already consumed has nothing
+    /// to give back — decrementing anyway corrupts the wave accounting by
+    /// eating a sibling's credit (RV-20).
+    fn drop_request_credit(policy: &mut quorum::WaitAllPolicy, request: &PendingRequest) {
+        if request.credit_published {
+            policy.on_request_dropped(request.pipeline_id);
+        }
     }
 
     /// A standalone KV/state copy: suspend D2H, restore H2D, graft/CAS
@@ -2042,10 +2064,15 @@ impl BatchScheduler {
                             .collect::<Vec<_>>();
                         let accepted_len = accepted.requests.len();
                         let epochs = policy.on_wave_dispatched(&participants, Instant::now());
-                        in_flight_launches
+                        let accepted = in_flight_launches
                             .back_mut()
-                            .expect("accepted batch is present")
-                            .pipeline_epochs = epochs;
+                            .expect("accepted batch is present");
+                        accepted.pipeline_epochs = epochs;
+                        // The wave consumed each row's readiness credit; a
+                        // RETRY re-arm publishes (and re-marks) a fresh one.
+                        for request in accepted.requests.iter_mut() {
+                            request.credit_published = false;
+                        }
                         if super::sched_trace_enabled() {
                             let (candidate_present, candidate_at_depth, candidate_missing) =
                                 policy.candidate_state_counts(&candidate.pipelines);
@@ -2397,7 +2424,7 @@ impl BatchScheduler {
                 let Some(QueuedItem::Launch(dropped)) = pending.pop_front() else {
                     unreachable!();
                 };
-                policy.on_request_dropped(dropped.pipeline_id);
+                Self::drop_request_credit(policy, &dropped);
                 rejected_stale = true;
                 continue;
             }
@@ -2405,7 +2432,7 @@ impl BatchScheduler {
                 let Some(QueuedItem::Launch(cancelled)) = pending.pop_front() else {
                     unreachable!();
                 };
-                policy.on_request_dropped(cancelled.pipeline_id);
+                Self::drop_request_credit(policy, &cancelled);
                 cancelled
                     .completion
                     .reject_unsubmitted("logical fire cancelled before native launch");
@@ -2430,7 +2457,7 @@ impl BatchScheduler {
                 let Some(QueuedItem::Launch(stale)) = pending.pop_front() else {
                     unreachable!();
                 };
-                policy.on_request_dropped(stale.pipeline_id);
+                Self::drop_request_credit(policy, &stale);
                 stale.completion.reject_unsubmitted(format!(
                     "instance {} is unknown or stale",
                     stale.instance_id
@@ -2499,7 +2526,7 @@ impl BatchScheduler {
         for request in &requests {
             let Some(instance) = instances.get(&request.instance_id) else {
                 for request in &mut requests {
-                    policy.on_request_dropped(request.pipeline_id);
+                    Self::drop_request_credit(policy, request);
                     let message = format!("instance {} is unknown or stale", request.instance_id);
                     request.completion.reject_unsubmitted(message.clone());
                 }
@@ -2582,7 +2609,7 @@ impl BatchScheduler {
                     }
                     let message = format!("direct launch rejected: {err:#}");
                     for request in &mut requests {
-                        policy.on_request_dropped(request.pipeline_id);
+                        Self::drop_request_credit(policy, request);
                         request.completion.reject_unsubmitted(message.clone());
                     }
                 }
@@ -2618,7 +2645,7 @@ impl BatchScheduler {
                     );
                 }
                 for request in &mut requests {
-                    policy.on_request_dropped(request.pipeline_id);
+                    Self::drop_request_credit(policy, request);
                     request
                         .completion
                         .reject_unsubmitted("driver has no backend installed");
@@ -2634,6 +2661,7 @@ impl BatchScheduler {
         pending: &mut VecDeque<QueuedItem>,
         stats: &Arc<SchedulerStats>,
         policy: &mut quorum::WaitAllPolicy,
+        departed_pipelines: &HashSet<ProcessId>,
         stopping: bool,
     ) -> bool {
         let mut progress = false;
@@ -2712,6 +2740,19 @@ impl BatchScheduler {
                                             request.pipeline_id,
                                             Instant::now(),
                                         );
+                                        request.credit_published = true;
+                                        // A RETRY of a departed pipeline's
+                                        // fire must not re-arm the barrier on
+                                        // a ghost — the wave would hold one
+                                        // window for it every retry until
+                                        // demotion. Same guard as the other
+                                        // two credit sites (RV-20).
+                                        if let Some(pid) = request
+                                            .pipeline_id
+                                            .filter(|pid| departed_pipelines.contains(pid))
+                                        {
+                                            policy.on_pipeline_leave(pid);
+                                        }
                                         if let Some(timing) = request.timing.as_mut() {
                                             timing.ready_us = Some(super::fire_timing_now_us());
                                         }
@@ -2936,18 +2977,23 @@ impl BatchScheduler {
                 .as_ref()
                 .and_then(|control| control.logical_completion.as_ref())
             {
+                // The credit published above belongs to this control's
+                // coupled consumer launch, still queued behind the control
+                // slot: mark it as the credit holder so a later drop of
+                // that launch gives the credit back (RV-20).
                 let ready_us = super::fire_timing_enabled().then(super::fire_timing_now_us);
-                if let Some(ready_us) = ready_us {
-                    for item in pending.iter_mut() {
-                        let QueuedItem::Launch(request) = item else {
-                            continue;
-                        };
-                        if request.completion.same_request(completion) {
-                            if let Some(timing) = request.timing.as_mut() {
-                                timing.ready_us = Some(ready_us);
-                            }
-                            break;
+                for item in pending.iter_mut() {
+                    let QueuedItem::Launch(request) = item else {
+                        continue;
+                    };
+                    if request.completion.same_request(completion) {
+                        request.credit_published = true;
+                        if let (Some(timing), Some(ready_us)) =
+                            (request.timing.as_mut(), ready_us)
+                        {
+                            timing.ready_us = Some(ready_us);
                         }
+                        break;
                     }
                 }
             }
@@ -5444,6 +5490,68 @@ mod tests {
         assert!(
             matches!(pending.front(), Some(QueuedItem::PreLaunchCopy { .. })),
             "the copy must reach the front so it can occupy the control slot"
+        );
+    }
+
+    /// A fire behind a pre-launch copy joins the barrier immediately but
+    /// holds no readiness credit until its copy retires. Cancelling it in
+    /// that window must drop it WITHOUT giving a credit back: the unguarded
+    /// drop used to panic debug builds ("dropped pipeline request has no
+    /// readiness credit") and eat a sibling's credit in release (RV-20).
+    #[test]
+    fn cancelled_creditless_fire_drops_without_wave_accounting() {
+        let pid = ProcessId::new_v4();
+        let completion = WorkItemCompletion::deferred_with_guard(None);
+        let request = PendingRequest::direct(
+            dummy_launch(),
+            7,
+            completion.clone(),
+            0,
+            Some(pid),
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(
+            !request.credit_published,
+            "a fresh request holds no readiness credit"
+        );
+        completion.request_cancel();
+
+        let mut policy = quorum::WaitAllPolicy::new(64, None);
+        policy.on_pipeline_join(Some(pid));
+
+        let mut pending = VecDeque::from([QueuedItem::Launch(request)]);
+        let mut driver: Option<DriverBackend> = None;
+        let mut instances = HashMap::new();
+        let mut in_flight_launches = VecDeque::new();
+        let limits = SchedulerLimits {
+            max_forward_requests: 64,
+            max_forward_tokens: 64,
+            max_page_refs: 64,
+        };
+        let stats = Arc::new(SchedulerStats::default());
+
+        assert!(BatchScheduler::dispatch_launch_batch(
+            &mut driver,
+            &mut instances,
+            &mut pending,
+            &mut in_flight_launches,
+            16,
+            limits,
+            &stats,
+            &mut policy,
+        ));
+
+        assert!(pending.is_empty());
+        assert!(completion.is_settled(), "the cancelled fire must reject");
+        assert_eq!(
+            policy.active_pipelines(),
+            1,
+            "the pipeline stays awaited; only a held credit may be returned"
         );
     }
 }
