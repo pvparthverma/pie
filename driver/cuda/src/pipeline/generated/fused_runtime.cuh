@@ -21,6 +21,7 @@
 #include "cuda_check.hpp"
 #include "pipeline/generated/module_cache.hpp"
 #include "pipeline/grouped_runtime.cuh"
+#include "runahead.hpp"
 
 namespace pie_cuda_driver::pipeline::generated {
 namespace detail {
@@ -105,14 +106,11 @@ class PinnedUploadStaging {
     }
 
   private:
-    // Must exceed the scheduler's run-ahead depth (engine
-    // DEFAULT_MAX_IN_FLIGHT = 3, mirrored by dispatch.cu's
-    // kUploadStagingDepth): every in-flight wave's grouped-stage metadata
-    // upload holds one slot until the GPU passes its copy, so at depth <=
-    // run-ahead `acquire` blocks the submitting thread in
-    // cudaEventSynchronize for a full GPU wave (~1.6ms measured on the
-    // 4090 c64 decode workload — it was the whole epilogue-enqueue cost).
-    static constexpr std::size_t kDepth = 4;
+    // Single-sourced from runahead.hpp: every in-flight wave's
+    // grouped-stage metadata upload holds one slot until the GPU passes
+    // its copy, so the pool must run deeper than the scheduler's
+    // run-ahead (the measured stall lives with the constant).
+    static constexpr std::size_t kDepth = kUploadStagingDepth;
     std::array<std::uint8_t*, kDepth> data_{};
     std::array<std::size_t, kDepth> capacity_{};
     std::array<cudaEvent_t, kDepth> done_{};

@@ -26,6 +26,7 @@
 #include <cuda_runtime.h>
 
 #include "cuda_check.hpp"
+#include "runahead.hpp"
 
 namespace pie_cuda_driver {
 
@@ -190,7 +191,12 @@ public:
     }
 
 private:
-    static constexpr std::size_t kPinnedStagingSlots = 2;
+    // Single-sourced from runahead.hpp: a slot is held from its H2D
+    // enqueue (on the legacy default stream, which serializes behind all
+    // GPU work) until the copy retires, one cycle per in-flight wave.
+    // The stale depth-2 pool re-serialized every wire-geometry fire's
+    // ~13 copy_from_host calls once the run-ahead pipe filled.
+    static constexpr std::size_t kPinnedStagingSlots = kUploadStagingDepth;
 
     void reset() noexcept {
         for (std::size_t slot = 0; slot < kPinnedStagingSlots; ++slot) {

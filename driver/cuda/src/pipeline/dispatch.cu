@@ -28,6 +28,7 @@
 #include <cuda_bf16.h>
 
 #include "cuda_check.hpp"
+#include "runahead.hpp"
 #include "batch/fire_timing.hpp"
 #include "batch/forward_graph.hpp"
 #include "pipeline/program_runtime.hpp"
@@ -500,11 +501,10 @@ __global__ void compose_fixed_decode(
     }
 }
 
-// Pinned host staging slots per upload arena. Matches the engine
-// scheduler's maximum run-ahead depth (`MAX_IN_FLIGHT` in quorum.rs): one
-// wave computing plus two staged, each holding its slot until its H2D copy
-// retires.
-constexpr std::size_t kUploadStagingDepth = 3;
+// Pinned host staging depth: single-sourced from runahead.hpp (must
+// EXCEED the scheduler's run-ahead, not match it — a depth-equal pool
+// blocks every submit in cudaEventSynchronize once the pipe is full).
+using pie_cuda_driver::kUploadStagingDepth;
 
 class FixedDecodeUploadArena {
   public:

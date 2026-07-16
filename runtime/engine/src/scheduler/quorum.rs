@@ -25,8 +25,10 @@ use crate::scheduler::ProcessId;
 
 /// Default run-ahead depth: one batch computing plus two prefetched.
 /// `PIE_SCHED_MAX_IN_FLIGHT` may reduce this; depth above three is
-/// intentionally capped to match the CUDA driver's upload staging slots
-/// (`kUploadStagingDepth` in dispatch.cu).
+/// intentionally capped because the CUDA driver sizes its pinned staging
+/// pools from this value (`kSchedulerMaxInFlight` in
+/// driver/cuda/src/runahead.hpp — staging depth must EXCEED run-ahead,
+/// so raising this without raising that re-serializes every submit).
 const DEFAULT_MAX_IN_FLIGHT: usize = 3;
 const MAX_IN_FLIGHT: usize = 3;
 
