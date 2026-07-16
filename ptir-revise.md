@@ -751,6 +751,37 @@ gap). `scheduler_wave` events carry batch_size/tokens + phase
 timings — correlate slow waves with mixed prefill+decode
 composition before touching anything.
 
+### Iteration 14 — ITL-tail attribution (from the join-decomp capture)
+
+Prefill absorption REFUTED: prefill-carrying waves are FASTER than
+pure-decode at the median (6.0 vs 7.9 ms dispatch→settle; that span
+includes depth-3 pipelining, so cadence must be read as
+settle-to-settle). Settle-to-settle: p50 3.03 ms, p95 6.25,
+p99 13.96, max 55.9 ms. The slowest gaps split into two causes:
+
+1. **Cohort-turnover churn (dominant).** The worst gaps (56, 21,
+   18, 16, 14 ms, at t≈0.9–1.4 s) coincide with instantiation
+   BURSTS — 13–51 wasm instantiations inside the gap — plus prefill
+   floods (waves of 45–59 lanes carrying 280–510 tokens). During
+   bursts the scheduler's own submit time triples (3.0–3.2 ms vs
+   0.65 typical): instantiation work (~3 ms CPU each, serialized on
+   the linker actor) competes with the submit path. Submit-all +
+   admission=64 makes completions cohort-synchronized, so churn
+   arrives in spikes; each request crosses ~3 turnovers in its
+   lifetime → ~1 % of its tokens see a stretched gap. That IS the
+   ITL p99.
+2. A smaller population of stretched gaps with ZERO instantiations
+   near the run tail (bs 45–59, inflight 5.3–7.5 ms vs ~3 typical)
+   — shrinking-cohort waves with prefill catch-up; secondary.
+
+Candidate lever (next iteration, NOT yet implemented): take wasm
+instantiation off the scheduler/submit thread's runtime (dedicated
+lower-priority pool), so turnover bursts cannot stretch wave
+submission — universal, structural, no policy change. The prefill
+flood half may need nothing: those waves are already fast; it is
+the CPU contention that stretches cadence. Re-measure ITL p99 and
+gate-1 tput after isolating instantiation.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys
