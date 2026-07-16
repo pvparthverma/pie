@@ -80,6 +80,19 @@ impl BatchAccumulator {
                 "per-fire KV containment bounds must be empty or scalar".to_string(),
             );
         }
+        let rows = req.request.qo_indptr.len().saturating_sub(1);
+        if rows > 1
+            && !req.request.masks.is_empty()
+            && req.request.mask_indptr.len() != rows + 1
+        {
+            return Some(format!(
+                "multi-row fire carries {} masks without a row CSR \
+                 ({} mask boundaries for {} rows)",
+                req.request.masks.len(),
+                req.request.mask_indptr.len(),
+                rows
+            ));
+        }
         None
     }
 
@@ -314,6 +327,44 @@ mod tests {
         assert_eq!(
             sub.plan.rs_slot_flags,
             vec![crate::driver::RS_FLAG_RESET, 0]
+        );
+    }
+
+    /// Multi-row masks without a row CSR reject the FIRE at admission —
+    /// the batch build treats the shape as an invariant, and a panic there
+    /// would take down the scheduler thread (RV-20).
+    #[test]
+    fn multi_row_masks_without_a_row_csr_reject_at_admission() {
+        let accumulator = BatchAccumulator::new(
+            SchedulerLimits {
+                max_forward_requests: 64,
+                max_forward_tokens: 64,
+                max_page_refs: 64,
+            },
+            16,
+        );
+        let mut two_lane = wire_decode(11, 3);
+        two_lane.token_ids = vec![11, 22];
+        two_lane.position_ids = vec![0, 0];
+        two_lane.qo_indptr = vec![0, 1, 2];
+        two_lane.kv_page_indices = vec![3, 4];
+        two_lane.kv_page_indptr = vec![0, 1, 2];
+        two_lane.kv_last_page_lens = vec![1, 1];
+        two_lane.sampling_indices = vec![0, 0];
+        two_lane.sampling_indptr = vec![0, 1, 2];
+        two_lane.masks = vec![crate::driver::command::EncodedMask::new(vec![1], 1)];
+        two_lane.mask_indptr = vec![0, 1];
+
+        let message = accumulator
+            .single_request_limit_error(&pending(two_lane.clone(), 9, false))
+            .expect("multi-row masks without a row CSR must reject the fire");
+        assert!(message.contains("without a row CSR"), "{message}");
+
+        // The same fire with a row CSR is admitted.
+        two_lane.mask_indptr = vec![0, 1, 1];
+        assert_eq!(
+            accumulator.single_request_limit_error(&pending(two_lane, 9, false)),
+            None
         );
     }
 

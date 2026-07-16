@@ -488,7 +488,11 @@ pub fn append_request_with_options(
                 batch.mask_indptr.push(mask_base + boundary);
             }
         } else {
-            assert!(req.masks.is_empty(), "multi-row masks require a row CSR");
+            // Admission (`single_request_limit_error`) rejects multi-row
+            // masks without a row CSR; by batch build it is an invariant —
+            // a hard assert here would panic the scheduler thread on a
+            // malformed FIRE instead of rejecting that one fire (RV-20).
+            debug_assert!(req.masks.is_empty(), "multi-row masks require a row CSR");
             for _ in 0..rows {
                 batch.mask_indptr.push(batch.masks.len() as u32);
             }
