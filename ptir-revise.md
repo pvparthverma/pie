@@ -493,6 +493,80 @@ Ranking for iteration 11:
    presets, per-token p99).
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
 
+### Iteration 11 — generated argmax launch width (attribution before code)
+
+Root cause of the 128.5 µs sampler wave, located by reading the
+generator: the fused body kernel launches at
+`fused_runtime.cuh` `cuLaunchKernel(fn, lane_count,1,1, 256,1,1)` —
+64 blocks × 256 threads = 16,384 threads on a 128-SM card pulling
+19.3 MB of logits. Memory-level parallelism is ~8× short of what the
+bus needs; each thread serially strides 151k/256 ≈ 590 loads. The
+256 is pinned in two places:
+
+1. The hardcoded launch width (a magic number, never derived).
+2. `ptir_fast_argmax` / `ptir_fast_argmax_intrinsic` reduce through
+   `__shared__ …[256]` arrays indexed by `threadIdx.x` (blockDim > 256
+   would overflow), with a log2(blockDim) `__syncthreads()` tree.
+
+The greedy sampler emits `ptir_fast_argmax_intrinsic` (direct-argmax
+analysis reads logits straight from the forward intrinsic), so both
+pins sit exactly on the hot path.
+
+Lever (one lever, two halves of the same constant): derive the launch
+width per compiled function from
+`CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK` (register-limited, queried
+not tuned; rounded down to a power of two because the generated tree
+reductions halve `blockDim.x`), and rewrite the fast-argmax block
+reductions as the standard two-stage warp-shuffle form with
+`shared[32]` warp slots so no generated code caps blockDim. The
+shuffle idiom and the associativity argument are already proven in
+`ptir_parallel_argmax`; `m1_argmax_combine` is a strict lexicographic
+max with lowest-index tie-break, so any reduction tree shape is
+bitwise-identical. Litmus: universal (every program shares the
+generator and launcher), structural (no content, no op patterns),
+no expressiveness change, nothing bypassed.
+
+Predicted effect: sampler wave 128.5 → ~35 µs (4× more in-flight
+loads), tail 234 → ~140 µs, cycle ~3.05 ms. Verdict criteria: the
+kernel's own per-call time must drop (nsys solo check), demotions
+unchanged, interleaved A/B tput non-negative.
+
+Lesson caught by ctest, recorded so it is never re-derived: any
+change to the emitted NVRTC source MUST bump
+`kCudaGeneratedEmitterVersion` (17 → 18 here) — it is the disk-PTX
+cache's invalidation key. The failure mode is nasty: stale PTX
+compiled from the old source loads fine, then runs with the new
+host-side launch parameters (old `shared[256]` indexing ×
+1024-thread launch) and presents as `Invalid __shared__ write` /
+illegal-memory-access under compute-sanitizer, i.e. it looks like a
+kernel bug, not a cache bug. The derived launch width itself cannot
+go stale: it is queried per loaded function
+(`CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK`) at module-load time and
+never persisted.
+
+**Verdict: KEPT.** Gates:
+
+- Correctness: greedy solo outputs bitwise-identical to E2
+  (sha256[:16] `239c2329d59e4645` both engines); ctest 41/41;
+  engine lib suite 307/307.
+- Micro (attributed cost moved): sampler kernel
+  `ptir_fused_86c6…` **128.5 → 35.3 µs/wave** (n=201, predicted
+  ~35); the second per-wave fused kernel `f0697a…` now 28.2 µs.
+- Macro, interleaved A/B (4 pairs vs E2): avg batch latency —
+  the low-variance per-wave signal — F warm 6,154/6,183/6,203 µs
+  vs E2 6,408/6,465/6,505/6,659 µs: **faster on every comparable
+  run (−3.6 % to −5 %)**. Tput +0.9 % warm mean (F wins 2/3 warm
+  pairs; within the ±5 % run variance — the latency signal is the
+  verdict). Demotions unchanged (F 35–41 vs E2 32–38).
+- A/B protocol note: pair 1's F run (12,380) paid the one-time
+  cold NVRTC disk cache caused by the emitter-version bump —
+  discarded as warmup, documented here. Future emitter-bump levers:
+  do one throwaway warm-the-cache run before the A/B batch.
+
+Solo-shaped nsys artifacts: `v6-campaign/iter11-F.{nsys-rep,sqlite}`;
+engines `ab-engines/engine-F-argmax.so` (= new HEAD), A/B jsons
+`ab11-{F,E2}-{1..4}.json`.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys

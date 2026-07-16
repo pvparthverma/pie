@@ -36,6 +36,10 @@ enum class CompileFailureKind {
 struct FusedRegionExecutable {
     CUmodule module = nullptr;
     CUfunction function = nullptr;
+    // Launch width derived from the compiled function's register-limited
+    // CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, rounded down to a power of
+    // two because the generated tree reductions halve blockDim.x.
+    int block_threads = 256;
     std::string entry_name;
 
     ~FusedRegionExecutable() {
@@ -781,6 +785,16 @@ class ModuleCache {
                 std::string(
                     message == nullptr ? "unknown driver error" : message);
             return nullptr;
+        }
+        int max_threads = 0;
+        if (cuFuncGetAttribute(
+                &max_threads,
+                CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK,
+                executable->function) == CUDA_SUCCESS &&
+            max_threads >= 32) {
+            int width = 32;
+            while (width * 2 <= max_threads && width < 1024) width *= 2;
+            executable->block_threads = width;
         }
         return executable;
     }

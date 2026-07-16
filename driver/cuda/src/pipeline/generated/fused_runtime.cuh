@@ -1953,7 +1953,7 @@ inline GroupedLaunchResult run_generated_stage(
         CUresult launch_status = cuLaunchKernel(
             region->function,
             lane_count, 1, 1,
-            256, 1, 1,
+            static_cast<unsigned>(region->block_threads), 1, 1,
             0,
             stream,
             arguments,

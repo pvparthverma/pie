@@ -12,7 +12,7 @@
 
 namespace pie_cuda_driver::pipeline::generated {
 
-inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 17;
+inline constexpr std::uint16_t kCudaGeneratedEmitterVersion = 18;
 
 inline bool validate_generated_region(
     const pie_native::ptir::plan::StagePlan& stage,
@@ -1071,13 +1071,45 @@ __device__ __forceinline__ void ptir_parallel_argmax(
   }
 }
 
+__device__ __forceinline__ M1ArgmaxCandidate m1_argmax_warp_reduce(
+    M1ArgmaxCandidate candidate, m1_u32 lane) {
+  const unsigned mask = 0xffffffffu;
+  for (m1_u32 offset = 16u; offset > 0u; offset >>= 1u) {
+    M1ArgmaxCandidate other{
+        __shfl_down_sync(mask, candidate.value, offset),
+        __shfl_down_sync(mask, candidate.index, offset),
+        __shfl_down_sync(mask, candidate.have, offset),
+        0u};
+    if (lane < offset)
+      candidate = m1_argmax_combine(candidate, other);
+  }
+  return candidate;
+}
+
+__device__ __forceinline__ M1IntArgmaxCandidate m1_int_argmax_warp_reduce(
+    M1IntArgmaxCandidate candidate, m1_u32 lane) {
+  const unsigned mask = 0xffffffffu;
+  for (m1_u32 offset = 16u; offset > 0u; offset >>= 1u) {
+    M1IntArgmaxCandidate other{
+        __shfl_down_sync(mask, candidate.value, offset),
+        __shfl_down_sync(mask, candidate.index, offset),
+        __shfl_down_sync(mask, candidate.have, offset)};
+    if (lane < offset)
+      candidate = m1_int_argmax_combine(candidate, other);
+  }
+  return candidate;
+}
+
 __device__ __forceinline__ void ptir_fast_argmax(
     const m1_u8* input,
     m1_u8* output,
     const M1ValueDesc input_desc) {
-  __shared__ M1ArgmaxCandidate float_candidates[256];
-  __shared__ M1IntArgmaxCandidate int_candidates[256];
+  __shared__ M1ArgmaxCandidate float_candidates[32];
+  __shared__ M1IntArgmaxCandidate int_candidates[32];
   int* result = reinterpret_cast<int*>(output);
+  const m1_u32 lane = threadIdx.x & 31u;
+  const m1_u32 warp = threadIdx.x >> 5u;
+  const m1_u32 warps = blockDim.x >> 5u;
   for (m1_u32 row = 0; row < input_desc.rows; ++row) {
     const m1_u32 base = row * input_desc.last;
     if (input_desc.dtype == 0u) {
@@ -1092,20 +1124,17 @@ __device__ __forceinline__ void ptir_fast_argmax(
             value, index, m1_isnan(value) ? 0u : 1u, 0u};
         candidate = m1_argmax_combine(candidate, next);
       }
-      float_candidates[threadIdx.x] = candidate;
+      candidate = m1_argmax_warp_reduce(candidate, lane);
+      if (lane == 0u) float_candidates[warp] = candidate;
       __syncthreads();
-      for (m1_u32 offset = blockDim.x / 2u;
-           offset > 0u;
-           offset >>= 1u) {
-        if (threadIdx.x < offset)
-          float_candidates[threadIdx.x] =
-              m1_argmax_combine(
-                  float_candidates[threadIdx.x],
-                  float_candidates[threadIdx.x + offset]);
-        __syncthreads();
+      if (warp == 0u) {
+        candidate =
+            lane < warps
+                ? float_candidates[lane]
+                : M1ArgmaxCandidate{m1_neg_inf(), 0u, 0u, 0u};
+        candidate = m1_argmax_warp_reduce(candidate, lane);
+        if (lane == 0u) result[row] = (int)candidate.index;
       }
-      if (threadIdx.x == 0u)
-        result[row] = (int)float_candidates[0].index;
       __syncthreads();
       continue;
     }
@@ -1119,20 +1148,17 @@ __device__ __forceinline__ void ptir_fast_argmax(
           1u};
       candidate = m1_int_argmax_combine(candidate, next);
     }
-    int_candidates[threadIdx.x] = candidate;
+    candidate = m1_int_argmax_warp_reduce(candidate, lane);
+    if (lane == 0u) int_candidates[warp] = candidate;
     __syncthreads();
-    for (m1_u32 offset = blockDim.x / 2u;
-         offset > 0u;
-         offset >>= 1u) {
-      if (threadIdx.x < offset)
-        int_candidates[threadIdx.x] =
-            m1_int_argmax_combine(
-                int_candidates[threadIdx.x],
-                int_candidates[threadIdx.x + offset]);
-      __syncthreads();
+    if (warp == 0u) {
+      candidate =
+          lane < warps
+              ? int_candidates[lane]
+              : M1IntArgmaxCandidate{0ll, 0u, 0u};
+      candidate = m1_int_argmax_warp_reduce(candidate, lane);
+      if (lane == 0u) result[row] = (int)candidate.index;
     }
-    if (threadIdx.x == 0u)
-      result[row] = (int)int_candidates[0].index;
     __syncthreads();
   }
 }
@@ -1144,8 +1170,11 @@ __device__ __forceinline__ void ptir_fast_argmax_intrinsic(
     m1_u32 mode,
     m1_u32 stride,
     m1_u32 row_offset) {
-  __shared__ M1ArgmaxCandidate candidates[256];
+  __shared__ M1ArgmaxCandidate candidates[32];
   int* result = reinterpret_cast<int*>(output);
+  const m1_u32 lane = threadIdx.x & 31u;
+  const m1_u32 warp = threadIdx.x >> 5u;
+  const m1_u32 warps = blockDim.x >> 5u;
   for (m1_u32 row = 0; row < input_desc.rows; ++row) {
     M1ArgmaxCandidate candidate{
         m1_neg_inf(), 0u, 0u, 0u};
@@ -1162,20 +1191,17 @@ __device__ __forceinline__ void ptir_fast_argmax_intrinsic(
           value, index, m1_isnan(value) ? 0u : 1u, 0u};
       candidate = m1_argmax_combine(candidate, next);
     }
-    candidates[threadIdx.x] = candidate;
+    candidate = m1_argmax_warp_reduce(candidate, lane);
+    if (lane == 0u) candidates[warp] = candidate;
     __syncthreads();
-    for (m1_u32 offset = blockDim.x / 2u;
-         offset > 0u;
-         offset >>= 1u) {
-      if (threadIdx.x < offset)
-        candidates[threadIdx.x] =
-            m1_argmax_combine(
-                candidates[threadIdx.x],
-                candidates[threadIdx.x + offset]);
-      __syncthreads();
+    if (warp == 0u) {
+      candidate =
+          lane < warps
+              ? candidates[lane]
+              : M1ArgmaxCandidate{m1_neg_inf(), 0u, 0u, 0u};
+      candidate = m1_argmax_warp_reduce(candidate, lane);
+      if (lane == 0u) result[row] = (int)candidate.index;
     }
-    if (threadIdx.x == 0u)
-      result[row] = (int)candidates[0].index;
     __syncthreads();
   }
 }
