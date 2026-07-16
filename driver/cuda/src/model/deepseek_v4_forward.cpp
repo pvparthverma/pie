@@ -359,12 +359,20 @@ void dsv4_forward_paged(
                 N, num_requests, lv.page_size,
                 1, head_dim, false, stream);
 
+            // `cfg.sliding_window` (128 for DSv4) bounds the raw KV a token
+            // can see directly; anything further back is only visible
+            // through the compressed-attention path below. Passing -1 here
+            // would give every layer unbounded causal attention, which
+            // matches training only while the sequence is still shorter
+            // than the window — beyond that it silently diverges from the
+            // reference and degrades as more out-of-window context leaks
+            // in.
             ops::launch_attention_naive_paged_bf16(
                 ws.q.data(), lv.k_pages, lv.v_pages,
                 ws.attn_out.data(),
                 qo_indptr, kv_page_indices, kv_page_indptr, kv_last_page_lens,
                 N, num_requests, num_heads, 1, head_dim, lv.page_size, stream,
-                /*window_left=*/-1, /*sm_scale=*/-1.f,
+                /*window_left=*/cfg.sliding_window, /*sm_scale=*/-1.f,
                 /*logits_soft_cap=*/0.f,
                 /*lse_out=*/static_cast<float*>(ws.attn_lse.data()));
 
