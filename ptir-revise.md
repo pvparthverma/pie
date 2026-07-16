@@ -782,6 +782,41 @@ flood half may need nothing: those waves are already fast; it is
 the CPU contention that stretches cadence. Re-measure ITL p99 and
 gate-1 tput after isolating instantiation.
 
+**Refinement (cuda_submit section breakdown).** The slow-submit
+population is `descriptor_resolve`: 1.4–4.8 ms on
+membership-change waves vs 0.02 ms on repeat waves (200×). Cause
+located in `resolve_descriptors` (dispatch.cu): the
+device-composed TEMPLATE fast path requires (a) lane count exactly
+on the graph lattice and (b) EVERY lane DECODE_ENVELOPE — one
+prefill lane or an off-lattice count (both guaranteed at cohort
+turnover) drops the whole wave to the general path, which
+pack-reads every device-geometry lane's descriptor channels back
+to host. And that readback rides `staged->stream` — THE MAIN
+COMPUTE STREAM — so it serializes behind the previous wave's
+forward kernels; the 1.4–4.8 ms is mostly stream wait, not CPU.
+
+The ITL p99 tail therefore decomposes into three causes:
+1. Genuinely bigger mixed waves (400–500-token prefill floods ride
+   one wave; inflight 5–7.5 ms vs ~1.6). vLLM smooths this with
+   chunked prefill (its max_num_batched_tokens caps per-step
+   prefill). A per-wave prefill-token cap is a SCHEDULING POLICY
+   question — added to the operator list, not landed unilaterally.
+2. The descriptor-resolve stream-serialization cliff (engine
+   defect, my lever): move the descriptor readback to a dedicated
+   side stream ordered by an event on the producing epilogue (the
+   prior wave's generated stage wrote those channels), instead of
+   whole-stream FIFO. Universal, structural, no policy change.
+   A full per-lane template generalization (mixing device-resident
+   and host CSRs in one composed batch) is the bigger prize but
+   reopens the iter-8 stale-CSR minefield — not attempted yet.
+3. Instantiation-burst CPU interference (mixed evidence; the
+   isolation lever above stays queued behind 2).
+
+Iteration-15 lever = (2), verdict criteria: descriptor_resolve_us
+p95 on membership-change waves must drop toward CPU cost (~0.1 ms),
+ITL p99 toward ~7 ms, tput non-negative, ctest 41 green, solo
+padded-wave bitwise check before A/B.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys
