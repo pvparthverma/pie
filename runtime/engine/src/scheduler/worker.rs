@@ -1595,6 +1595,19 @@ impl BatchScheduler {
         request.prelaunch_copy.is_some() || request.prelaunch_state_copy.is_some()
     }
 
+    /// Whether any queued fire still targets `instance_id` (a queued
+    /// `PreLaunchCopy` is covered by its consumer launch queued behind it).
+    /// Together with `TrackedInstance::in_flight` this is the close gate:
+    /// an instance with neither queued nor in-flight work is quiesced.
+    fn instance_has_queued_work(pending: &VecDeque<QueuedItem>, instance_id: u64) -> bool {
+        pending.iter().any(|item| match item {
+            QueuedItem::Launch(request) | QueuedItem::Prepare(request) => {
+                request.instance_id == instance_id
+            }
+            _ => false,
+        })
+    }
+
     /// Returns a dropped request's readiness credit to the barrier, if it
     /// holds one. A fire that never published (still awaiting its pre-launch
     /// copy) or whose credit a dispatched wave already consumed has nothing
@@ -1632,8 +1645,12 @@ impl BatchScheduler {
     /// address only committed or quiesced extents, which in-flight launches
     /// never rewrite (append-only ledger) — a copy's coupled consumer launch
     /// still holds behind `in_flight_control` until the copy settles.
-    /// Pool resizes and closes keep the empty-pipe requirement: drain IS
-    /// their ordering mechanism.
+    /// A channel close only ever follows its instance closes (the guest
+    /// awaits each control's response) and the driver rejects a close with
+    /// live attachments, so no in-flight kernel can reference the closing
+    /// channel — it needs no drain. `CloseInstance` has its own per-instance
+    /// quiescence gate in `dispatch_ready_items`. Only pool resizes keep the
+    /// empty-pipe requirement: drain IS their ordering mechanism.
     const fn pipe_concurrent_control(item: &QueuedItem) -> bool {
         Self::standalone_copy(item)
             || matches!(
@@ -1643,6 +1660,7 @@ impl BatchScheduler {
                     | QueuedItem::RegisterChannel { .. }
                     | QueuedItem::RegisterChannels { .. }
                     | QueuedItem::BindInstance { .. }
+                    | QueuedItem::CloseChannel { .. }
             )
     }
 
@@ -1890,6 +1908,9 @@ impl BatchScheduler {
     ) -> (bool, Option<Duration>) {
         let mut progress = false;
         let mut wait_hint = None;
+        // Busy-close rotations this pass: bounded so a queue of nothing but
+        // busy closes breaks out instead of spinning.
+        let mut close_rotations = 0usize;
         loop {
             let Some(item) = pending.front() else {
                 break;
@@ -2124,6 +2145,55 @@ impl BatchScheduler {
                     if !dispatched {
                         break;
                     }
+                }
+                QueuedItem::CloseInstance { id, .. } => {
+                    // A close needs only ITS OWN instance quiesced — never a
+                    // global pipe drain. Inferlets submit passes upfront, so
+                    // an idle instance's close is always safe to overlap
+                    // with other instances' in-flight launches; the old
+                    // whole-pipe drain stalled every launch queued behind a
+                    // front close during cohort swaps, made freshly-bound
+                    // pipelines' credits ragged against the wave window,
+                    // and turned straggler demotion into a storm (V6
+                    // iteration 3: demotions track lost throughput 1:1, and
+                    // healthy inferlets should see none).
+                    if in_flight_control.is_some() {
+                        break;
+                    }
+                    let id = *id;
+                    let busy = instances
+                        .get(&id)
+                        .is_some_and(|tracked| tracked.in_flight != 0)
+                        || Self::instance_has_queued_work(pending, id);
+                    if !busy {
+                        let item = pending.pop_front().expect("close front");
+                        Self::dispatch_ordered_item(
+                            driver,
+                            instances,
+                            channels,
+                            in_flight_control,
+                            item,
+                        );
+                        progress = true;
+                        continue;
+                    }
+                    // Busy: rotate the close behind the queue so the fires
+                    // that will quiesce it (and everything unrelated) keep
+                    // flowing; its own retirement re-checks it. A close can
+                    // only move BACKWARD, so it never overtakes its own
+                    // instance's queued work.
+                    if close_rotations >= pending.len()
+                        || !pending
+                            .iter()
+                            .skip(1)
+                            .any(|item| !matches!(item, QueuedItem::CloseInstance { .. }))
+                    {
+                        break;
+                    }
+                    close_rotations += 1;
+                    let item = pending.pop_front().expect("close front");
+                    pending.push_back(item);
+                    progress = true;
                 }
                 // Single control slot: a settling control blocks the next one.
                 _ if in_flight_control.is_some() => break,
@@ -4745,6 +4815,78 @@ mod tests {
             Ok::<_, anyhow::Error>(())
         })?;
         Ok(())
+    }
+
+    /// A close needs only ITS OWN instance quiesced: instance B's close
+    /// completes while instance A's launch is still in flight. The old
+    /// behavior held every close hostage to a global pipe drain, which at
+    /// cohort swaps stalled all queued launches behind a front close and
+    /// turned the wave barrier's straggler demotion into a storm (V6
+    /// iteration 3).
+    #[tokio::test(flavor = "current_thread")]
+    async fn close_of_idle_instance_overlaps_in_flight_launches() -> anyhow::Result<()> {
+        let operation_log = Arc::new(Mutex::new(Vec::new()));
+        let (driver_id, _scheduler, bound_a, _endpoints) =
+            setup_scheduler_with_options(DummyDriverOptions {
+                callback_delay_ms: 200,
+                operation_log: Some(operation_log.clone()),
+                ..DummyDriverOptions::default()
+            })
+            .await?;
+        let program_id = crate::scheduler::register_program(driver_id, dummy_program())?;
+        let _secondary_endpoints = register_test_channels(driver_id, [17, 18])?;
+        let bound_b = crate::scheduler::bind_instance(
+            driver_id,
+            program_id,
+            42,
+            vec![17, 18],
+            vec![ChannelValue {
+                channel: 17,
+                bytes: 1u32.to_le_bytes().to_vec(),
+            }],
+        )?;
+
+        let launch = bound_a.reserve_completion();
+        crate::scheduler::submit_prebuilt_async(
+            dummy_launch(),
+            bound_a.driver_id,
+            bound_a.instance_id,
+            0,
+            launch.clone(),
+        )?;
+
+        // Give the worker a moment to dispatch A's launch into flight.
+        std::thread::sleep(Duration::from_millis(20));
+        let started = std::time::Instant::now();
+        let close_b =
+            std::thread::spawn(move || crate::scheduler::close_instance(&bound_b));
+        close_b.join().unwrap()?;
+        assert!(
+            started.elapsed() < Duration::from_millis(120),
+            "idle-instance close must not wait for the pipe to drain"
+        );
+
+        let log = operation_log.lock().unwrap().clone();
+        let launch_idx = log.iter().position(|entry| entry == "launch");
+        let close_idx = log.iter().position(|entry| entry == "close_instance");
+        assert!(
+            launch_idx.is_some() && close_idx.is_some() && launch_idx < close_idx,
+            "B's close must overlap A's in-flight launch: {log:?}"
+        );
+        timeout(Duration::from_secs(5), launch).await??;
+        Ok(())
+    }
+
+    #[test]
+    fn instance_queued_work_gate_sees_launches_and_prepares() {
+        let pid = ProcessId::new_v4();
+        let pending = VecDeque::from([
+            QueuedItem::Launch(dummy_launch_request(pid, 7)),
+            QueuedItem::Prepare(dummy_preparation_request(pid, 1, 41)),
+        ]);
+        assert!(BatchScheduler::instance_has_queued_work(&pending, 7));
+        assert!(BatchScheduler::instance_has_queued_work(&pending, 41));
+        assert!(!BatchScheduler::instance_has_queued_work(&pending, 8));
     }
 
     #[tokio::test(flavor = "current_thread")]
