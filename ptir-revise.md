@@ -291,16 +291,35 @@ stands (per-instance close gating is structurally correct and its
 micro-effect was direct); its +10.3% aggregate claim carries the
 cross-batch caveat.
 
-Ranking for iteration 5:
+### Iteration 5 — lever kept: one synchronous control per pass
+(`59888f2d`)
 
-1. Build the interleaved A/B measurement flow (infra, not a lever),
-   then re-attack residual swap demotions with a throughput-preserving
-   shape: drain the scheduler channel BETWEEN control dispatches
-   without ending the pass (credits publish mid-burst; control
-   back-to-back throughput preserved), and/or the off-thread bind
-   design question (operator input pending).
-2. Forward graph 2,795 µs vs vLLM's step (needs vLLM nsys) — the
-   floor term that ultimately decides gate 1.
+Infra first: interleaved A/B flow — the engine `.so` is an editable
+install artifact at `sdk/python-server/python/pie/`, so two builds are
+two saved `.so` files swapped (+`touch` for the staleness guard) and
+alternated run-for-run in one batch (`ab-engines/`, `ab5-*.json`).
+
+Lever: iteration 4's one-control-per-pass, UNBUNDLED from the harmful
+controls-yield rotation. A synchronous control dispatch ends the
+dispatch pass; the outer loop drains arrivals between controls, so
+credits publish mid-burst and the post-burst decide dense-fires
+instead of mass-demoting.
+
+- Interleaved A/B, 4 pairs: **B median 16,000 vs A 15,387 (+4.0%)**,
+  3 of 4 paired positions; stragglers 32–49 vs 41–56.
+- Engine suite 307 green (new one-per-pass test); workspace green.
+
+Demotions are still 32–49, not the ~0 a healthy fleet should show:
+waves still cannot FIRE mid-burst (the queue front is controls while
+binds run), so the remaining structural answer is the off-thread bind
+design (operator input still welcome) or a yield that does not starve
+controls during holds.
+
+Ranking for iteration 6:
+
+1. Forward graph 2,795 µs vs vLLM's step (nsys on vLLM) — the floor
+   term that decides gate 1; nothing else can close the last ~15%.
+2. Residual demotions 32–49 (off-thread binds design question).
 3. Mid-run cudaGraphInstantiate (~43 ms over 47 shapes).
 4. Steady PTIR tail 235 µs/wave.
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
