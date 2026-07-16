@@ -430,19 +430,40 @@ is device-only knowledge there). Both pieces are specified; neither is
 landable as a patch on the other. Reverted cleanly (predicate
 extraction included — it ships with the complete lever).
 
-Ranking for iteration 9:
+### Iteration 9 — lever kept: graph-lattice padding, complete
+(`7d2f54f2`)
 
-1. The join-absorption design question — gates both remaining
-   demotions (33–39) and every future join-latency lever (operator
-   input requested; two levers measured negative because the swap
-   relies on join smearing).
-2. Graph padding to the lattice — build the COMPLETE version (host
-   re-upload + device-composed pad fill in enqueue_fixed_decode; see
-   the constraint above). Verify with a solo padded-wave run BEFORE
-   any A/B (the hang mode is silent in batch runs).
-3. Steady PTIR tail 235 µs/wave (~7% of cadence).
-4. Then the other gate dimensions need harness work (TTFT fields,
-   prefix-heavy and mixed presets, per-token p99).
+The complete build per iteration 8's constraint: a pad-fill KERNEL
+writes the pad lanes' device CSR rows coherently (page CSR continues
+from the device-resident total — host-side copies of it are stale for
+device-composed waves), padded host CSR copies feed the flashinfer
+plan / TP broadcast / graph key, eligibility is one predicate shared
+with the dispatcher, and the persistent inputs carry 16 rows of
+structural slack so the kernel is in-bounds by construction.
+
+- Solo padded-wave verification (every wave padded 3→4): completes,
+  exact token counts. Padded vs unpadded outputs BITWISE-IDENTICAL.
+- ctest 41/41; workspace green.
+- Interleaved A/B, 4 pairs: **16,642 vs 16,128 median (+3.2%)**,
+  3 of 4 pairs, best clean rep of the campaign (16,780).
+- Clean ratio vs vLLM (18,765): **88.7%** (campaign start: ~80%).
+
+Kept levers so far: per-instance close gating (iter 3, `9dcddec4`),
+one-control-per-pass (iter 5, `59888f2d`), rotation-reaches-controls
+(iter 6, `940be123`), graph-lattice padding (iter 9, `7d2f54f2`).
+
+Ranking for iteration 10:
+
+1. The join-absorption design question — still the biggest unlock
+   (last demotions 30–42 + un-blocks join-latency levers; operator
+   input requested).
+2. Steady PTIR tail 235 µs/wave (~7% of cadence) — with instantiates
+   gone and swaps tamed, the steady term is back on top.
+3. Re-run the nsys graph census to confirm mid-run instantiates ≈ 0
+   and re-measure occupancy (expect >0.9); re-derive the remaining
+   idle map.
+4. Gate-dimension harness work (TTFT fields, prefix-heavy and mixed
+   presets, per-token p99).
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
 
 Measurement pitfalls found (recorded so they are never re-derived):
