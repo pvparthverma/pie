@@ -858,3 +858,40 @@ Measurement pitfalls found (recorded so they are never re-derived):
   pie WITH instrumentation while vLLM runs clean. The gate runs must
   use `--no-collect-fire-timing` for both; attribution runs keep it
   and accept the overhead.
+
+### Iteration 16 — gate-3 (prefix-heavy) first reading: pie loses 43–64 %
+
+Preset built: `--shared-prefix-words 400` (plain single-token filler
+— numbered filler tokenized at ~3.7 tok/word and blew the 512-row
+prefill limit; lesson recorded) → ~447-token prompts, ~410 shared.
+3 interleaved reps, c64-o128, pie root cache ON (no
+PIE_KV_CACHE_ROOTS_MAX=0), vLLM --prefix-caching:
+
+| rep | pie tput | vLLM tput | pie ITL p99/max | vLLM ITL p99/max | pie stragglers |
+|-----|----------|-----------|-----------------|------------------|----------------|
+| 1 | 5,855 | 13,600 | 48.4 / 1,177 ms | 7.1 / 7.6 ms | 139 |
+| 2 | 8,695 | 13,604 | 46.2 / 183 ms | 7.1 / 7.2 ms | 115 |
+| 3 | 8,403 | 13,543 | 29.6 / 203 ms | 7.1 / 7.4 ms | 129 |
+
+pie = 43–64 % of vLLM with huge cross-rep variance and second-scale
+ITL spikes. Diagnosis (to verify next): page-pool thrash. Without
+prefix dedupe the shape needs 64 × ⌈(447+129)/16⌉ ≈ 2,304 pages
+against the 2,048-page default pool — reserves stall mid-run,
+waves shrink, stragglers fire (115–139 vs 30–42 on the standard
+shape). Either the RV-1 root cache is not sharing for this
+inferlet's fresh-prefill path (engine-side roots may need the
+inferlet to import a cached context rather than embed from
+scratch), or it is not engaging at all. Next actions: (1) find the
+engine's root-cache hit counters and export them through
+model_status → bench json; (2) if the cache requires inferlet
+cooperation, that is a real product gap for gate 3 — the operating
+prompt's "prefix-heavy wins" gate presumes transparent reuse;
+raise to the operator with the counter evidence; (3) check pool
+sizing fairness (pie --kv-pages 2048 vs vLLM's gpu-mem fraction) —
+with working dedupe 2,048 pages suffice (~740 needed), so dedupe is
+the crux, not the pool.
+
+Also landed: `--mixed-phase` preset plumbing in the harness
+(per-request max_tokens via `request_max_tokens`; long/short
+alternation) — pie_bench/vllm_bench wiring still pending, gate-4
+readings after gate-3's diagnosis resolves.

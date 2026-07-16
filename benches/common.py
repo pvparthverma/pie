@@ -293,6 +293,35 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--top-p", type=float, default=1.0)
     p.add_argument("--ignore-eos", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--unique-prompts", action=argparse.BooleanOptionalAction, default=True)
+    p.add_argument(
+        "--shared-prefix-words",
+        type=int,
+        default=0,
+        help="Prefix-heavy shape: prepend a deterministic shared block of "
+             "roughly this many tokens to every prompt (unique tails kept). "
+             "Pair with prefix caching on engines that support it.",
+    )
+    p.add_argument(
+        "--mixed-phase",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Mixed-phase shape: even-indexed requests are prefill-heavy "
+             "(long prompt, --mixed-short-output tokens out), odd-indexed "
+             "are decode-heavy (short prompt, --max-tokens out). Run with "
+             "prefix caching OFF on both engines.",
+    )
+    p.add_argument(
+        "--mixed-long-prompt-words",
+        type=int,
+        default=400,
+        help="Word count of the long prompt body in --mixed-phase.",
+    )
+    p.add_argument(
+        "--mixed-short-output",
+        type=int,
+        default=16,
+        help="max_tokens for the prefill-heavy half in --mixed-phase.",
+    )
     p.add_argument("--warmup", type=int, default=2)
     p.add_argument(
         "--warmup-max-tokens",
@@ -335,7 +364,47 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _filler_words(count: int) -> str:
+    base = (
+        "the quick brown fox jumps over the lazy dog and then walks "
+        "back home again to rest before the next long day begins"
+    ).split()
+    return " ".join(base[i % len(base)] for i in range(count))
+
+
+def request_max_tokens(args: argparse.Namespace, i: int) -> int:
+    """Per-request output budget: uniform unless --mixed-phase."""
+    if getattr(args, "mixed_phase", False) and i % 2 == 0:
+        return args.mixed_short_output
+    return args.max_tokens
+
+
 def make_prompts(args: argparse.Namespace, n: int) -> list[str]:
+    if getattr(args, "mixed_phase", False):
+        long_body = _filler_words(getattr(args, "mixed_long_prompt_words", 400))
+        return [
+            f"{long_body}. {args.prompt} (Request #{i})"
+            if i % 2 == 0
+            else f"{args.prompt} (Request #{i})"
+            for i in range(n)
+        ]
+    shared_words = getattr(args, "shared_prefix_words", 0) or 0
+    if shared_words > 0:
+        # Prefix-heavy shape: every prompt opens with the SAME long
+        # instruction block (deterministic filler; ~1 token per word)
+        # followed by a short unique tail. Exercises prefix caching on
+        # engines that support it.
+        base = (
+            "the quick brown fox jumps over the lazy dog and then walks "
+            "back home again to rest before the next long day begins"
+        ).split()
+        filler = " ".join(base[i % len(base)] for i in range(shared_words))
+        shared = (
+            "You will answer questions about the following policy. "
+            + filler
+            + ". Policy ends. "
+        )
+        return [f"{shared}{args.prompt} (Request #{i})" for i in range(n)]
     if args.unique_prompts:
         return [f"{args.prompt} (Request #{i})" for i in range(n)]
     return [args.prompt for _ in range(n)]
