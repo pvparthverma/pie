@@ -4535,12 +4535,11 @@ bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
     }
 
     auto try_device_composed_template = [&]() {
-        // The composed template replays whole request-bucket graphs, so the
-        // lane count must sit exactly on the shared decode-graph lattice.
-        const int graph_bucket = forward_graph_request_bucket(
-            static_cast<int>(n_prog), static_cast<int>(kFixedDecodeMaxLanes));
-        if (!allow_device_composed ||
-            graph_bucket != static_cast<int>(n_prog) || staged == nullptr ||
+        // Any all-decode lane count qualifies: graph-lattice padding
+        // (compose.cpp) takes the composed batch from R to its request
+        // bucket with device-side pad rows, so the template no longer
+        // requires R to sit exactly on the lattice.
+        if (!allow_device_composed || staged == nullptr ||
             n_prog > kFixedDecodeMaxLanes ||
             page_size == 0 || device_pages == 0 ||
             !view.rs_slot_ids.empty() ||

@@ -817,6 +817,35 @@ p95 on membership-change waves must drop toward CPU cost (~0.1 ms),
 ITL p99 toward ~7 ms, tput non-negative, ctest 41 green, solo
 padded-wave bitwise check before A/B.
 
+### Iteration 15 — delete the template's exact-lattice guard (KEPT)
+
+Reading the side-stream idea further showed the readback wait is
+INTRINSIC for loop-carried device state (wave N's geometry is final
+only after wave N−1's epilogue — the last kernel), so overlapping
+the readback buys nothing; the fast path must be to not read back
+at all. The device-composed template already does that — and its
+`graph_bucket != n_prog` guard predates iteration 9's graph-lattice
+padding, which pads any R to its bucket ON DEVICE
+(`k_graph_pad_rows`, device CSR continuation). `enqueue_fixed_decode`
+itself accepts any lane count ≤ 512. The guard was stale: DELETED
+(one condition in `try_device_composed_template`, dispatch.cu).
+
+Gates: ctest 41/41; solo off-lattice runs at 7 and 47 lanes clean,
+first-request sha `239c2329d59e4645` (bitwise-identical to E2/F).
+Micro-verdict (instrumented run vs the F-baseline capture):
+off-lattice pure-decode waves' descriptor_resolve p50 0.10→0.05 ms,
+p95 **4.53 → 2.00 ms**; on-lattice unchanged (0.02/0.06). Residual
+2 ms p95 = off-lattice waves still failing OTHER template
+preconditions (mixed membership/port shapes) — the per-lane
+generalization remains the bigger prize (and the iter-8 minefield).
+Macro: tput G 16,794/16,871/15,839 vs F 16,918/16,657/16,345 —
+within run variance (G −0.8 % mean, wins 1/3 pairs); ITL p99 noisy
+both ways (its dominant causes — prefill floods, instantiation
+bursts — are untouched by this lever). Kept as a deletion whose
+attributed cost moved; engine variant `engine-G-lattice.so`.
+Litmus: deletion-over-bypass by construction; universal (any
+all-decode membership); structural; expressiveness unchanged.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys
