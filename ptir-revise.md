@@ -315,13 +315,47 @@ binds run), so the remaining structural answer is the off-thread bind
 design (operator input still welcome) or a yield that does not starve
 controls during holds.
 
-Ranking for iteration 6:
+### Iteration 6 — the decisive head-to-head, and another lever kept
 
-1. Forward graph 2,795 µs vs vLLM's step (nsys on vLLM) — the floor
-   term that decides gate 1; nothing else can close the last ~15%.
-2. Residual demotions 32–49 (off-thread binds design question).
+**vLLM head-to-head under identical nsys graph tracing**
+(`VLLM_ENABLE_V1_MULTIPROCESSING=0` to defeat its EngineCore child
+evading the profiler — two empty captures first; recorded so it is
+never re-derived): vLLM decode graph p50 **2,777 µs** vs pie
+**2,795 µs** — the model kernels are at PARITY (0.6%). pie's steady
+cycle (3,135 µs) beats vLLM's (3,230 µs); vLLM's inter-graph device
+work is LARGER (438 vs 235 µs). The whole gap is occupancy: vLLM
+0.987 vs pie 0.816 at iteration 0. At pie's own busy time and vLLM's
+occupancy, pie clears ~21.6k tok/s — past the 110% gate with no
+kernel work. Gate 1 is an ORCHESTRATION problem only.
+
+**Control-occupancy probe** (`b46c0565`): controls are near-free on
+the scheduler thread (register 104 µs, bind 40 µs, close 22 µs p50;
+139 ms/run total) — the guest-visible 2–7 ms bind latencies are
+QUEUE-WAIT. Device-idle windows (3–11 ms, waves submitting into an
+empty GPU) cluster at ramp-tail and swaps where transitioning
+pipelines' register→bind round trips each waited a full wave behind
+held launches.
+
+**Lever kept** (`940be123`): held/depth-capped waves rotate back to
+reach lifecycle controls at ANY pipe depth (the empty-pipe restriction
+predated pipe-concurrent lifecycle controls + the per-instance close
+gate; copies keep their coupling rules). Interleaved A/B, 4 pairs:
+median 15,390 vs 14,869 (+3.5%); straggler demotions **33–39 vs
+41–53 with perfect separation**. Engine suite 307 green.
+
+Demotion trajectory across the campaign: 39–65 → 28–49 → 33–39.
+
+Ranking for iteration 7 (all orchestration now):
+
+1. Remaining swap/ramp idle: join-chain latency is now bounded by the
+   guest turnaround + prefill; next probe is the ramp cluster
+   (~120 ms before/at first waves) and whether instantiation
+   (1.4–2.6 ms × 256 WASM processes) serializes anywhere hot.
+2. Residual demotions 33–39 → 0 (fleet-transition holds; possibly
+   quorum join semantics — RV-7-sensitive, needs care).
 3. Mid-run cudaGraphInstantiate (~43 ms over 47 shapes).
-4. Steady PTIR tail 235 µs/wave.
+4. Steady PTIR tail 235 µs/wave (~7% of cadence) — now material for
+   gate 1 since kernels are at parity.
 3. Outside-fire overhead is only 41 ms — not worth a lever yet.
 
 Measurement pitfalls found (recorded so they are never re-derived):
