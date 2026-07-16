@@ -605,6 +605,65 @@ metrics extraction (streaming fallback if offline metrics are
 absent); (4) presets in run_text_compare; (5) first 3-run readings
 of all four dimensions, recorded here.
 
+Steps 1–3 landed (`0a583175`). vLLM notes: offline
+`RequestOutput.metrics.first_token_latency` exists but per-token
+times don't, and the `inter_token_latency_seconds` histogram's first
+bucket is 10 ms — useless for a ~3 ms ITL. So --report-timing on
+vllm_bench runs the AsyncLLM streaming engine with a closed-loop
+client, the exact pie client vantage. Streaming vLLM tput ≈ offline
+(18.6–18.7k vs 18.77k) — no material streaming penalty at this size.
+
+**First 3-run readings (2026-07-16, engine F = HEAD 2066d2fa,
+timing collection ON for both engines):**
+
+Shape c64-o128 (256 requests, closed loop of 64 — the gate-1 shape):
+
+| run | pie tput | vLLM tput | pie TTFT p50/p95 | vLLM p50/p95 | pie ITL p50/p99 | vLLM p50/p99 |
+|-----|---------|-----------|------------------|--------------|-----------------|--------------|
+| 1 | 16,981 | 18,607 | 772 / 1,456 ms | 18 / 22 ms | 3.08 / 13.4 ms | 3.19 / 4.8 ms |
+| 2 | 17,703 | 18,710 | 722 / 1,427 ms | 17 / 20 ms | 3.01 / 10.5 ms | 3.19 / 4.0 ms |
+| 3 | 16,723 | 18,718 | 774 / 1,529 ms | 17 / 21 ms | 3.02 / 13.5 ms | 3.19 / 4.1 ms |
+
+Shape ttft-64 (num_requests == concurrency == 64, all launched at
+t=0 — cold-join, no rolling arrivals):
+
+| run | pie TTFT p50/p95 | vLLM TTFT p50/p95 | pie ITL p99 | vLLM ITL p99 |
+|-----|------------------|-------------------|-------------|--------------|
+| 1 | 70 / 85 ms | 20 / 23 ms | 9.2 ms | 4.2 ms |
+| 2 | 67 / 77 ms | 19 / 23 ms | 8.2 ms | 3.8 ms |
+| 3 | 59 / 83 ms | 19 / 23 ms | 9.9 ms | 3.9 ms |
+
+Gate scoreboard after these readings:
+
+1. **Decode tput**: pie 16.7–17.7k vs vLLM 18.6–18.7k = 89–95 %,
+   gate needs 110 %. (Note: pie median improved to ~17.0k WITH
+   timing overhead — iteration 11 is visible here.)
+2. **TTFT**: FAILS, and the reading rewrites the attribution. The
+   cold-join case (all at t=0) is 3.3× worse (59–70 vs 19–20 ms) —
+   instantiation + ramp, bounded. But under ROLLING load the median
+   is **722–774 ms vs 17 ms — a ~43× structural gap**: a request
+   launched into a busy engine waits ~240 waves before its first
+   token. vLLM absorbs a new request into the very next step. This
+   is not a tail — it is the p50. It is almost certainly the same
+   phenomenon as the 82 % harness efficiency (slots idle while a
+   generation-length drains before joins land).
+3. **Prefix-heavy**: still unmeasured (preset not built).
+4. **Mixed-phase**: still unmeasured.
+5. **ITL p99**: FAILS ~3× (10.5–13.5 vs 4.0–4.8 ms rolling;
+   8.2–9.9 vs 3.8–4.2 cold) — but pie WINS ITL p50 (2.97–3.08 vs
+   3.19 ms): the steady wave cadence is already better than vLLM's
+   step time; only the tail (join/hold hiccups) loses.
+
+Iteration-13 ranking (attribution to do BEFORE any lever): decompose
+the 750 ms rolling-join TTFT with fire timing
+(process_instantiated → forward_pass_bound → first wave containing
+the lane → first commit). Whatever splits instantiation vs
+barrier-wait vs prefill-scheduling decides both gate 2 and, in all
+likelihood, the efficiency half of gate 1. The ITL p99 tail is
+plausibly the same mechanism seen from the resident requests' side
+(waves stretched while joins/prefills are absorbed). One
+decomposition, three gates.
+
 Measurement pitfalls found (recorded so they are never re-derived):
 
 - The 3.8k `cudaFreeHost`/3.7k `cudaHostAlloc` "storms" in the nsys
