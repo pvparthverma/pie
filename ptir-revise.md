@@ -1222,3 +1222,19 @@ the operator's challenge closes here: close-tail leave, join-ready
 gating, two-sided gather, and backlog grace — demotions now
 structural-zero for arrived work, with only composition conflicts
 (second expiry) and true jitter remaining.
+
+### Iteration 25 — fresh gate-1 reading at HEAD (honesty correction)
+
+Official 3 interleaved pairs, engine N: pie 16,480/16,280/16,045 vs
+vLLM 18,770/18,799/18,805 — **same-batch median ratio 86.6 %**.
+Correction to earlier "~94 %" claims: those compared pie's BEST
+batch (±5 % cross-batch variance) against vLLM's stable number
+(±0.3 %); only same-batch ratios are honest. pie's own variance is
+itself a finding — identical code spans 16.0–17.6k across batches.
+pie WINS steady ITL p50 (3.01–3.04 vs 3.19–3.21 ms): the per-wave
+cadence is faster than vLLM's step, so the whole 13 % deficit is
+efficiency (join bubbles ~4 %, turnover stretching + ramp ~8 %,
+variance). TTFT p95 1,551–1,588 vs 1,279–1,293 ms tracks the ratio.
+Next attribution: the per-join bind cost (forward_pass_bound p50
+5.7 ms, dominated by program_register_us ≈ 3.5 ms — per-INSTANCE
+registration of an identical program, 256×  per run).
