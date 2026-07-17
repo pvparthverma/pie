@@ -3084,6 +3084,39 @@ Census: steady bsz p50 174 → 200, steady rate 29.6k → 32.3k
 last instantiation 40% of wall) — W4 (exit) and the bind-arena
 pairing are the next levers on it.
 
+### Iteration 68 — W4 REFUTED as implemented; the third accidental-densifier
+
+W4 (exit reaper, engine AU): close_instance kept only the logical
+retire on the lane; the blocking waits (callback fence, seed event,
+shared publications event — the measured 14.7 ms lane stalls) moved to
+a reaper thread; destruction/pool returns came back via a ready-queue
+drained at lane entry points (the PtirInstance drop releases registry
+refcounts, which must stay on the single enqueuer). Correct by
+construction (c1 bitwise-identical) and the attributed cost moved —
+closes no longer block the lane. **REVERTED anyway: AT beat AU 3/3
+(26,977 vs 24,811 median, −8%).**
+
+Phase census names the mechanism, and it is the THIRD instance of the
+same pattern: the exit phase fired 73 thin drain waves (bsz p50 21)
+instead of 51 (bsz 28); exit-phase rate 9.7k vs 13.1k. The blocking
+closes had been PACING the drain — every lane stall let retiring
+pipelines' credits pool into denser waves. Iteration 66 (the credit
+leak's window-holds), the prefill-close finding, and now W4: every
+time lane-blocking work is removed, waves thin and the weight-
+streaming amortization loss exceeds the latency win, because **pie has
+no deliberate wave-density mechanism — accidental blocking has been
+the only thing packing waves outside the fitting regime.**
+
+Standing design signal for the operator: the wait-all barrier fires
+the moment nobody is LEGITIMATELY missing; during membership phases
+(ramp, drain) that is almost always a thin wave. The principled
+choices remain (a) a derived gather floor for sub-structural waves,
+(b) W6 first — make thin waves cheap by taking the O(C) host chain
+off the lane, THEN re-attempt W4/instant-closes when thinness is
+affordable. The handoff already ranks W6 next; proceeding there.
+W8 (capture-skip warning) landed en route. The reaper implementation
+is preserved in this entry's diff history for the re-attempt.
+
 **Operator ruled: depth 3 IS the default.** Flipped both constants
 (engine DEFAULT_MAX_IN_FLIGHT=3 with the measured rationale in the
 doc comment; SDK DEFAULT_RUNAHEAD_DEPTH=3), engine AQ built.

@@ -289,20 +289,39 @@ cudaGraphExec_t capture_forward_graph_exec(
     return exec.release();
 }
 
+// W8: an upfront-capture skip is a real performance decision, never a
+// silent one — without the lattice, every request-count bucket a ramp
+// touches pays a lazy capture+instantiate (~10 ms each, stream-synced)
+// INSIDE the ramp; ~32 buckets on the 7->256 hard-default shape
+// (measured, V6 iteration 53: submit spikes to 6.7 ms and a per-run
+// variance source).
+static std::size_t skip_upfront_capture(const char* why) {
+    std::fprintf(
+        stderr,
+        "[pie-driver-cuda] UPFRONT GRAPH CAPTURE SKIPPED (%s): decode "
+        "buckets will capture lazily on first use (~10 ms stream-synced "
+        "stall per bucket, inside the ramp)\n",
+        why);
+    return 0;
+}
+
 std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
     if (engine.graph_cache == nullptr) return 0;
-    if (!engine.forward_fn.graph_safe) return 0;
+    if (!engine.forward_fn.graph_safe) {
+        return skip_upfront_capture("model is not graph-safe");
+    }
     if (engine.forward_fn.model == nullptr) return 0;
     if (engine.loaded_model.hf_config().model_type == "nemotron_h") {
         // Nemotron-H has recurrent Mamba state in addition to attention state.
         // Synthetic upfront capture replays incorrectly; first-use capture with
         // real slot/page metadata is correct, so leave the cache cold here.
-        return 0;
+        return skip_upfront_capture(
+            "nemotron_h recurrent state requires first-use capture");
     }
     const char* disable_upfront = std::getenv("PIE_CUDA_DISABLE_UPFRONT_GRAPHS");
     if (disable_upfront != nullptr && disable_upfront[0] != '\0' &&
         disable_upfront[0] != '0') {
-        return 0;
+        return skip_upfront_capture("PIE_CUDA_DISABLE_UPFRONT_GRAPHS is set");
     }
     const int max_requests =
         std::min(engine.max_forward_requests, engine.max_workspace_tokens);
