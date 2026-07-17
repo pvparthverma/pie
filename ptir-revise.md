@@ -1454,3 +1454,22 @@ census decides if further chase is warranted.
 being fired, one is queued up") — scheduler DEFAULT_MAX_IN_FLIGHT
 3→2 and SDK DEFAULT_RUNAHEAD_DEPTH 3→2, measured as its own lever
 next. CUDA pinned staging is sized for depth 3 (> 2, safe).
+
+### Iteration 32 — run-ahead depth 2 (operator directive, KEPT)
+
+"One being fired, one queued up": scheduler DEFAULT_MAX_IN_FLIGHT
+3→2 and SDK DEFAULT_RUNAHEAD_DEPTH 3→2 (depth 3 stays reachable via
+PIE_SCHED_MAX_IN_FLIGHT; CUDA pinned staging sized for 3 > 2, safe;
+the depth-cap policy test now fills to configured depth). A/B
+(engine+wasm swapped together per arm, interleaved):
+
+| pair | D2 tput | D3 tput | D2 ITL p99/max | D3 ITL p99/max | D2 narrow waves | D3 |
+|---|---|---|---|---|---|---|
+| 1 | 16,505 | 16,039 | 10.3 / 32 ms | 14.0 / 51 ms | 9 | 29 |
+| 2 | 16,320 | 16,711 | 11.0 / 25 ms | 12.3 / 34 ms | 9 | 19 |
+
+tput a wash; **ITL p99 and max better on BOTH pairs; straggler
+(narrow) waves 3× fewer** — with depth 2 each pipeline's replenish
+lands within the gather window naturally. Demotions near zero
+(10/0). sha identical; 308/308. Engine `engine-U-depth2.so`,
+wasm `wasm-depth2.wasm` (both now the installed defaults).

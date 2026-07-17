@@ -23,13 +23,15 @@ use super::stats::SchedulerStats;
 use super::worker::FireClause;
 use crate::scheduler::ProcessId;
 
-/// Default run-ahead depth: one batch computing plus two prefetched.
+/// Default run-ahead depth: one batch computing plus one prefetched
+/// (operator directive, V6 iteration 32 — "while one is being fired, one
+/// is queued up"). Depth 3 remains reachable via PIE_SCHED_MAX_IN_FLIGHT.
 /// `PIE_SCHED_MAX_IN_FLIGHT` may reduce this; depth above three is
 /// intentionally capped because the CUDA driver sizes its pinned staging
 /// pools from this value (`kSchedulerMaxInFlight` in
 /// driver/cuda/src/runahead.hpp — staging depth must EXCEED run-ahead,
 /// so raising this without raising that re-serializes every submit).
-const DEFAULT_MAX_IN_FLIGHT: usize = 3;
+const DEFAULT_MAX_IN_FLIGHT: usize = 2;
 const MAX_IN_FLIGHT: usize = 3;
 
 const COLD_HOLD_US: u64 = 2_000;
@@ -741,7 +743,7 @@ mod tests {
 
         // Fill the run-ahead depth with dense waves from both pipelines.
         let mut epochs = Vec::new();
-        for _ in 0..MAX_IN_FLIGHT {
+        for _ in 0..configured_max_in_flight() {
             policy.on_pipeline_request(Some(ready), now);
             policy.on_pipeline_request(Some(absent), now);
             assert_eq!(
