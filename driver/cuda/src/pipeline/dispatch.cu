@@ -7,11 +7,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <condition_variable>
+#include <thread>
 #include <cstdio>
 #include <cstdlib>
 #include <cstddef>
 #include <deque>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -50,6 +53,138 @@ using namespace pie_native::ptir;
 
 struct CallbackFence {
     std::atomic<std::uint32_t> pending{0};
+};
+
+// W6: fork-join pool for the per-lane PURE host work inside a driver call.
+// The lane thread remains the single enqueuer — it forks, participates, and
+// joins before any CUDA enqueue or registry mutation depends on the results.
+// Workers only ever compute per-lane data into disjoint slots (the audit's
+// movability finding: ticket vectors, table entries, and pointer builds are
+// pure functions of the launch view and bind-time-immutable registry
+// arrays). Tasks are short (~2-20 us); indices are claimed in chunks to
+// bound atomic traffic.
+class LaneWorkPool {
+  public:
+    ~LaneWorkPool() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stop_ = true;
+            ++epoch_;
+        }
+        cv_.notify_all();
+        for (std::thread& worker : workers_) {
+            if (worker.joinable()) worker.join();
+        }
+    }
+
+    static std::size_t worker_count() {
+        static const std::size_t count = [] {
+            if (const char* raw = std::getenv("PIE_CUDA_LANE_WORKERS")) {
+                char* end = nullptr;
+                const long parsed = std::strtol(raw, &end, 10);
+                if (end != raw && parsed >= 0 && parsed <= 64) {
+                    return static_cast<std::size_t>(parsed);
+                }
+            }
+            // Derivation: the per-lane tasks are short and memory-bound, so
+            // wake latency (~10 us/worker) must stay well under the serial
+            // pool being split (~0.7 ms at 256 lanes). A quarter of the
+            // cores, capped at 6, keeps the fork profitable from ~32 lanes
+            // up without competing with the scheduler/runtime threads.
+            const unsigned hw = std::thread::hardware_concurrency();
+            return static_cast<std::size_t>(
+                std::min<unsigned>(6, std::max(1u, hw / 4)));
+        }();
+        return count;
+    }
+
+    // Runs fn(i) for i in [0, n) across the workers + the calling thread.
+    // Rethrows the first task exception on the caller after the join.
+    void parallel_for(std::size_t n, const std::function<void(std::size_t)>& fn) {
+        const std::size_t workers = worker_count();
+        if (n == 0) return;
+        if (workers == 0 || n == 1) {
+            for (std::size_t i = 0; i < n; ++i) fn(i);
+            return;
+        }
+        ensure_started(workers);
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            task_ = &fn;
+            count_ = n;
+            next_.store(0, std::memory_order_relaxed);
+            done_.store(0, std::memory_order_relaxed);
+            ++epoch_;
+        }
+        cv_.notify_all();
+        run_share();
+        while (done_.load(std::memory_order_acquire) != count_) {
+            std::this_thread::yield();
+        }
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            task_ = nullptr;
+        }
+        if (failure_) {
+            std::exception_ptr failure = failure_;
+            failure_ = nullptr;
+            std::rethrow_exception(failure);
+        }
+    }
+
+  private:
+    static constexpr std::size_t kChunk = 8;
+
+    void ensure_started(std::size_t workers) {
+        if (!workers_.empty()) return;
+        workers_.reserve(workers);
+        for (std::size_t index = 0; index < workers; ++index) {
+            workers_.emplace_back([this] { worker_loop(); });
+        }
+    }
+
+    void run_share() {
+        for (;;) {
+            const std::size_t start =
+                next_.fetch_add(kChunk, std::memory_order_relaxed);
+            if (start >= count_) return;
+            const std::size_t stop = std::min(count_, start + kChunk);
+            for (std::size_t i = start; i < stop; ++i) {
+                try {
+                    (*task_)(i);
+                } catch (...) {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!failure_) failure_ = std::current_exception();
+                }
+                done_.fetch_add(1, std::memory_order_acq_rel);
+            }
+        }
+    }
+
+    void worker_loop() {
+        std::uint64_t seen = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                cv_.wait(lock, [&] { return stop_ || epoch_ != seen; });
+                if (stop_) return;
+                seen = epoch_;
+                if (task_ == nullptr) continue;
+            }
+            run_share();
+        }
+    }
+
+    std::vector<std::thread> workers_;
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    const std::function<void(std::size_t)>* task_ = nullptr;
+    std::size_t count_ = 0;
+    std::atomic<std::size_t> next_{0};
+    std::atomic<std::size_t> done_{0};
+    std::exception_ptr failure_;
+    std::uint64_t epoch_ = 0;
+    bool stop_ = false;
 };
 
 struct BoundInstance {
@@ -1048,6 +1183,8 @@ struct Dispatch::Impl {
         std::getenv("PIE_CUDA_FORCE_RETRY_ONCE") != nullptr ? 1u : 0u
     };
     DispatchStats stats;
+    // W6: per-lane pure-work fork-join (ticket builds, settle tables).
+    LaneWorkPool lane_pool;
     mutable std::mutex stats_mutex;
     // Fixed-decode chain-kill diagnostic: a monotonic device counter the
     // compose kernel bumps on fail-stop, mirrored into pinned memory after
@@ -1670,7 +1807,9 @@ std::vector<DeviceHostChannelTicket> build_channel_tickets(
         if (bound.instance->requires_channel_input(dense)) {
             flags |= kTicketRequireInput;
         }
-        channels.apply_sequence_ticket(slot, expected_head, expected_tail);
+        // Sequence-ticket APPLY hoisted to apply_lane_sequence_tickets
+        // (W6): this builder runs in parallel across lanes and must not
+        // mutate registry state; the applies run afterward in lane order.
         if ((flags & (kTicketConsume | kTicketPublish | kTicketRequireInput)) == 0) {
             continue;
         }
@@ -1691,6 +1830,24 @@ std::vector<DeviceHostChannelTicket> build_channel_tickets(
         });
     }
     return tickets;
+}
+
+// The mutation half of the old build_channel_tickets: advance each slot's
+// host head/tail to the wire-assigned sequence. Serial, in lane order —
+// byte-for-byte the order the fused builder produced (W6).
+void apply_lane_sequence_tickets(
+    const pie_native::LaunchView& view,
+    std::size_t program,
+    BoundInstance& bound,
+    DeviceChannelRegistry& channels) {
+    const std::size_t count = bound.trace->channels.size();
+    const std::size_t lo = view.channel_ticket_indptr.data()[program];
+    for (ChannelId dense = 0; dense < count; ++dense) {
+        channels.apply_sequence_ticket(
+            bound.instance->view().slot(dense),
+            view.channel_expected_head.data()[lo + dense],
+            view.channel_expected_tail.data()[lo + dense]);
+    }
 }
 
 const DeviceHostChannelTicket* find_publish_ticket(
@@ -3151,6 +3308,21 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     if (impl_->publications_recorded) {
         CUDA_CHECK(cudaStreamWaitEvent(stream, impl_->publications_done, 0));
     }
+    // Pass A (serial): everything ordering- or allocation-sensitive — map
+    // lookups, snapshot allocation, CUDA event waits.
+    const bool begin_timing = fire_timing::enabled();
+    auto begin_mark = begin_timing ? fire_timing::Clock::now()
+                                   : fire_timing::Clock::time_point{};
+    std::vector<std::unique_ptr<StagedLane>> pending_lanes(count);
+    std::vector<std::uint32_t> pending_initial_commit(count, 0);
+    // A wave overwhelmingly repeats one program (the bench: 256 lanes,
+    // one hash) — memoize the three per-hash cache lookups instead of
+    // paying 3·C hash-map probes (W6 pass-A hoist).
+    std::uint64_t memo_hash = 0;
+    bool memo_valid = false;
+    const std::vector<plan::StagePlan>* memo_plans = nullptr;
+    const std::vector<std::uint64_t>* memo_identities = nullptr;
+    std::shared_ptr<const generated::FusedProgramExecutable> memo_generated;
     for (std::size_t program = 0; program < count; ++program) {
         const std::uint64_t instance_id =
             view.ptir_program_instances.data()[program];
@@ -3165,11 +3337,16 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
         lane->bound = &bound;
         lane->snapshot =
             &commit_snapshot(*impl_, bound, instance_occurrence);
-        lane->plans = impl_->cache.plans(bound.program_hash);
-        lane->plan_identities =
-            impl_->cache.graph_stage_identities(bound.program_hash);
-        lane->generated_program =
-            impl_->fused_modules.program(bound.program_hash);
+        if (!memo_valid || memo_hash != bound.program_hash) {
+            memo_hash = bound.program_hash;
+            memo_plans = impl_->cache.plans(memo_hash);
+            memo_identities = impl_->cache.graph_stage_identities(memo_hash);
+            memo_generated = impl_->fused_modules.program(memo_hash);
+            memo_valid = true;
+        }
+        lane->plans = memo_plans;
+        lane->plan_identities = memo_identities;
+        lane->generated_program = memo_generated;
         if (lane->plans == nullptr || lane->plan_identities == nullptr ||
             lane->plan_identities->size() != lane->plans->size() ||
             lane->generated_program == nullptr ||
@@ -3185,10 +3362,44 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
         if (bound.publish_done != nullptr) {
             CUDA_CHECK(cudaStreamWaitEvent(stream, bound.publish_done, 0));
         }
-        const std::uint32_t initial_commit =
+        pending_initial_commit[program] =
             instance_occurrence == 0 ? 1u : 0u;
-        lane->tickets =
-            build_channel_tickets(view, program, bound, impl_->channels);
+        pending_lanes[program] = std::move(lane);
+    }
+    if (begin_timing) {
+        const auto now = fire_timing::Clock::now();
+        launch->begin_breakdown_.pass_a_us =
+            fire_timing::duration_us(begin_mark, now);
+        begin_mark = now;
+    }
+    // Pass B (parallel, W6): the per-lane ticket builds are pure functions
+    // of the view and bind-time-immutable registry arrays — the single
+    // largest exclusive pool of the lane's serial host chain (~0.7 ms at
+    // 256 lanes). The sequence-ticket APPLIES are hoisted to pass C so the
+    // registry sees them in lane order exactly as before.
+    {
+        const std::function<void(std::size_t)> build_lane_tickets =
+            [&](std::size_t program) {
+                StagedLane& lane = *pending_lanes[program];
+                lane.tickets = build_channel_tickets(
+                    view, program, *lane.bound, impl_->channels);
+            };
+        impl_->lane_pool.parallel_for(count, build_lane_tickets);
+    }
+    if (begin_timing) {
+        const auto now = fire_timing::Clock::now();
+        launch->begin_breakdown_.tickets_us =
+            fire_timing::duration_us(begin_mark, now);
+        begin_mark = now;
+    }
+    // Pass C (serial): registry sequence applies in lane order, diagnostic
+    // retry forcing, and the staging appends.
+    for (std::size_t program = 0; program < count; ++program) {
+        std::unique_ptr<StagedLane> lane = std::move(pending_lanes[program]);
+        BoundInstance& bound = *lane->bound;
+        apply_lane_sequence_tickets(
+            view, program, bound, impl_->channels);
+        const std::uint32_t initial_commit = pending_initial_commit[program];
         if (impl_->force_retry_launches_remaining.exchange(
                 0, std::memory_order_relaxed) != 0) {
             bool forced = false;
@@ -3232,13 +3443,24 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
             .ticket_count = lane->device_ticket_count,
             .initial_commit = initial_commit,
         });
-        state.touched_instances.push_back(instance_id);
+        state.touched_instances.push_back(
+            view.ptir_program_instances.data()[program]);
         state.lanes.push_back(std::move(lane));
+    }
+    if (begin_timing) {
+        const auto now = fire_timing::Clock::now();
+        launch->begin_breakdown_.pass_c_us =
+            fire_timing::duration_us(begin_mark, now);
+        begin_mark = now;
     }
     state.device_tickets = launch_pull_validate_host_channels_batch(
         state.ticket_staging,
         state.pull_staging,
         stream);
+    if (begin_timing) {
+        launch->begin_breakdown_.pull_validate_us = fire_timing::duration_us(
+            begin_mark, fire_timing::Clock::now());
+    }
     if (state.device_tickets != nullptr) {
         for (auto& lane : state.lanes) {
             if (lane->device_ticket_count != 0) {

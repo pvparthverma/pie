@@ -425,6 +425,7 @@ void handle_fire_batch(
     struct FireTimer {
         fire_timing::Clock::time_point t0;
         fire_timing::Clock::time_point begin_end{};
+        pie_cuda_driver::pipeline::StagedLaunch::BeginBreakdown begin_breakdown{};
         fire_timing::Clock::time_point resolve_end{};
         fire_timing::Clock::time_point compose_end{};
         fire_timing::Clock::time_point wire_parse_end{};
@@ -465,13 +466,27 @@ void handle_fire_batch(
                        << R"(","requests":)" << requests
                        << R"(,"tokens":)" << tokens
                        << R"(,"images":)" << images;
-                if (wire_parse_end != fire_timing::Clock::time_point{}) {
+                if (wire_parse_end != fire_timing::Clock::time_point{} &&
+                    begin_end != fire_timing::Clock::time_point{}) {
+                    // Exclusive leg (W6 measurement fix): begin_end ->
+                    // wire_parse_end. This used to span from t0 and
+                    // double-counted begin_us inside it.
                     output << R"(,"wire_compose_us":)"
-                           << fire_timing::duration_us(t0, wire_parse_end);
+                           << fire_timing::duration_us(begin_end, wire_parse_end);
                 }
                 if (begin_end != fire_timing::Clock::time_point{}) {
                     output << R"(,"begin_us":)"
                            << fire_timing::duration_us(t0, begin_end);
+                }
+                if (begin_breakdown.pass_a_us >= 0) {
+                    output << R"(,"begin_pass_a_us":)"
+                           << begin_breakdown.pass_a_us
+                           << R"(,"begin_tickets_us":)"
+                           << begin_breakdown.tickets_us
+                           << R"(,"begin_pass_c_us":)"
+                           << begin_breakdown.pass_c_us
+                           << R"(,"begin_pull_validate_us":)"
+                           << begin_breakdown.pull_validate_us;
                 }
                 if (begin_end != fire_timing::Clock::time_point{} &&
                     resolve_end != fire_timing::Clock::time_point{}) {
@@ -586,7 +601,10 @@ void handle_fire_batch(
         const auto sptr_view_orig  = view.sampling_indptr.as<std::uint32_t>();
 
         staged_launch = engine.dispatch->begin(view, cublas.stream());
-        if (dbg_fire) dbg_ft.begin_end = clock::now();
+        if (dbg_fire) {
+            dbg_ft.begin_end = clock::now();
+            dbg_ft.begin_breakdown = staged_launch->begin_breakdown();
+        }
 
         // ── W1.1: pre-forward device-geometry descriptor resolution ──────
         // EVERY device-geometry PTIR program in the batch (WSlot/WOff write

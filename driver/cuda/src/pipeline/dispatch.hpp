@@ -46,11 +46,24 @@ class StagedLaunch {
     StagedLaunch(const StagedLaunch&) = delete;
     StagedLaunch& operator=(const StagedLaunch&) = delete;
 
+    // Fire-timing sub-breakdown of `begin` (microseconds; -1 = not
+    // measured): the serial lookup/alloc pass, the parallel ticket
+    // builds, the serial apply+staging pass, and the pull-validate
+    // upload+launch (W6 attribution).
+    struct BeginBreakdown {
+        std::int64_t pass_a_us = -1;
+        std::int64_t tickets_us = -1;
+        std::int64_t pass_c_us = -1;
+        std::int64_t pull_validate_us = -1;
+    };
+    const BeginBreakdown& begin_breakdown() const { return begin_breakdown_; }
+
     struct State;
 
   private:
     StagedLaunch();
     std::unique_ptr<State> state_;
+    BeginBreakdown begin_breakdown_;
     friend class Dispatch;
 };
 

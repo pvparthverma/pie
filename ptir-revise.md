@@ -3117,6 +3117,40 @@ affordable. The handoff already ranks W6 next; proceeding there.
 W8 (capture-skip warning) landed en route. The reaper implementation
 is preserved in this entry's diff history for the re-attempt.
 
+### Iteration 69 — W6 first increments: the host-chain map was wrong; corrected by exclusive timers + sub-stamps
+
+Increment 1 (LaneWorkPool + three-pass begin + parallel ticket builds):
+c1 bitwise-identical, tput wash — and the attributed metric did NOT
+move (begin_us 0.597 → 0.582). Increment 2 (per-wave program-hash
+memoization — 768 hash probes → ~3; begin sub-stamps pass_a/tickets/
+pass_c/pull_validate emitted through cuda_submit; wire_compose_us made
+an exclusive leg): c1 identical, AW vs AT interleaved ×3 = 26,585 vs
+26,822 median (wash, pairs split). KEPT as the measurement foundation
+— strictly less work + the handoff's own measurement follow-ups.
+
+**The corrected host-chain map at 256 lanes (p50):**
+
+| pool | old belief | measured now |
+|---|---|---|
+| "begin" | 0.70 ms of per-lane driver loops | **Dispatch::begin interior = 0.12 ms** (pass_a 0.034 / tickets 0.026 / pass_c 0.024 / pull 0.037); the other ~0.53 ms is PRE-begin work in handle_fire_batch (wire-view parsing) mislabeled by the t0-anchored timer all campaign |
+| wire_compose | 0.68 ms | **0.07-0.08 ms exclusive** (was double-counting begin) |
+| settlement | 0.60-0.86 ms | real, and now structured: **settle_prep = 0.58 ms** is the payer |
+| epilogue | 0.26 ms | unchanged |
+
+W6's true remaining targets, in value order: (1) the pre-begin
+compose work (~0.53 ms — handle_fire_batch's wire-view parsing,
+BEFORE the driver call; possibly movable to the scheduler side since
+it is pure view parsing); (2) settle_prep (0.58 ms — the host
+settle/publish table builds; entangled with stream-taking
+prepare_host_publish_at and order-dependent copy lists, needs a
+pure/impure split before any parallelization). Together ~60% of the
+1.84 ms host chain. Neither is where the handoff's audit pointed
+(its line-anchored pools pre-dated the exclusive-timer fix).
+
+Lesson recorded (twice-burned rule): parallelizing a leg before
+sub-stamping it wastes a build cycle — the begin "pool" was four
+nested costs, only one of which was per-lane loop work.
+
 **Operator ruled: depth 3 IS the default.** Flipped both constants
 (engine DEFAULT_MAX_IN_FLIGHT=3 with the measured rationale in the
 doc comment; SDK DEFAULT_RUNAHEAD_DEPTH=3), engine AQ built.
