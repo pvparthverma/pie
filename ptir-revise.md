@@ -1238,3 +1238,28 @@ variance). TTFT p95 1,551–1,588 vs 1,279–1,293 ms tracks the ratio.
 Next attribution: the per-join bind cost (forward_pass_bound p50
 5.7 ms, dominated by program_register_us ≈ 3.5 ms — per-INSTANCE
 registration of an identical program, 256×  per run).
+
+**Iteration 25, part 2 — bind-cost attribution.** Steady-bind
+breakdown (n=496): program_register 0.00 ms p50 (the hash cache
+works — the earlier 3.5 ms claim was the FIRST bind's real
+registration; single-sample error, corrected), channel_register
+3.64 ms, driver_bind 3.22 ms. Isolated binds round-trip in ~1.1 ms
+(queue 0.97 + occupancy 0.1 + guest-resume ~0); the p50 gap is the
+TURNOVER CONVOY: ~50 joining instances × 2 sequential controls
+each, serialized through the one-control-per-pass slot. Ranked
+levers for the remaining gate-1 efficiency deficit (~13 %):
+
+1. Merge register_channels + bind_instance into one bind control
+   (halves the convoy and the per-join round trips; ~+0.5 % tput,
+   −3 ms cold-join TTFT). Moderate plumbing, low risk.
+2. Turnover wave stretching (~8 % — the dominant term): half is
+   prefill floods (CHUNKING — operator policy question, still
+   open); half is instantiation-burst CPU competing with the
+   submit path under the powersave governor (pie must win without
+   box tuning — so the lever is smoothing/isolating instantiation
+   work, previously sketched in iteration 14).
+3. pie's ±5 % cross-batch variance (vLLM: ±0.3 %) — likely the
+   same turnover dynamics; measure after 1–2.
+
+Open operator questions (blocking their halves): prefill chunking;
+literal-zero demotions (composition conflicts + jitter remain).
