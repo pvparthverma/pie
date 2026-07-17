@@ -2875,3 +2875,55 @@ the iteration-46 run-queue story at 4× the herd size). Then the
 levers: slim/parallelize the per-lane retire+submit host loops, and
 make dispatch structural (post wave N+1 at wave N's post, not at
 N-1's retire).
+
+### Iteration 64 — c0 attribution: STEADY STATE IS ALREADY AT vLLM PARITY; the loss is the ramp + ~1 ms/wave of exposed host chain
+
+Directive locked (operator, 2026-07-17): **unlimited batch is the
+hard default; never cap concurrency again** (memory:
+unlimited-batch-hard-default; the harness default was already
+--concurrency 0 — the caps only ever came from preset invocations).
+
+Decomposition of the c0 capture (`analyze-decide.py`, steady = mid
+65% of the run, waves p50 251 lanes):
+
+| leg (per transition) | p50 | p90 |
+|---|---|---|
+| retire_settle (worker retire processing) | 0.36 | 0.84 |
+| **fires_wait (last of 256 guest resubmits)** | **1.30** | **4.21** |
+| **sched_lag (dispatch after last fire)** | **1.14** | **4.88** |
+| gather / pickup | 0.04 / 0.01 | 0.07 / 0.48 |
+| **submit (driver host: begin 0.75 + wire_compose 0.84 + settlement 0.79 + epilogue 0.28)** | **1.80** | **2.98** |
+| native_inflight (GPU, ~251-token wave) | 5.05 | 8.36 |
+| cadence (complete-to-complete) | 6.01 | 7.88 |
+
+The headline numbers:
+
+1. **Steady-state pie = 32,712 tok/s ≈ vLLM's whole-run 33.2k.**
+   GPU cost is 5.05 ms / 251 tokens = **20 µs/token vs vLLM's ~30**
+   — pie's compute is ~1.5× more efficient per token at 256 lanes.
+2. **The whole-run loss is the RAMP**: the steady window produced
+   32.8k of the 33k tokens — the first ~25% of wall time (256 wasm
+   instantiations serialized on the linker actor + the 256-prefill
+   flood chunked at the 2048-token wave budget) yields ~200 tokens.
+   ~0.34 s of a ~1.35 s run is near-token-free. vLLM's ramp is its
+   chunked-prefill interleave and no instantiation cost.
+3. **Steady residual ≈ 1 ms/wave exposed host chain** (cadence 6.01
+   − inflight 5.05): fires_wait + sched_lag + submit total ~4.2 ms
+   p50, mostly hidden under the 5 ms wave but exposed at the margin
+   (43% pipelined steady). Structural pipelining ≈ 251 tok / 5.05 ms
+   ≈ 42k steady ceiling (measured-arithmetic; the earlier 36.7k used
+   the window-inclusive estimate).
+
+Gate-1 arithmetic on the hard-default shape: target 110% of 33.2k =
+36.5k. Ramp recovery alone (whole-run → steady) ≈ 32.7k; ramp +
+structural pipelining ≈ 37–42k. Both levers required; ranked:
+
+A. **Ramp**: overlap instantiation/prefill/decode — pie already
+   fires thin early waves; the cost is instantiation serialization
+   (linker actor) and prefill chunk pacing. Attribute the ramp
+   timeline first (instantiate vs prefill vs first-decode overlap).
+B. **Steady pipelining**: fires_wait (wave waits for the LAST of 256
+   wake→take→submit chains; sample-wave spread p90 3.0 ms) +
+   sched_lag + the 1.8 ms driver submit loops. Levers: batch guest
+   token delivery/wakes, quorum decide cost at 256, per-lane host
+   loop slimming (begin/wire_compose/settlement each ~0.8 ms at 256).
