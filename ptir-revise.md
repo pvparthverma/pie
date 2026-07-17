@@ -2577,3 +2577,36 @@ dormant for `submit()` guests, and the chained wasm is archived
 (ab-wasm/text_completion_bench-AKc.wasm) for one-command re-enable.
 Re-verdict the chain AFTER the machinery fold cuts the per-wave cost.
 Engine lineage: AI → AK (chain) → AL (chain + end-leave, INSTALLED).
+
+### Iteration 58 (attribution) — driver-interior ranking BEFORE the fold; the trough's real cost is weight streaming
+
+The driver already carries a full per-submit section timer
+(`cuda_submit` events under PIE_FIRE_TIMING — no new instrumentation
+needed). Steady dense-decode waves, prefix profs:
+
+| stage (p50, µs) | AI | AKc |
+| begin | 222 | 163 |
+| settlement_enqueue | 202 | 144 |
+| finish_epilogue | 90 | 72 |
+| forward_enqueue | 36 | 28 |
+| h2d_prepare | 27 | 20 |
+| host_total | 585 | 419 |
+
+Two refinements to the war map:
+1. The machinery fold's true target is the ~147 µs of GPU-side
+   in-gap kernels (nsys ledger), not the host-side 585 µs — the host
+   work overlaps the 2.37 ms graph exec whenever waves post ahead
+   (70 % pipelined under AL), so host_total is NOT the cadence floor
+   in the pipelined regime. The fold + argmax remain worth ~2 %
+   combined on dense waves. Within settlement_enqueue, the largest
+   sub-item is host prep (finish_settle_prep ~68 µs), not the two
+   kernel launches — the fold should carry that prep to the worker-
+   thread side or slim it, else it shaves only ~30–50 µs.
+2. THE TROUGH REFRAME: a decode wave's GPU time is ~constant in lane
+   count (memory-bound weight streaming; the lattice pads shapes), so
+   an 8-lane trough wave costs the same ~2.4 ms as a 64-lane one.
+   The chain's prefix loss is therefore NOT launch overhead — it is
+   un-amortized weight streaming during synchronized turnover, and no
+   launch-side lever fixes it. The chain's re-verdict condition is
+   denser turnover waves (refill overlap — the parked operator
+   question), not the fold.
