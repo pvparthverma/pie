@@ -1205,3 +1205,20 @@ pipeline's in-progress preparation when the prepare thread backs up
 at turnover. Both are engine-schedulable work, so the same
 "backlog, not stragglers" argument applies; whether to exempt them
 from demotion (vs unblocking) is the next iteration's question.
+
+### Iteration 24 — grace window for credited backlog (KEPT)
+
+A pipeline whose fire is credited-and-queued has ARRIVED; only batch
+composition excludes it. Demoting it on first window expiry punished
+backlog as if absent. `PipelineWaveState.straggler_grace`: first
+expiry while credited → grace (still missing, not demoted); second
+consecutive expiry → demote (anti-stall preserved); participation
+clears. New policy test `credited_backlog_gets_one_grace_window_
+before_demotion` (engine lib 308/308). Verdict: solo sha unchanged;
+interleaved A/B vs M3: tput +2.3 %/+1.8 % (16,637/16,036 vs
+16,271/15,757), ITL p99 mixed within variance. Engine
+`engine-N-grace.so`. The demotion-attribution arc that began with
+the operator's challenge closes here: close-tail leave, join-ready
+gating, two-sided gather, and backlog grace — demotions now
+structural-zero for arrived work, with only composition conflicts
+(second expiry) and true jitter remaining.

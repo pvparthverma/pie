@@ -142,6 +142,12 @@ struct PipelineWaveState {
     /// window while the fleet was ready. It still rides any wave it shows
     /// up for, and participation re-promotes it immediately.
     demoted: bool,
+    /// A credited pipeline (wave_ready > 0) survived one window expiry
+    /// without demotion: its work HAS arrived — only batch composition
+    /// excluded it — so it is backlog, not a straggler. A second
+    /// consecutive expiry while still credited-and-unbuilt demotes it
+    /// (the anti-stall property survives); participation clears the flag.
+    straggler_grace: bool,
     in_flight: usize,
     generation: u64,
 }
@@ -465,7 +471,14 @@ impl WaitAllPolicy {
         }
         for pid in &missing {
             if let Some(state) = self.active.get_mut(pid) {
-                state.demoted = true;
+                if state.wave_ready > 0 && !state.straggler_grace {
+                    // Credited backlog: the fire is queued, only composition
+                    // excluded it. One grace window before demotion.
+                    state.straggler_grace = true;
+                } else {
+                    state.demoted = true;
+                    state.straggler_grace = false;
+                }
             }
         }
         if crate::scheduler::fire_timing_enabled() {
@@ -521,6 +534,7 @@ impl WaitAllPolicy {
                         state.wave_ready = state.wave_ready.saturating_sub(1);
                         state.wave_participated = true;
                         state.demoted = false;
+                        state.straggler_grace = false;
                         state.in_flight += 1;
                         epochs.push(Some(PipelineEpoch {
                             pid: *pid,
@@ -747,6 +761,49 @@ mod tests {
         let epochs = policy.on_wave_dispatched(&participants, past_cold_hold);
         policy.on_wave_retired(&epochs);
         past_cold_hold
+    }
+
+    #[test]
+    fn credited_backlog_gets_one_grace_window_before_demotion() {
+        // A fires; B is credited (its pass arrived) but batch composition
+        // excludes it from the candidate. First window expiry must NOT
+        // demote B (backlog, not a straggler); a second consecutive expiry
+        // while still credited-and-unbuilt must (anti-stall preserved).
+        let mut policy = WaitAllPolicy::new(64, None);
+        let (a, b) = (pid(), pid());
+        let start = Instant::now();
+        policy.on_pipeline_request(Some(a), start);
+        policy.on_pipeline_request(Some(b), start);
+        let t0 = bootstrap_fire(&mut policy, 2, start);
+        // Next round: both credited, only A is in the candidate.
+        policy.on_pipeline_request(Some(a), t0);
+        policy.on_pipeline_request(Some(b), t0);
+        let candidates: HashSet<ProcessId> = [a].into_iter().collect();
+        let expiry1 = t0 + Duration::from_micros(wave_window().as_micros() as u64 + 100);
+        assert_eq!(
+            policy.decide_candidate_wave_at(1, &candidates, false, expiry1),
+            WaveDecision::Fire { missing: vec![b] }
+        );
+        // B kept its credit and was NOT demoted: it still holds the barrier.
+        let epochs = policy.on_wave_dispatched(&[Some(a)], expiry1);
+        policy.on_wave_retired(&epochs);
+        policy.on_pipeline_request(Some(a), expiry1);
+        let expiry2 =
+            expiry1 + Duration::from_micros(wave_window().as_micros() as u64 + 100);
+        assert_eq!(
+            policy.decide_candidate_wave_at(1, &candidates, false, expiry2),
+            WaveDecision::Fire { missing: vec![b] }
+        );
+        // Second expiry demoted B: it no longer blocks the wave decision.
+        let epochs = policy.on_wave_dispatched(&[Some(a)], expiry2);
+        policy.on_wave_retired(&epochs);
+        policy.on_pipeline_request(Some(a), expiry2);
+        assert_eq!(
+            policy.decide_candidate_wave_at(1, &candidates, false, expiry2),
+            WaveDecision::Fire {
+                missing: Vec::new()
+            }
+        );
     }
 
     #[test]
