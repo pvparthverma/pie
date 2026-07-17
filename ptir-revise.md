@@ -2079,6 +2079,56 @@ must be bit-identical (pure re-threading), engine suite, then the
 std/pfx A/B where the win should show as sched-lag-after-quorum
 collapsing and the fast/slow boot-mode spread narrowing.
 
+### Iteration 48 — the driver lane, implemented
+
+Operator-authorized ("Do the driver lane decoupling"). The design
+from iteration 47's spec, built:
+
+- `DriverLane`: a dedicated thread (`pie-driver-N`) owns the
+  `DriverBackend` and the `channels` registry set (only control
+  execution ever touched it), consuming a FIFO of
+  `LaneRequest::{Launch, Control, Shutdown}`. The FIFO preserves
+  the driver's exact single-threaded call order — no driver-side
+  concurrency exists anywhere.
+- Launches POST: the batch enters `in_flight_launches` (state
+  `Posted{token}`) and the run-ahead depth immediately; the
+  driver's verdict returns as `SchedulerItem::Lane(LaunchDone)`
+  (riding the scheduler's own channel, so a reply wakes the worker
+  like any event) and upgrades the state to `Accepted(completion)`
+  or `Failed`, which retires through the normal path.
+- **Target epochs commit at ACCEPT, not post**: the epoch ledger
+  must match the driver's launch-acceptance order exactly — a
+  completion settles when the instance slot's published count
+  reaches its target, so a gap from a rejected launch would hang
+  every later fire on that instance. Lane replies arrive in post
+  order (= acceptance order), so committing on the Ok reply keeps
+  the ledger gapless. (Caught by the pinned test
+  `synchronous_launch_rejection_has_no_callback_or_epoch_gap` —
+  the first post-time design committed at post and broke it.)
+  `instance.in_flight` still counts from POST (close gating must
+  see posted work).
+- Controls split: worker-side pre-checks (close quiescence/pacing,
+  requested-id collisions) stay on the worker; the driver half runs
+  lane-side (`execute_control`, the old `dispatch_ordered_item`
+  body); worker-map commits (bind → `instances.insert` → THEN
+  respond, preserving launch-admission ordering; close → remove +
+  wait-slot teardown) return as `LaneCommit`s. Failures respond
+  lane-side after lane-side rollback. Async copies/resizes occupy
+  the single control slot from POST (`ControlSlotState`), keeping
+  every copy-coupling and resize-drain rule byte-for-byte.
+- The launch-vs-control hold narrows AS A SIDE EFFECT: the slot now
+  only ever holds copies/resizes, so `in_flight_control.is_some()`
+  means exactly "a coupling control is settling" — iteration 42's
+  doc-vs-code finding resolves without a separate rule.
+- `control_dispatched` occupancy now measures LANE occupancy (the
+  worker's cost per control is one channel post).
+
+350/350 engine tests green (the epoch-gap test unmodified); solo
+sha 239c2329d59e4645 — outputs bit-identical, pure re-threading.
+Verdict: pending (interleaved AE-vs-AD std+pfx ×3 + instrumented
+sched-lag re-measure — the lever's attributed cost is the 283–437
+ms/run of sched-lag-after-quorum and the boot-mode spread).
+
 (Checkpoint-4 closing note, displaced by the iteration-46 insert:
 the ckpt4 headline was the VARIANCE — gate 1's band collapsing from
 86–93 % to 90.1–90.5 % with the highest median, prefix 90.8 → 92.4 %,

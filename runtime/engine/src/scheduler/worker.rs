@@ -444,6 +444,10 @@ enum SchedulerItem {
     DebugDump {
         response: crossbeam::channel::Sender<String>,
     },
+    /// A driver-lane reply (launch accepted/rejected, control commit).
+    /// Handled immediately on dequeue, like `Nudge` — it mutates only
+    /// in-flight bookkeeping, never queue order.
+    Lane(LaneReply),
     Stop,
 }
 
@@ -496,6 +500,540 @@ impl PreLaunchCopy {
             Self::Kv(_) => "KV copy",
             Self::State(_) => "recurrent-state copy",
         }
+    }
+}
+
+// =============================================================================
+// Driver lane (V6 iteration 48)
+// =============================================================================
+//
+// A dedicated thread owns the `DriverBackend` and executes EVERY driver call
+// in FIFO post order, so the driver keeps the exact single-threaded
+// serialization it has always had — no driver-side concurrency is introduced.
+// What changes is who blocks: launch submit (1.2–2.5 ms) and lifecycle
+// controls (0.16 ms p50 with 2–10 ms allocator tails) leave the scheduler
+// worker's critical path, which must otherwise fit inside the run-ahead
+// pipelining window (the measured 283–437 ms/run of
+// sched-lag-after-quorum — the fast/slow boot-mode spread — and the
+// 66–88 ms/run of control-occupancy wave gaps).
+//
+// Division of state:
+// - The lane owns the driver and the `channels` registry set (only control
+//   execution ever touched it).
+// - The worker keeps ALL policy and admission state: the quorum, `pending`,
+//   `instances` (read by launch admission and gather on every pass). Control
+//   arms that used to mutate `instances` inline are split: the driver half
+//   runs on the lane, and the map mutation + response happen back on the
+//   worker when the lane's reply arrives (`apply_lane_reply`) — keeping the
+//   invariant that a bind's response is sent only AFTER the instance is
+//   admissible, on the same thread that admits launches.
+// - Replies ride the scheduler's own channel (`SchedulerItem::Lane`), so a
+//   reply wakes the worker exactly like any other event.
+
+/// A [`LaunchSubmission`] in transit to the driver lane.
+///
+/// SAFETY: the submission is `!Send` only through its
+/// `Vec<*mut PieTerminalCell>` — raw pointers into the driver's pinned
+/// terminal-cell slots, which are process-stable allocations with no thread
+/// affinity (the driver itself reads them from its own threads today). The
+/// submission is built complete on the worker, moved to the lane, and
+/// consumed exactly once by `driver.launch` — the same single-consumer
+/// discipline as the worker-inline call this replaces, with the backing
+/// requests kept alive in `in_flight_launches` until the wave retires
+/// (retire happens strictly after the lane's reply).
+struct LaneLaunch(crate::driver::LaunchSubmission);
+unsafe impl Send for LaneLaunch {}
+
+/// Worker → lane requests, executed strictly in FIFO order.
+enum LaneRequest {
+    Launch {
+        token: u64,
+        submission: LaneLaunch,
+    },
+    /// A control `QueuedItem` (never `Launch`/`Prepare`): the lane runs the
+    /// driver half of the old `dispatch_ordered_item` arm.
+    Control { token: u64, item: QueuedItem },
+    /// Drain marker: the lane replies with the driver and its channel set so
+    /// the worker can run shutdown teardown with everything already quiesced.
+    Shutdown {
+        response: crossbeam::channel::Sender<(Option<DriverBackend>, HashSet<u64>)>,
+    },
+}
+
+/// Lane → worker replies (via `SchedulerItem::Lane`).
+enum LaneReply {
+    LaunchDone {
+        token: u64,
+        result: std::result::Result<SubmissionCompletion, String>,
+        driver_started_us: Option<u64>,
+        launch_returned_us: Option<u64>,
+    },
+    ControlDone {
+        token: u64,
+        commit: LaneCommit,
+    },
+}
+
+/// The worker-side half of a control that the lane finished executing.
+enum LaneCommit {
+    /// Nothing to commit — the lane already sent the response (pure driver
+    /// ops that touch no worker state: program/channel registers, channel
+    /// closes, failed binds after lane-side rollback).
+    None,
+    /// A successful bind: insert the instance, THEN respond (launch admission
+    /// reads `instances` on the worker thread, so respond-after-insert is the
+    /// ordering that makes the guest's first fire admissible).
+    BindInstance {
+        bound: BoundInstance,
+        respond: BindRespond,
+    },
+    /// A successful driver-side instance close: remove + close wait slots,
+    /// then respond.
+    CloseInstance {
+        id: u64,
+        response: crossbeam::channel::Sender<Result<()>>,
+    },
+    /// An async-completing control (copies / pool resizes): install the
+    /// driver's completion into the pending control slot, or clear the slot
+    /// on a synchronous driver rejection.
+    AsyncControl {
+        result: std::result::Result<SubmissionCompletion, String>,
+    },
+}
+
+/// Which response shape a successful bind commits to.
+enum BindRespond {
+    Bind(crossbeam::channel::Sender<Result<BoundInstance>>),
+    ChannelsBind {
+        registered: Vec<RegisteredChannel>,
+        program_id: u64,
+        response:
+            crossbeam::channel::Sender<Result<(Vec<RegisteredChannel>, u64, BoundInstance)>>,
+    },
+}
+
+struct DriverLane {
+    tx: crossbeam::channel::Sender<LaneRequest>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DriverLane {
+    fn spawn(
+        driver_idx: usize,
+        driver: Option<DriverBackend>,
+        reply_tx: crossbeam::channel::Sender<SchedulerItem>,
+        stats: Arc<SchedulerStats>,
+    ) -> Self {
+        let (tx, rx) = crossbeam::channel::unbounded::<LaneRequest>();
+        let thread = std::thread::Builder::new()
+            .name(format!("pie-driver-{driver_idx}"))
+            .spawn(move || Self::run(driver, rx, reply_tx, stats))
+            .expect("spawn pie-driver lane thread");
+        Self {
+            tx,
+            thread: Some(thread),
+        }
+    }
+
+    fn post(&self, request: LaneRequest) {
+        // The lane outlives every poster (shutdown joins it last); a send
+        // failure means the lane thread panicked, which the join reports.
+        let _ = self.tx.send(request);
+    }
+
+    /// Drain the FIFO and take the driver + channel set back for teardown.
+    fn shutdown(&mut self) -> (Option<DriverBackend>, HashSet<u64>) {
+        let (response_tx, response_rx) = crossbeam::channel::bounded(1);
+        let _ = self.tx.send(LaneRequest::Shutdown {
+            response: response_tx,
+        });
+        let state = response_rx
+            .recv()
+            .unwrap_or_else(|_| (None, HashSet::new()));
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        state
+    }
+
+    fn run(
+        mut driver: Option<DriverBackend>,
+        rx: crossbeam::channel::Receiver<LaneRequest>,
+        reply_tx: crossbeam::channel::Sender<SchedulerItem>,
+        stats: Arc<SchedulerStats>,
+    ) {
+        let mut channels: HashSet<u64> = HashSet::new();
+        while let Ok(request) = rx.recv() {
+            match request {
+                LaneRequest::Launch { token, submission } => {
+                    let LaneLaunch(submission) = submission;
+                    let timing_enabled = super::fire_timing_enabled();
+                    let driver_started_us = timing_enabled.then(super::fire_timing_now_us);
+                    let result = match driver.as_mut() {
+                        Some(driver) => crate::probe_fire!(
+                            stats.fire.execute.driver_fire_us,
+                            driver.launch(&submission)
+                        )
+                        .map_err(|err| format!("{err:#}")),
+                        None => Err("driver has no backend installed".to_string()),
+                    };
+                    let launch_returned_us = timing_enabled.then(super::fire_timing_now_us);
+                    let _ = reply_tx.send(SchedulerItem::Lane(LaneReply::LaunchDone {
+                        token,
+                        result,
+                        driver_started_us,
+                        launch_returned_us,
+                    }));
+                }
+                LaneRequest::Control { token, item } => {
+                    let control_timing = super::fire_timing_enabled()
+                        .then(|| (BatchScheduler::item_kind(&item), super::fire_timing_now_us()));
+                    let commit = Self::execute_control(&mut driver, &mut channels, item);
+                    if let Some((kind, started_us)) = control_timing {
+                        let finished_us = super::fire_timing_now_us();
+                        super::fire_timing_write(&serde_json::json!({
+                            "schema": 1,
+                            "source": "scheduler",
+                            "event": "control_dispatched",
+                            "kind": kind,
+                            "started_us": started_us,
+                            "occupancy_us": finished_us.saturating_sub(started_us),
+                        }));
+                    }
+                    let _ = reply_tx.send(SchedulerItem::Lane(LaneReply::ControlDone {
+                        token,
+                        commit,
+                    }));
+                }
+                LaneRequest::Shutdown { response } => {
+                    let _ = response.send((driver.take(), std::mem::take(&mut channels)));
+                    return;
+                }
+            }
+        }
+        // Worker dropped its sender without a shutdown handshake (panic
+        // path): release the driver here.
+        drop(driver.take());
+    }
+
+    /// The driver half of the old `dispatch_ordered_item`: everything a
+    /// control does against the driver and the lane-owned `channels` set,
+    /// with worker-map effects returned as a [`LaneCommit`]. Failures respond
+    /// directly from here (after lane-side rollback) — only effects that
+    /// must be ordered with worker state travel back.
+    fn execute_control(
+        driver: &mut Option<DriverBackend>,
+        channels: &mut HashSet<u64>,
+        item: QueuedItem,
+    ) -> LaneCommit {
+        match item {
+            QueuedItem::Launch(_) | QueuedItem::Prepare(_) => unreachable!(),
+            QueuedItem::PreLaunchCopy {
+                plan: _,
+                logical_completion,
+                ..
+            } if logical_completion.is_settled() => LaneCommit::AsyncControl {
+                result: Err("pre-launch copy already settled".to_string()),
+            },
+            QueuedItem::PreLaunchCopy {
+                plan: _,
+                logical_completion,
+                ..
+            } if logical_completion.cancel_requested() => {
+                logical_completion
+                    .reject_unsubmitted("logical fire cancelled before pre-launch copy");
+                LaneCommit::AsyncControl {
+                    result: Err("logical fire cancelled before pre-launch copy".to_string()),
+                }
+            }
+            QueuedItem::PreLaunchCopy {
+                plan,
+                logical_completion,
+                ..
+            } => {
+                let operation = plan.label();
+                match driver.as_mut() {
+                    Some(driver) => {
+                        let submitted = match plan {
+                            PreLaunchCopy::Kv(plan) => driver.copy_kv(&plan),
+                            PreLaunchCopy::State(plan) => driver.copy_state(&plan),
+                        };
+                        match submitted {
+                            Ok(completion) => LaneCommit::AsyncControl {
+                                result: Ok(completion),
+                            },
+                            Err(error) => {
+                                let message =
+                                    format!("pre-launch {operation} rejected: {error:#}");
+                                logical_completion.reject_unsubmitted(message.clone());
+                                LaneCommit::AsyncControl {
+                                    result: Err(message),
+                                }
+                            }
+                        }
+                    }
+                    None => {
+                        logical_completion
+                            .reject_unsubmitted("driver has no backend installed");
+                        LaneCommit::AsyncControl {
+                            result: Err("driver has no backend installed".to_string()),
+                        }
+                    }
+                }
+            }
+            QueuedItem::RegisterProgram { plan, response } => {
+                let _ = response.send(match driver.as_mut() {
+                    Some(driver) => driver.register_program(&plan),
+                    None => Err(anyhow!("driver has no backend installed")),
+                });
+                LaneCommit::None
+            }
+            QueuedItem::RegisterChannel { plan, response } => {
+                let result = if channels.contains(&plan.channel_id) {
+                    Err(anyhow!("channel {} is already registered", plan.channel_id))
+                } else {
+                    match driver.as_mut() {
+                        Some(driver) => driver.register_channel(&plan).map(|channel| {
+                            channels.insert(plan.channel_id);
+                            channel
+                        }),
+                        None => Err(anyhow!("driver has no backend installed")),
+                    }
+                };
+                let _ = response.send(result);
+                LaneCommit::None
+            }
+            QueuedItem::RegisterChannels { plans, response } => {
+                let result = match driver.as_mut() {
+                    Some(driver) => Self::register_channel_set(driver, channels, &plans),
+                    None => Err(anyhow!("driver has no backend installed")),
+                };
+                let _ = response.send(result);
+                LaneCommit::None
+            }
+            QueuedItem::BindInstance { plan, response } => match driver.as_mut() {
+                Some(driver) => match driver.bind_instance(&plan) {
+                    Ok(bound) => LaneCommit::BindInstance {
+                        bound,
+                        respond: BindRespond::Bind(response),
+                    },
+                    Err(error) => {
+                        let _ = response.send(Err(error));
+                        LaneCommit::None
+                    }
+                },
+                None => {
+                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    LaneCommit::None
+                }
+            },
+            QueuedItem::RegisterChannelsBind {
+                plans,
+                program,
+                mut bind,
+                response,
+            } => {
+                let Some(driver) = driver.as_mut() else {
+                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    return LaneCommit::None;
+                };
+                let registered = match Self::register_channel_set(driver, channels, &plans) {
+                    Ok(registered) => registered,
+                    Err(error) => {
+                        let _ = response.send(Err(error));
+                        return LaneCommit::None;
+                    }
+                };
+                let registered_ids: Vec<u64> =
+                    plans.iter().map(|plan| plan.channel_id).collect();
+                let rollback = |driver: &mut DriverBackend,
+                                channels: &mut HashSet<u64>,
+                                ids: &[u64]| {
+                    for channel_id in ids.iter().rev() {
+                        let _ = driver.close_channel(*channel_id);
+                        channels.remove(channel_id);
+                    }
+                };
+                if let Some(plan) = &program {
+                    match driver.register_program(plan) {
+                        Ok(program_id) => bind.program_id = program_id,
+                        Err(error) => {
+                            rollback(driver, channels, &registered_ids);
+                            let _ = response.send(Err(error));
+                            return LaneCommit::None;
+                        }
+                    }
+                }
+                match driver.bind_instance(&bind) {
+                    Ok(bound) => LaneCommit::BindInstance {
+                        bound,
+                        respond: BindRespond::ChannelsBind {
+                            registered,
+                            program_id: bind.program_id,
+                            response,
+                        },
+                    },
+                    Err(error) => {
+                        rollback(driver, channels, &registered_ids);
+                        let _ = response.send(Err(error));
+                        LaneCommit::None
+                    }
+                }
+            }
+            QueuedItem::CopyKv { plan, response } => match driver.as_mut() {
+                Some(driver) => match driver.copy_kv(&plan) {
+                    Ok(completion) => {
+                        let _ = response.send(Ok(completion.clone()));
+                        LaneCommit::AsyncControl {
+                            result: Ok(completion),
+                        }
+                    }
+                    Err(err) => {
+                        let message = format!("{err:#}");
+                        let _ = response.send(Err(err));
+                        LaneCommit::AsyncControl {
+                            result: Err(message),
+                        }
+                    }
+                },
+                None => {
+                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    LaneCommit::AsyncControl {
+                        result: Err("driver has no backend installed".to_string()),
+                    }
+                }
+            },
+            QueuedItem::CopyKvTracked { plan, completion } => match driver.as_mut() {
+                Some(driver) => match driver.copy_kv(&plan) {
+                    Ok(native_completion) => LaneCommit::AsyncControl {
+                        result: Ok(native_completion),
+                    },
+                    Err(error) => {
+                        let message = format!("{error:#}");
+                        completion.resolve(&Err(error));
+                        LaneCommit::AsyncControl {
+                            result: Err(message),
+                        }
+                    }
+                },
+                None => {
+                    completion.resolve(&Err(anyhow!("driver has no backend installed")));
+                    LaneCommit::AsyncControl {
+                        result: Err("driver has no backend installed".to_string()),
+                    }
+                }
+            },
+            QueuedItem::CopyState { plan, response } => match driver.as_mut() {
+                Some(driver) => match driver.copy_state(&plan) {
+                    Ok(completion) => {
+                        let _ = response.send(Ok(completion.clone()));
+                        LaneCommit::AsyncControl {
+                            result: Ok(completion),
+                        }
+                    }
+                    Err(err) => {
+                        let message = format!("{err:#}");
+                        let _ = response.send(Err(err));
+                        LaneCommit::AsyncControl {
+                            result: Err(message),
+                        }
+                    }
+                },
+                None => {
+                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    LaneCommit::AsyncControl {
+                        result: Err("driver has no backend installed".to_string()),
+                    }
+                }
+            },
+            QueuedItem::ResizePool { plan, response } => match driver.as_mut() {
+                Some(driver) => match driver.resize_pool(&plan) {
+                    Ok(completion) => {
+                        let _ = response.send(Ok(completion.clone()));
+                        LaneCommit::AsyncControl {
+                            result: Ok(completion),
+                        }
+                    }
+                    Err(err) => {
+                        let message = format!("{err:#}");
+                        let _ = response.send(Err(err));
+                        LaneCommit::AsyncControl {
+                            result: Err(message),
+                        }
+                    }
+                },
+                None => {
+                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    LaneCommit::AsyncControl {
+                        result: Err("driver has no backend installed".to_string()),
+                    }
+                }
+            },
+            QueuedItem::CloseInstance { id, response, .. } => match driver.as_mut() {
+                // The worker already gated existence/pacing/quiescence before
+                // posting; the map removal happens at commit.
+                Some(driver) => match driver.close_instance(id) {
+                    Ok(()) => LaneCommit::CloseInstance { id, response },
+                    Err(err) => {
+                        let _ = response.send(Err(err));
+                        LaneCommit::None
+                    }
+                },
+                None => {
+                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    LaneCommit::None
+                }
+            },
+            QueuedItem::CloseChannel { id, response } => {
+                let result = if !channels.contains(&id) {
+                    Err(anyhow!("channel {id} is unknown or stale"))
+                } else {
+                    match driver.as_mut() {
+                        Some(driver) => driver.close_channel(id).map(|()| {
+                            channels.remove(&id);
+                        }),
+                        None => Err(anyhow!("driver has no backend installed")),
+                    }
+                };
+                let _ = response.send(result);
+                LaneCommit::None
+            }
+        }
+    }
+
+    /// Register a set of channels with all-or-nothing rollback (the shared
+    /// body of `RegisterChannels` and `RegisterChannelsBind`).
+    fn register_channel_set(
+        driver: &mut DriverBackend,
+        channels: &mut HashSet<u64>,
+        plans: &[ChannelRegistrationPlan],
+    ) -> Result<Vec<RegisteredChannel>> {
+        let mut registered = Vec::with_capacity(plans.len());
+        let mut registered_ids = Vec::with_capacity(plans.len());
+        for plan in plans {
+            if channels.contains(&plan.channel_id) {
+                for channel_id in registered_ids.iter().rev() {
+                    let _ = driver.close_channel(*channel_id);
+                    channels.remove(channel_id);
+                }
+                return Err(anyhow!("channel {} is already registered", plan.channel_id));
+            }
+            match driver.register_channel(plan) {
+                Ok(channel) => {
+                    channels.insert(plan.channel_id);
+                    registered_ids.push(plan.channel_id);
+                    registered.push(channel);
+                }
+                Err(cause) => {
+                    for channel_id in registered_ids.iter().rev() {
+                        let _ = driver.close_channel(*channel_id);
+                        channels.remove(channel_id);
+                    }
+                    return Err(cause);
+                }
+            }
+        }
+        Ok(registered)
     }
 }
 
@@ -615,8 +1153,19 @@ enum QueueEnd {
     Back,
 }
 
+/// A posted launch's lane lifecycle: the batch enters `in_flight_launches`
+/// (and the run-ahead depth) at POST; the driver's verdict arrives as a
+/// `LaneReply::LaunchDone` and upgrades the state. Retirement only ever
+/// consumes `Accepted` (settled) or `Failed` heads — a `Posted` head is
+/// simply not ready yet.
+enum LaunchState {
+    Posted { token: u64 },
+    Accepted(SubmissionCompletion),
+    Failed(String),
+}
+
 struct PendingLaunchBatch {
-    completion: SubmissionCompletion,
+    state: LaunchState,
     requests: Vec<PendingRequest>,
     pipeline_epochs: Vec<Option<quorum::PipelineEpoch>>,
     started: Instant,
@@ -625,8 +1174,15 @@ struct PendingLaunchBatch {
     timing: Option<WaveTimingState>,
 }
 
+/// The control slot's lane lifecycle (async-completing controls only —
+/// copies and pool resizes; lifecycle controls never occupy the slot).
+enum ControlSlotState {
+    Posted { token: u64 },
+    Ready(SubmissionCompletion),
+}
+
 struct PendingControl {
-    completion: SubmissionCompletion,
+    state: ControlSlotState,
     logical_completion: Option<WorkItemCompletion>,
     pipeline_id: Option<ProcessId>,
     tracked_completion: Option<ControlCompletion>,
@@ -1020,14 +1576,20 @@ impl BatchScheduler {
         stats: Arc<SchedulerStats>,
     ) {
         let preparation_result_tx = nudge_tx.clone();
+        let lane_reply_tx = nudge_tx.clone();
         let nudge_waker = std::task::Waker::from(Arc::new(NudgeWaker { tx: nudge_tx }));
         let (preparation_tx, preparation_rx) = crossbeam::channel::unbounded();
         let preparation_thread =
             spawn_preparation_worker(preparation_rx, preparation_result_tx, Arc::clone(&stats))
                 .expect("spawn preparation worker");
-        let mut driver = crate::driver::take_driver_backend(driver_id).ok();
+        let driver = crate::driver::take_driver_backend(driver_id).ok();
+        let mut lane = DriverLane::spawn(driver_id, driver, lane_reply_tx, Arc::clone(&stats));
+        // Worker→lane requests not yet replied to (launch posts + control
+        // posts). Shutdown may only tear down once this drains — every lane
+        // request produces exactly one reply.
+        let mut lane_inflight: u64 = 0;
+        let mut lane_token: u64 = 0;
         let mut instances = HashMap::new();
-        let mut channels = HashSet::new();
         let mut pending = VecDeque::new();
         let mut blocked_preparations = VecDeque::new();
         let mut frozen_pipelines = HashSet::new();
@@ -1073,9 +1635,10 @@ impl BatchScheduler {
                 &departed_pipelines,
             );
             let (dispatched, wait_hint) = Self::dispatch_ready_items(
-                &mut driver,
+                &lane,
+                &mut lane_inflight,
+                &mut lane_token,
                 &mut instances,
-                &mut channels,
                 &mut pending,
                 &mut blocked_preparations,
                 &frozen_pipelines,
@@ -1096,6 +1659,7 @@ impl BatchScheduler {
                 && in_flight_launches.is_empty()
                 && in_flight_control.is_none()
                 && active_preparations.is_empty()
+                && lane_inflight == 0
             {
                 break;
             }
@@ -1114,6 +1678,16 @@ impl BatchScheduler {
                         &instances,
                         &policy,
                     ));
+                    continue;
+                }
+                if let SchedulerItem::Lane(reply) = item {
+                    Self::apply_lane_reply(
+                        reply,
+                        &mut lane_inflight,
+                        &mut in_flight_launches,
+                        &mut in_flight_control,
+                        &mut instances,
+                    );
                     continue;
                 }
                 Self::enqueue_item(
@@ -1158,10 +1732,24 @@ impl BatchScheduler {
                 // backstop, never the steady-state wake path.
                 let mut armed = true;
                 if let Some(front) = in_flight_launches.front() {
-                    armed &= arm_completion_nudge(&front.completion, &nudge_waker);
+                    match &front.state {
+                        // A posted launch's reply arrives on the scheduler
+                        // channel itself — recv() IS the wake path.
+                        LaunchState::Posted { .. } => {}
+                        LaunchState::Accepted(completion) => {
+                            armed &= arm_completion_nudge(completion, &nudge_waker);
+                        }
+                        // A failed launch is retire-ready right now.
+                        LaunchState::Failed(_) => armed = false,
+                    }
                 }
                 if let Some(control) = in_flight_control.as_ref() {
-                    armed &= arm_completion_nudge(&control.completion, &nudge_waker);
+                    match &control.state {
+                        ControlSlotState::Posted { .. } => {}
+                        ControlSlotState::Ready(completion) => {
+                            armed &= arm_completion_nudge(completion, &nudge_waker);
+                        }
+                    }
                 }
                 if !armed {
                     // Something already settled; retire it on the next pass.
@@ -1183,12 +1771,11 @@ impl BatchScheduler {
                         // excluded: teardown may legitimately cross a tick.
                         // A quorum-hold timeout is NOT a lost wake (it is
                         // the wait's own cadence), so it never counts here.
-                        let missed = in_flight_launches
-                            .front()
-                            .is_some_and(|front| front.completion.is_settled())
-                            || in_flight_control
-                                .as_ref()
-                                .is_some_and(|control| control.completion.is_settled());
+                        let missed = in_flight_launches.front().is_some_and(|front| {
+                            matches!(&front.state, LaunchState::Accepted(c) if c.is_settled())
+                        }) || in_flight_control.as_ref().is_some_and(|control| {
+                            matches!(&control.state, ControlSlotState::Ready(c) if c.is_settled())
+                        });
                         if missed && !stopping && wait_hint.is_none() {
                             let total = BACKSTOP_RETIREMENTS.fetch_add(1, Ordering::Relaxed) + 1;
                             tracing::warn!(
@@ -1246,6 +1833,16 @@ impl BatchScheduler {
                     ));
                     continue;
                 }
+                if let SchedulerItem::Lane(reply) = item {
+                    Self::apply_lane_reply(
+                        reply,
+                        &mut lane_inflight,
+                        &mut in_flight_launches,
+                        &mut in_flight_control,
+                        &mut instances,
+                    );
+                    continue;
+                }
                 Self::enqueue_item(
                     &mut pending,
                     &mut blocked_preparations,
@@ -1265,6 +1862,10 @@ impl BatchScheduler {
 
         drop(preparation_tx);
         let _ = preparation_thread.join();
+        // The lane has no pending requests here (`lane_inflight == 0` gates
+        // the loop exit), so shutdown returns the quiesced driver and the
+        // channel registry for teardown.
+        let (mut driver, mut channels) = lane.shutdown();
         Self::shutdown_instances(&mut driver, &mut instances);
         Self::shutdown_channels(&mut driver, &mut channels);
         drop(driver.take());
@@ -1340,22 +1941,28 @@ impl BatchScheduler {
             in_flight_launches.len()
         );
         for batch in in_flight_launches {
+            let state = match &batch.state {
+                LaunchState::Posted { token } => format!("posted(token={token})"),
+                LaunchState::Accepted(c) => format!("settled={}", c.is_settled()),
+                LaunchState::Failed(msg) => format!("failed({msg})"),
+            };
             let _ = writeln!(
                 out,
-                "  batch of {} (settled={}, age={:?})",
+                "  batch of {} ({state}, age={:?})",
                 batch.requests.len(),
-                batch.completion.is_settled(),
                 batch.started.elapsed(),
             );
         }
         match in_flight_control {
             Some(control) => {
+                let state = match &control.state {
+                    ControlSlotState::Posted { token } => format!("posted(token={token})"),
+                    ControlSlotState::Ready(c) => format!("settled={}", c.is_settled()),
+                };
                 let _ = writeln!(
                     out,
-                    "in_flight_control: {} pipeline {:?} settled={}",
-                    control.operation,
-                    control.pipeline_id,
-                    control.completion.is_settled(),
+                    "in_flight_control: {} pipeline {:?} {state}",
+                    control.operation, control.pipeline_id,
                 );
             }
             None => {
@@ -1630,6 +2237,9 @@ impl BatchScheduler {
             SchedulerItem::CloseChannel { id, response } => {
                 pending.push_back(QueuedItem::CloseChannel { id, response });
             }
+            // Handled on dequeue in the run loop (like DebugDump) before
+            // enqueue_item is reached.
+            SchedulerItem::Lane(_) => unreachable!(),
         }
     }
 
@@ -2127,9 +2737,10 @@ impl BatchScheduler {
     }
 
     fn dispatch_ready_items(
-        driver: &mut Option<DriverBackend>,
+        driver_lane: &DriverLane,
+        lane_inflight: &mut u64,
+        lane_token: &mut u64,
         instances: &mut HashMap<u64, TrackedInstance>,
-        channels: &mut HashSet<u64>,
         pending: &mut VecDeque<QueuedItem>,
         blocked_preparations: &mut VecDeque<PendingRequest>,
         frozen_pipelines: &HashSet<ProcessId>,
@@ -2315,7 +2926,9 @@ impl BatchScheduler {
                     let dispatched = crate::probe_fire!(
                         stats.fire.execute.total_us,
                         Self::dispatch_launch_batch(
-                            driver,
+                            driver_lane,
+                            lane_inflight,
+                            lane_token,
                             instances,
                             pending,
                             in_flight_launches,
@@ -2326,11 +2939,13 @@ impl BatchScheduler {
                         )
                     );
                     // Only a batch that actually reached `in_flight_launches`
-                    // (the driver accepted the launch) increments the
-                    // policy's depth counter — a synchronous
-                    // stale-instance-reject or `driver.launch` failure never
-                    // occupies a run-ahead slot, so nothing would ever
-                    // decrement it back.
+                    // (posted to the driver lane) increments the policy's
+                    // depth counter — a synchronous stale-instance-reject
+                    // never occupies a run-ahead slot. A lane-side
+                    // `driver.launch` rejection unwinds through the retire
+                    // path (the batch retires as failed, releasing depth and
+                    // instance accounting the same way a completed wave
+                    // does).
                     if in_flight_launches.len() > before {
                         let accepted = in_flight_launches
                             .back()
@@ -2420,17 +3035,18 @@ impl BatchScheduler {
                         || Self::instance_has_queued_work(pending, id);
                     if !busy {
                         let item = pending.pop_front().expect("close front");
-                        Self::dispatch_ordered_item(
-                            driver,
+                        Self::post_control(
+                            driver_lane,
+                            lane_inflight,
+                            lane_token,
                             instances,
-                            channels,
                             in_flight_control,
                             item,
                         );
                         progress = true;
-                        // One synchronous control per pass: the outer loop
-                        // drains the scheduler channel between controls, so
-                        // a cohort-swap burst cannot let readiness credits
+                        // One control post per pass: the outer loop drains
+                        // the scheduler channel between controls, so a
+                        // cohort-swap burst cannot let readiness credits
                         // pile up unread while the wave window ages — the
                         // post-burst decide then sees a dense fleet instead
                         // of mass-demoting pipelines whose credits sat in
@@ -2455,7 +3071,11 @@ impl BatchScheduler {
                     pending.push_back(item);
                     progress = true;
                 }
-                // Single control slot: a settling control blocks the next one.
+                // Single control slot: a settling copy/resize blocks the
+                // next control (the slot only ever holds async-completing
+                // controls now — lifecycle controls execute on the lane
+                // without occupying it, their driver order guaranteed by the
+                // lane FIFO).
                 _ if in_flight_control.is_some() => break,
                 _ if !in_flight_launches.is_empty()
                     && !Self::pipe_concurrent_control(item) =>
@@ -2464,17 +3084,18 @@ impl BatchScheduler {
                 }
                 _ => {
                     let item = pending.pop_front().expect("front item present");
-                    Self::dispatch_ordered_item(
-                        driver,
+                    Self::post_control(
+                        driver_lane,
+                        lane_inflight,
+                        lane_token,
                         instances,
-                        channels,
                         in_flight_control,
                         item,
                     );
                     progress = true;
-                    // One synchronous control per pass (see the close arm):
-                    // credits publish between controls instead of piling up
-                    // behind a burst.
+                    // One control post per pass (see the close arm): credits
+                    // publish between controls instead of piling up behind a
+                    // burst.
                     break;
                 }
             }
@@ -2502,369 +3123,149 @@ impl BatchScheduler {
         }
     }
 
-    fn dispatch_ordered_item(
-        driver: &mut Option<DriverBackend>,
+    /// Post a control to the driver lane after the worker-side pre-checks
+    /// that read scheduler state. The driver half runs on the lane in FIFO
+    /// order; worker-map effects come back as a [`LaneCommit`]. Async
+    /// controls (copies / pool resizes) occupy the single control slot from
+    /// the moment they post.
+    fn post_control(
+        driver_lane: &DriverLane,
+        lane_inflight: &mut u64,
+        lane_token: &mut u64,
         instances: &mut HashMap<u64, TrackedInstance>,
-        channels: &mut HashSet<u64>,
         in_flight_control: &mut Option<PendingControl>,
         item: QueuedItem,
     ) {
-        // Control-occupancy probe (fire-timing only): how long this control
-        // holds the scheduler thread — the wave train's pacer — separating
-        // driver-call occupancy from the queue-wait the guest-side bind
-        // latencies conflate.
-        let control_timing = super::fire_timing_enabled()
-            .then(|| (Self::item_kind(&item), super::fire_timing_now_us()));
-        match item {
+        match &item {
             QueuedItem::Launch(_) | QueuedItem::Prepare(_) => unreachable!(),
             QueuedItem::PreLaunchCopy {
-                plan: _,
-                logical_completion,
-                ..
-            } if logical_completion.is_settled() => {}
+                logical_completion, ..
+            } if logical_completion.is_settled() => return,
             QueuedItem::PreLaunchCopy {
-                plan: _,
-                logical_completion,
-                ..
+                logical_completion, ..
             } if logical_completion.cancel_requested() => {
                 logical_completion
                     .reject_unsubmitted("logical fire cancelled before pre-launch copy");
+                return;
             }
+            QueuedItem::CloseInstance {
+                id,
+                pacing_wait_id,
+                ..
+            } => {
+                let error = match instances.get(id) {
+                    Some(instance) if instance.pacing_wait_id == *pacing_wait_id => {
+                        (instance.in_flight != 0).then(|| format!("instance {id} is busy"))
+                    }
+                    _ => Some(format!("instance {id} is unknown or stale")),
+                };
+                if let Some(message) = error {
+                    let QueuedItem::CloseInstance { response, .. } = item else {
+                        unreachable!();
+                    };
+                    let _ = response.send(Err(anyhow!(message)));
+                    return;
+                }
+            }
+            QueuedItem::BindInstance { plan, .. }
+                if plan.requested_instance_id != 0
+                    && instances.contains_key(&plan.requested_instance_id) =>
+            {
+                let QueuedItem::BindInstance { plan, response } = item else {
+                    unreachable!();
+                };
+                let _ = response.send(Err(anyhow!(
+                    "instance {} is already bound",
+                    plan.requested_instance_id
+                )));
+                return;
+            }
+            QueuedItem::RegisterChannelsBind { bind, .. }
+                if bind.requested_instance_id != 0
+                    && instances.contains_key(&bind.requested_instance_id) =>
+            {
+                let QueuedItem::RegisterChannelsBind { bind, response, .. } = item else {
+                    unreachable!();
+                };
+                let _ = response.send(Err(anyhow!(
+                    "instance {} is already bound",
+                    bind.requested_instance_id
+                )));
+                return;
+            }
+            _ => {}
+        }
+        *lane_token += 1;
+        let token = *lane_token;
+        // Async-completing controls hold the single control slot from POST:
+        // the copy's coupled consumer launch (and any later control) must
+        // not pass it, exactly as before the lane existed.
+        match &item {
             QueuedItem::PreLaunchCopy {
                 plan,
                 logical_completion,
                 pipeline_id,
                 credit_ready,
             } => {
-                let operation = plan.label();
-                match driver.as_mut() {
-                    Some(driver) => {
-                        let submitted = match plan {
-                            PreLaunchCopy::Kv(plan) => driver.copy_kv(&plan),
-                            PreLaunchCopy::State(plan) => driver.copy_state(&plan),
-                        };
-                        match submitted {
-                            Ok(completion) => {
-                                *in_flight_control = Some(PendingControl {
-                                    completion,
-                                    logical_completion: Some(logical_completion),
-                                    pipeline_id,
-                                    tracked_completion: None,
-                                    operation,
-                                    credit_ready,
-                                });
-                            }
-                            Err(error) => logical_completion.reject_unsubmitted(format!(
-                                "pre-launch {operation} rejected: {error:#}"
-                            )),
-                        }
-                    }
-                    None => {
-                        logical_completion.reject_unsubmitted("driver has no backend installed")
-                    }
-                }
-            }
-            QueuedItem::RegisterProgram { plan, response } => {
-                let _ = response.send(match driver.as_mut() {
-                    Some(driver) => driver.register_program(&plan),
-                    None => Err(anyhow!("driver has no backend installed")),
+                *in_flight_control = Some(PendingControl {
+                    state: ControlSlotState::Posted { token },
+                    logical_completion: Some(logical_completion.clone()),
+                    pipeline_id: *pipeline_id,
+                    tracked_completion: None,
+                    operation: plan.label(),
+                    credit_ready: *credit_ready,
                 });
             }
-            QueuedItem::RegisterChannel { plan, response } => {
-                let result = if channels.contains(&plan.channel_id) {
-                    Err(anyhow!("channel {} is already registered", plan.channel_id))
-                } else {
-                    match driver.as_mut() {
-                        Some(driver) => driver.register_channel(&plan).map(|channel| {
-                            channels.insert(plan.channel_id);
-                            channel
-                        }),
-                        None => Err(anyhow!("driver has no backend installed")),
-                    }
-                };
-                let _ = response.send(result);
-            }
-            QueuedItem::RegisterChannels { plans, response } => {
-                let result = match driver.as_mut() {
-                    Some(driver) => {
-                        let mut registered = Vec::with_capacity(plans.len());
-                        let mut registered_ids = Vec::with_capacity(plans.len());
-                        let mut error = None;
-                        for plan in &plans {
-                            if channels.contains(&plan.channel_id) {
-                                error = Some(anyhow!(
-                                    "channel {} is already registered",
-                                    plan.channel_id
-                                ));
-                                break;
-                            }
-                            match driver.register_channel(plan) {
-                                Ok(channel) => {
-                                    channels.insert(plan.channel_id);
-                                    registered_ids.push(plan.channel_id);
-                                    registered.push(channel);
-                                }
-                                Err(cause) => {
-                                    error = Some(cause);
-                                    break;
-                                }
-                            }
-                        }
-                        if let Some(error) = error {
-                            for channel_id in registered_ids.into_iter().rev() {
-                                let _ = driver.close_channel(channel_id);
-                                channels.remove(&channel_id);
-                            }
-                            Err(error)
-                        } else {
-                            Ok(registered)
-                        }
-                    }
-                    None => Err(anyhow!("driver has no backend installed")),
-                };
-                let _ = response.send(result);
-            }
-            QueuedItem::BindInstance { plan, response } => {
-                let result = if plan.requested_instance_id != 0
-                    && instances.contains_key(&plan.requested_instance_id)
-                {
-                    Err(anyhow!(
-                        "instance {} is already bound",
-                        plan.requested_instance_id
-                    ))
-                } else {
-                    match driver.as_mut() {
-                        Some(driver) => driver.bind_instance(&plan).and_then(|bound| {
-                            if instances.contains_key(&bound.instance_id) {
-                                let _ = driver.close_instance(bound.instance_id);
-                                return Err(anyhow!(
-                                    "instance {} is already bound",
-                                    bound.instance_id
-                                ));
-                            }
-                            instances
-                                .insert(bound.instance_id, TrackedInstance::from_bound(&bound));
-                            Ok(bound)
-                        }),
-                        None => Err(anyhow!("driver has no backend installed")),
-                    }
-                };
-                let _ = response.send(result);
-            }
-            QueuedItem::RegisterChannelsBind {
-                plans,
-                program,
-                mut bind,
-                response,
-            } => {
-                // Registration then bind in ONE control dispatch (the pair
-                // always runs back-to-back with only an ordering
-                // dependency); a bind failure rolls the registrations back
-                // so the caller observes all-or-nothing.
-                let result = (|| {
-                    let driver = driver
-                        .as_mut()
-                        .ok_or_else(|| anyhow!("driver has no backend installed"))?;
-                    let mut registered = Vec::with_capacity(plans.len());
-                    let mut registered_ids = Vec::with_capacity(plans.len());
-                    let mut error = None;
-                    for plan in &plans {
-                        if channels.contains(&plan.channel_id) {
-                            error = Some(anyhow!(
-                                "channel {} is already registered",
-                                plan.channel_id
-                            ));
-                            break;
-                        }
-                        match driver.register_channel(plan) {
-                            Ok(channel) => {
-                                channels.insert(plan.channel_id);
-                                registered_ids.push(plan.channel_id);
-                                registered.push(channel);
-                            }
-                            Err(cause) => {
-                                error = Some(cause);
-                                break;
-                            }
-                        }
-                    }
-                    let rollback = |driver: &mut DriverBackend,
-                                    channels: &mut HashSet<u64>,
-                                    ids: Vec<u64>| {
-                        for channel_id in ids.into_iter().rev() {
-                            let _ = driver.close_channel(channel_id);
-                            channels.remove(&channel_id);
-                        }
-                    };
-                    if let Some(error) = error {
-                        rollback(driver, channels, registered_ids);
-                        return Err(error);
-                    }
-                    if bind.requested_instance_id != 0
-                        && instances.contains_key(&bind.requested_instance_id)
-                    {
-                        rollback(driver, channels, registered_ids);
-                        return Err(anyhow!(
-                            "instance {} is already bound",
-                            bind.requested_instance_id
-                        ));
-                    }
-                    if let Some(plan) = &program {
-                        match driver.register_program(plan) {
-                            Ok(program_id) => bind.program_id = program_id,
-                            Err(error) => {
-                                rollback(driver, channels, registered_ids);
-                                return Err(error);
-                            }
-                        }
-                    }
-                    let bound = match driver.bind_instance(&bind) {
-                        Ok(bound) => bound,
-                        Err(error) => {
-                            rollback(driver, channels, registered_ids);
-                            return Err(error);
-                        }
-                    };
-                    if instances.contains_key(&bound.instance_id) {
-                        let _ = driver.close_instance(bound.instance_id);
-                        rollback(driver, channels, registered_ids);
-                        return Err(anyhow!("instance {} is already bound", bound.instance_id));
-                    }
-                    instances.insert(bound.instance_id, TrackedInstance::from_bound(&bound));
-                    Ok((registered, bind.program_id, bound))
-                })();
-                let _ = response.send(result);
-            }
-            QueuedItem::CopyKv { plan, response } => {
-                let _ = response.send(match driver.as_mut() {
-                    Some(driver) => match driver.copy_kv(&plan) {
-                        Ok(completion) => {
-                            *in_flight_control = Some(PendingControl {
-                                completion: completion.clone(),
-                                logical_completion: None,
-                                pipeline_id: None,
-                                tracked_completion: None,
-                                operation: "KV copy",
-                                credit_ready: false,
-                            });
-                            Ok(completion)
-                        }
-                        Err(err) => Err(err),
-                    },
-                    None => Err(anyhow!("driver has no backend installed")),
+            QueuedItem::CopyKv { .. } => {
+                *in_flight_control = Some(PendingControl {
+                    state: ControlSlotState::Posted { token },
+                    logical_completion: None,
+                    pipeline_id: None,
+                    tracked_completion: None,
+                    operation: "KV copy",
+                    credit_ready: false,
                 });
             }
-            QueuedItem::CopyKvTracked { plan, completion } => match driver.as_mut() {
-                Some(driver) => match driver.copy_kv(&plan) {
-                    Ok(native_completion) => {
-                        *in_flight_control = Some(PendingControl {
-                            completion: native_completion,
-                            logical_completion: None,
-                            pipeline_id: None,
-                            tracked_completion: Some(completion),
-                            operation: "tracked KV copy",
-                            credit_ready: false,
-                        });
-                    }
-                    Err(error) => completion.resolve(&Err(error)),
-                },
-                None => completion.resolve(&Err(anyhow!("driver has no backend installed"))),
-            },
-            QueuedItem::CopyState { plan, response } => {
-                let _ = response.send(match driver.as_mut() {
-                    Some(driver) => match driver.copy_state(&plan) {
-                        Ok(completion) => {
-                            *in_flight_control = Some(PendingControl {
-                                completion: completion.clone(),
-                                logical_completion: None,
-                                pipeline_id: None,
-                                tracked_completion: None,
-                                operation: "state copy",
-                                credit_ready: false,
-                            });
-                            Ok(completion)
-                        }
-                        Err(err) => Err(err),
-                    },
-                    None => Err(anyhow!("driver has no backend installed")),
+            QueuedItem::CopyKvTracked { completion, .. } => {
+                *in_flight_control = Some(PendingControl {
+                    state: ControlSlotState::Posted { token },
+                    logical_completion: None,
+                    pipeline_id: None,
+                    tracked_completion: Some(completion.clone()),
+                    operation: "tracked KV copy",
+                    credit_ready: false,
                 });
             }
-            QueuedItem::ResizePool { plan, response } => {
-                let _ = response.send(match driver.as_mut() {
-                    Some(driver) => match driver.resize_pool(&plan) {
-                        Ok(completion) => {
-                            *in_flight_control = Some(PendingControl {
-                                completion: completion.clone(),
-                                logical_completion: None,
-                                pipeline_id: None,
-                                tracked_completion: None,
-                                operation: "pool resize",
-                                credit_ready: false,
-                            });
-                            Ok(completion)
-                        }
-                        Err(err) => Err(err),
-                    },
-                    None => Err(anyhow!("driver has no backend installed")),
+            QueuedItem::CopyState { .. } => {
+                *in_flight_control = Some(PendingControl {
+                    state: ControlSlotState::Posted { token },
+                    logical_completion: None,
+                    pipeline_id: None,
+                    tracked_completion: None,
+                    operation: "state copy",
+                    credit_ready: false,
                 });
             }
-            QueuedItem::CloseInstance {
-                id,
-                pacing_wait_id,
-                response,
-            } => {
-                let result = match instances.get(&id) {
-                    Some(instance) if instance.pacing_wait_id == pacing_wait_id => {
-                        if instance.in_flight != 0 {
-                            Err(anyhow!("instance {id} is busy"))
-                        } else {
-                            match driver.as_mut() {
-                                Some(driver) => match driver.close_instance(id) {
-                                    Ok(()) => {
-                                        if let Some(instance) = instances.remove(&id) {
-                                            instance.close_wait_slots();
-                                        }
-                                        Ok(())
-                                    }
-                                    Err(err) => Err(err),
-                                },
-                                None => Err(anyhow!("driver has no backend installed")),
-                            }
-                        }
-                    }
-                    _ => Err(anyhow!("instance {id} is unknown or stale")),
-                };
-                let _ = response.send(result);
+            QueuedItem::ResizePool { .. } => {
+                *in_flight_control = Some(PendingControl {
+                    state: ControlSlotState::Posted { token },
+                    logical_completion: None,
+                    pipeline_id: None,
+                    tracked_completion: None,
+                    operation: "pool resize",
+                    credit_ready: false,
+                });
             }
-            QueuedItem::CloseChannel { id, response } => {
-                let result = if !channels.contains(&id) {
-                    Err(anyhow!("channel {id} is unknown or stale"))
-                } else {
-                    match driver.as_mut() {
-                        Some(driver) => driver.close_channel(id).map(|()| {
-                            channels.remove(&id);
-                        }),
-                        None => Err(anyhow!("driver has no backend installed")),
-                    }
-                };
-                let _ = response.send(result);
-            }
+            _ => {}
         }
-        if let Some((kind, started_us)) = control_timing {
-            let finished_us = super::fire_timing_now_us();
-            super::fire_timing_write(&serde_json::json!({
-                "schema": 1,
-                "source": "scheduler",
-                "event": "control_dispatched",
-                "kind": kind,
-                "started_us": started_us,
-                "occupancy_us": finished_us.saturating_sub(started_us),
-            }));
-        }
+        *lane_inflight += 1;
+        driver_lane.post(LaneRequest::Control { token, item });
     }
 
     fn dispatch_launch_batch(
-        driver: &mut Option<DriverBackend>,
+        driver_lane: &DriverLane,
+        lane_inflight: &mut u64,
+        lane_token: &mut u64,
         instances: &mut HashMap<u64, TrackedInstance>,
         pending: &mut VecDeque<QueuedItem>,
         in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
@@ -3026,136 +3427,61 @@ impl BatchScheduler {
             .sum::<usize>();
         let submission = batch::build_batch_request(&mut requests, page_size, stats);
         let batch_built_us = timing_enabled.then(super::fire_timing_now_us);
-        let mut candidate_epochs = Vec::with_capacity(requests.len());
         for request in &requests {
-            let Some(instance) = instances.get(&request.instance_id) else {
+            if instances.get(&request.instance_id).is_none() {
                 for request in &mut requests {
                     Self::drop_request_credit(policy, request);
                     let message = format!("instance {} is unknown or stale", request.instance_id);
                     request.completion.reject_unsubmitted(message.clone());
                 }
                 return true;
-            };
-            candidate_epochs.push(instance.next_target_epoch);
-        }
-        let driver_started_us = timing_enabled.then(super::fire_timing_now_us);
-        match driver.as_mut() {
-            Some(driver) => match crate::probe_fire!(
-                stats.fire.execute.driver_fire_us,
-                driver.launch(&submission)
-            ) {
-                Ok(completion) => {
-                    let launch_returned_us = timing_enabled.then(super::fire_timing_now_us);
-                    let membership_hash = if timing_enabled {
-                        fire_membership_hash(
-                            requests.iter().map(|request| &request.logical_fire_id),
-                        )
-                    } else {
-                        0
-                    };
-                    let wave_timing =
-                        dispatch_started_us.map(|dispatch_started_us| WaveTimingState {
-                            wave_id: completion.wait_id(),
-                            membership_hash,
-                            dispatch_started_us,
-                            batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
-                            driver_started_us: driver_started_us.unwrap_or(dispatch_started_us),
-                            launch_returned_us: launch_returned_us.unwrap_or(dispatch_started_us),
-                        });
-                    for (request, &epoch) in requests.iter().zip(candidate_epochs.iter()) {
-                        request.completion.commit_target_epoch(epoch);
-                    }
-                    for (request, &epoch) in requests.iter().zip(candidate_epochs.iter()) {
-                        if let Some(instance) = instances.get_mut(&request.instance_id) {
-                            instance.in_flight += 1;
-                            instance.next_target_epoch = epoch + 1;
-                        }
-                    }
-                    in_flight_launches.push_back(PendingLaunchBatch {
-                        completion,
-                        requests,
-                        pipeline_epochs: Vec::new(),
-                        started: Instant::now(),
-                        batch_size,
-                        total_tokens,
-                        timing: wave_timing,
-                    });
-                }
-                Err(err) => {
-                    let settled_us = timing_enabled.then(super::fire_timing_now_us);
-                    if let (Some(dispatch_started_us), Some(settled_us)) =
-                        (dispatch_started_us, settled_us)
-                    {
-                        let timing = WaveTimingState {
-                            wave_id: requests
-                                .first()
-                                .map(|request| request.logical_fire_id)
-                                .unwrap_or_default(),
-                            membership_hash: fire_membership_hash(
-                                requests.iter().map(|request| &request.logical_fire_id),
-                            ),
-                            dispatch_started_us,
-                            batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
-                            driver_started_us: driver_started_us.unwrap_or(dispatch_started_us),
-                            launch_returned_us: settled_us,
-                        };
-                        let snapshots = Self::fire_timing_snapshots(&requests);
-                        Self::emit_fire_timing(
-                            &snapshots,
-                            timing,
-                            false,
-                            settled_us,
-                            settled_us,
-                            &vec!["launch_error"; snapshots.len()],
-                            batch_size,
-                            total_tokens,
-                        );
-                    }
-                    let message = format!("direct launch rejected: {err:#}");
-                    for request in &mut requests {
-                        Self::drop_request_credit(policy, request);
-                        request.completion.reject_unsubmitted(message.clone());
-                    }
-                }
-            },
-            None => {
-                let settled_us = timing_enabled.then(super::fire_timing_now_us);
-                if let (Some(dispatch_started_us), Some(settled_us)) =
-                    (dispatch_started_us, settled_us)
-                {
-                    let timing = WaveTimingState {
-                        wave_id: requests
-                            .first()
-                            .map(|request| request.logical_fire_id)
-                            .unwrap_or_default(),
-                        membership_hash: fire_membership_hash(
-                            requests.iter().map(|request| &request.logical_fire_id),
-                        ),
-                        dispatch_started_us,
-                        batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
-                        driver_started_us: driver_started_us.unwrap_or(dispatch_started_us),
-                        launch_returned_us: settled_us,
-                    };
-                    let snapshots = Self::fire_timing_snapshots(&requests);
-                    Self::emit_fire_timing(
-                        &snapshots,
-                        timing,
-                        false,
-                        settled_us,
-                        settled_us,
-                        &vec!["backend_missing"; snapshots.len()],
-                        batch_size,
-                        total_tokens,
-                    );
-                }
-                for request in &mut requests {
-                    Self::drop_request_credit(policy, request);
-                    request
-                        .completion
-                        .reject_unsubmitted("driver has no backend installed");
-                }
             }
         }
+        // Post to the driver lane and enter the run-ahead pipe immediately:
+        // the batch occupies a depth slot and its instances' in-flight
+        // counts (close gating) from POST, and the driver's verdict arrives
+        // as a `LaneLaunchDone` reply. Target epochs commit at ACCEPT, not
+        // here: an instance's epoch ledger must match the driver's launch
+        // acceptance order exactly (the completion settles when the
+        // instance slot's published count reaches its target, so a gap from
+        // a rejected launch would hang every later fire on the instance) —
+        // and lane replies arrive in post order, which IS the driver's
+        // acceptance order.
+        let membership_hash = if timing_enabled {
+            fire_membership_hash(requests.iter().map(|request| &request.logical_fire_id))
+        } else {
+            0
+        };
+        let wave_timing = dispatch_started_us.map(|dispatch_started_us| WaveTimingState {
+            // Filled in when the lane's reply carries the completion.
+            wave_id: 0,
+            membership_hash,
+            dispatch_started_us,
+            batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
+            driver_started_us: dispatch_started_us,
+            launch_returned_us: dispatch_started_us,
+        });
+        for request in &requests {
+            if let Some(instance) = instances.get_mut(&request.instance_id) {
+                instance.in_flight += 1;
+            }
+        }
+        *lane_token += 1;
+        let token = *lane_token;
+        in_flight_launches.push_back(PendingLaunchBatch {
+            state: LaunchState::Posted { token },
+            requests,
+            pipeline_epochs: Vec::new(),
+            started: Instant::now(),
+            batch_size,
+            total_tokens,
+            timing: wave_timing,
+        });
+        *lane_inflight += 1;
+        driver_lane.post(LaneRequest::Launch {
+            token,
+            submission: LaneLaunch(submission),
+        });
         true
     }
 
@@ -3170,8 +3496,23 @@ impl BatchScheduler {
     ) -> bool {
         let mut progress = false;
         while let Some(front) = in_flight_launches.front() {
-            let Some(result) = front.completion.check() else {
-                break;
+            // A lane-rejected launch retires like a wave: it entered the
+            // pipe (depth, credits, instance accounting) at post, so the
+            // common unwind below applies; only its requests' settlement
+            // differs (rejected, never submitted).
+            let launch_failure = match &front.state {
+                LaunchState::Posted { .. } => break,
+                LaunchState::Failed(message) => Some(message.clone()),
+                LaunchState::Accepted(_) => None,
+            };
+            let result = match &front.state {
+                LaunchState::Accepted(completion) => {
+                    let Some(result) = completion.check() else {
+                        break;
+                    };
+                    Some(result)
+                }
+                _ => None,
             };
             let retired = in_flight_launches.pop_front().expect("front batch exists");
             let native_complete_us = retired.timing.as_ref().map(|_| super::fire_timing_now_us());
@@ -3185,6 +3526,30 @@ impl BatchScheduler {
                     instance.in_flight = instance.in_flight.saturating_sub(1);
                 }
             }
+            if let Some(message) = launch_failure {
+                if let (Some(timing), Some(native_complete_us), Some(snapshots)) =
+                    (retired.timing, native_complete_us, timing_snapshots)
+                {
+                    let settled_us = super::fire_timing_now_us();
+                    Self::emit_fire_timing(
+                        &snapshots,
+                        timing,
+                        false,
+                        native_complete_us,
+                        settled_us,
+                        &vec!["launch_error"; snapshots.len()],
+                        retired.batch_size,
+                        retired.total_tokens,
+                    );
+                }
+                let message = format!("direct launch rejected: {message}");
+                for request in &retired.requests {
+                    request.completion.reject_unsubmitted(message.clone());
+                }
+                progress = true;
+                continue;
+            }
+            let result = result.expect("accepted batch carries a settled result");
             match result {
                 Ok(()) => {
                     for request in &retired.requests {
@@ -3449,7 +3814,12 @@ impl BatchScheduler {
             .unwrap_or("control operation");
         let Some(result) = in_flight_control
             .as_ref()
-            .and_then(|pending| pending.completion.check())
+            .and_then(|pending| match &pending.state {
+                // Still waiting for the lane's reply to install the driver
+                // completion (or clear the slot on rejection).
+                ControlSlotState::Posted { .. } => None,
+                ControlSlotState::Ready(completion) => completion.check(),
+            })
         else {
             return false;
         };
@@ -3517,6 +3887,146 @@ impl BatchScheduler {
         }
         *in_flight_control = None;
         true
+    }
+
+    /// Apply a driver-lane reply on the worker thread: fill in a posted
+    /// launch's verdict, commit a control's worker-map effects, or install an
+    /// async control's driver completion. Replies arrive in lane FIFO order.
+    fn apply_lane_reply(
+        reply: LaneReply,
+        lane_inflight: &mut u64,
+        in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
+        in_flight_control: &mut Option<PendingControl>,
+        instances: &mut HashMap<u64, TrackedInstance>,
+    ) {
+        *lane_inflight = lane_inflight.saturating_sub(1);
+        match reply {
+            LaneReply::LaunchDone {
+                token,
+                result,
+                driver_started_us,
+                launch_returned_us,
+            } => {
+                let Some(batch) = in_flight_launches.iter_mut().find(
+                    |batch| matches!(batch.state, LaunchState::Posted { token: t } if t == token),
+                ) else {
+                    // The batch can only leave the deque by retiring, and a
+                    // Posted batch never retires — a missing token is a bug.
+                    tracing::error!(token, "lane launch reply for an unknown batch");
+                    return;
+                };
+                match result {
+                    Ok(completion) => {
+                        // Commit target epochs AT ACCEPT: lane replies arrive
+                        // in post order — the driver's launch acceptance
+                        // order — so the per-instance ledger stays gapless
+                        // (a rejected launch commits nothing) and each
+                        // completion's target matches the ordinal the
+                        // instance slot will publish.
+                        for request in &batch.requests {
+                            if let Some(instance) = instances.get_mut(&request.instance_id) {
+                                let epoch = instance.next_target_epoch;
+                                request.completion.commit_target_epoch(epoch);
+                                instance.next_target_epoch = epoch + 1;
+                            }
+                        }
+                        if let Some(timing) = batch.timing.as_mut() {
+                            timing.wave_id = completion.wait_id();
+                            if let Some(at) = driver_started_us {
+                                timing.driver_started_us = at;
+                            }
+                            if let Some(at) = launch_returned_us {
+                                timing.launch_returned_us = at;
+                            }
+                        }
+                        batch.state = LaunchState::Accepted(completion);
+                    }
+                    Err(message) => {
+                        if let (Some(timing), Some(at)) =
+                            (batch.timing.as_mut(), launch_returned_us)
+                        {
+                            timing.launch_returned_us = at;
+                            if let Some(started) = driver_started_us {
+                                timing.driver_started_us = started;
+                            }
+                        }
+                        batch.state = LaunchState::Failed(message);
+                    }
+                }
+            }
+            LaneReply::ControlDone { token, commit } => match commit {
+                LaneCommit::None => {}
+                LaneCommit::BindInstance { bound, respond } => {
+                    if instances.contains_key(&bound.instance_id) {
+                        // Practically unreachable: driver-assigned ids are
+                        // unique and requested ids are pre-checked at post
+                        // (a guest awaits its bind response before it could
+                        // reuse an id). Refuse loudly; the legit instance in
+                        // the map stays untouched.
+                        tracing::error!(
+                            instance_id = bound.instance_id,
+                            "bind committed an already-bound instance id"
+                        );
+                        let error =
+                            anyhow!("instance {} is already bound", bound.instance_id);
+                        match respond {
+                            BindRespond::Bind(response) => {
+                                let _ = response.send(Err(error));
+                            }
+                            BindRespond::ChannelsBind { response, .. } => {
+                                let _ = response.send(Err(error));
+                            }
+                        }
+                        return;
+                    }
+                    let instance_id = bound.instance_id;
+                    instances.insert(instance_id, TrackedInstance::from_bound(&bound));
+                    // Respond AFTER the insert: launch admission reads
+                    // `instances` on this thread, so the guest's first fire
+                    // (sent only after this response) is always admissible.
+                    match respond {
+                        BindRespond::Bind(response) => {
+                            let _ = response.send(Ok(bound));
+                        }
+                        BindRespond::ChannelsBind {
+                            registered,
+                            program_id,
+                            response,
+                        } => {
+                            let _ = response.send(Ok((registered, program_id, bound)));
+                        }
+                    }
+                }
+                LaneCommit::CloseInstance { id, response } => {
+                    if let Some(instance) = instances.remove(&id) {
+                        instance.close_wait_slots();
+                    }
+                    let _ = response.send(Ok(()));
+                }
+                LaneCommit::AsyncControl { result } => {
+                    let holds_token = in_flight_control.as_ref().is_some_and(
+                        |control| matches!(control.state, ControlSlotState::Posted { token: t } if t == token),
+                    );
+                    if !holds_token {
+                        tracing::error!(
+                            token,
+                            "lane async-control reply without a matching control slot"
+                        );
+                        return;
+                    }
+                    match result {
+                        Ok(completion) => {
+                            if let Some(control) = in_flight_control.as_mut() {
+                                control.state = ControlSlotState::Ready(completion);
+                            }
+                        }
+                        // The lane already rejected/resolved the control's
+                        // completions; the slot just frees.
+                        Err(_) => *in_flight_control = None,
+                    }
+                }
+            },
+        }
     }
 
     fn shutdown_instances(
@@ -3660,6 +4170,50 @@ mod tests {
         )
     }
 
+    /// Test lane over a driverless backend plus the reply stream the worker
+    /// loop would normally drain.
+    fn test_lane(
+        driver: Option<DriverBackend>,
+    ) -> (DriverLane, crossbeam::channel::Receiver<SchedulerItem>) {
+        let (reply_tx, reply_rx) = crossbeam::channel::unbounded();
+        let lane = DriverLane::spawn(
+            usize::MAX,
+            driver,
+            reply_tx,
+            Arc::new(SchedulerStats::default()),
+        );
+        (lane, reply_rx)
+    }
+
+    /// Wait for the next lane reply and apply it — the synchronization point
+    /// direct-dispatch tests need before asserting on worker state.
+    fn pump_lane_reply(
+        reply_rx: &crossbeam::channel::Receiver<SchedulerItem>,
+        lane_inflight: &mut u64,
+        in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
+        in_flight_control: &mut Option<PendingControl>,
+        instances: &mut HashMap<u64, TrackedInstance>,
+    ) {
+        loop {
+            match reply_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("lane reply")
+            {
+                SchedulerItem::Lane(reply) => {
+                    BatchScheduler::apply_lane_reply(
+                        reply,
+                        lane_inflight,
+                        in_flight_launches,
+                        in_flight_control,
+                        instances,
+                    );
+                    return;
+                }
+                _ => continue,
+            }
+        }
+    }
+
     fn dispatch_test_preparations(
         pending: &mut VecDeque<QueuedItem>,
         preparation_tx: &crossbeam::channel::Sender<PendingRequest>,
@@ -3670,9 +4224,10 @@ mod tests {
             max_forward_tokens: 64,
             max_page_refs: 64,
         };
-        let mut driver = None;
+        let (lane, _lane_rx) = test_lane(None);
+        let mut lane_inflight = 0u64;
+        let mut lane_token = 0u64;
         let mut instances = HashMap::new();
-        let mut channels = HashSet::new();
         let mut blocked_preparations = VecDeque::new();
         let frozen_pipelines = HashSet::new();
         let mut in_flight_launches = VecDeque::new();
@@ -3680,9 +4235,10 @@ mod tests {
         let stats = Arc::new(SchedulerStats::default());
         let mut policy = quorum::WaitAllPolicy::new(limits.max_forward_requests, None);
         BatchScheduler::dispatch_ready_items(
-            &mut driver,
+            &lane,
+            &mut lane_inflight,
+            &mut lane_token,
             &mut instances,
-            &mut channels,
             pending,
             &mut blocked_preparations,
             &frozen_pipelines,
@@ -5327,9 +5883,10 @@ mod tests {
                 response: tx_b,
             },
         ]);
-        let mut driver: Option<DriverBackend> = None;
+        let (lane, _lane_rx) = test_lane(None);
+        let mut lane_inflight = 0u64;
+        let mut lane_token = 0u64;
         let mut instances = HashMap::new();
-        let mut channels = HashSet::new();
         let mut blocked_preparations = VecDeque::new();
         let frozen_pipelines = HashSet::new();
         let mut in_flight_launches = VecDeque::new();
@@ -5345,9 +5902,10 @@ mod tests {
         let mut policy = quorum::WaitAllPolicy::new(limits.max_forward_requests, None);
 
         let (progress, _) = BatchScheduler::dispatch_ready_items(
-            &mut driver,
+            &lane,
+            &mut lane_inflight,
+            &mut lane_token,
             &mut instances,
-            &mut channels,
             &mut pending,
             &mut blocked_preparations,
             &frozen_pipelines,
@@ -6167,7 +6725,9 @@ mod tests {
         policy.on_pipeline_join(Some(pid));
 
         let mut pending = VecDeque::from([QueuedItem::Launch(request)]);
-        let mut driver: Option<DriverBackend> = None;
+        let (lane, _lane_rx) = test_lane(None);
+        let mut lane_inflight = 0u64;
+        let mut lane_token = 0u64;
         let mut instances = HashMap::new();
         let mut in_flight_launches = VecDeque::new();
         let limits = SchedulerLimits {
@@ -6178,7 +6738,9 @@ mod tests {
         let stats = Arc::new(SchedulerStats::default());
 
         assert!(BatchScheduler::dispatch_launch_batch(
-            &mut driver,
+            &lane,
+            &mut lane_inflight,
+            &mut lane_token,
             &mut instances,
             &mut pending,
             &mut in_flight_launches,
