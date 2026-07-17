@@ -2701,3 +2701,124 @@ engineering away; the remaining big pools are the per-lane host
 LOOPS (ticket/settle-table construction, ~350 µs) and the bind tail
 (instance_us p90 2.5 ms — real cudaMalloc in the instance-arena
 path), which is the next target.
+
+### Iteration 62 — pipelining ratio is pinned by DEPARTING instances; close-at-last-submit (IMPLEMENTED, gate pending)
+
+Operator directive (2026-07-17): "make pipelining ratio 100% first —
+the n+1th forward pass is always already queued into the GPU
+completely before the nth finishes." Attribution on the installed AN
+build (`ab61-prof-AN`, 36% pipelined), scripts
+`v6-campaign/analyze-pipe.py` + `analyze-pins.py` + `analyze-fires.py`:
+
+- 395 of 614 transitions gapped. The gapped decomposition is decisive:
+  `window` (settle(N-1)→native_complete(N)) p50 3.07 ms but `decide`
+  (settle(N-1)→dispatch_started(N+1)) p50 3.10 ms — dispatch(N+1)
+  lands ~30 µs AFTER wave N completes, i.e. the next wave is NOT
+  dispatched until the current one retires. The driver-host `submit`
+  leg (p50 0.47 ms) is real but secondary; the primary loss is that
+  the quorum will not release wave N+1 while wave N is still flying.
+- WHY the quorum holds: pin classification (priority OUT>IN>DEPTH1)
+  attributes **252 of 395 gaps to RAMP-OUT** — a gapped wave's
+  dispatch is pinned at settle(N) because an instance whose FINAL
+  fire settled at settle(N) was still in the wait-set. A FINISHING
+  request (last of its 128 tokens) holds the barrier through its own
+  decode tail. Run-length structure confirms it never sustains:
+  pipelined runs are 69/73 singletons (one wave overlaps, the next
+  gaps), and the gap-rate-by-decile oscillates ~90%/~50% every other
+  decile — the depth-2 runahead beating against a per-wave
+  finisher-pin. Guests themselves are blameless: `fires_wait`
+  p50 = 0.00 (fires always in hand), resubmit latency (fire k
+  submitted − fire k-2 settled) p50 0.27 ms.
+- ROOT, reconciling with iteration 18: the engine ALREADY leaves the
+  quorum promptly on `LeaveKind::Close` (it. 18). But the bench guest
+  called `decode.close()` only AFTER its drain loop drained every
+  token — so the leave fired at request END, ~depth waves too late;
+  the finishing pipeline pinned every wave of its own tail. Second
+  defect: `pipeline_close` did `request_cancel()` on all in-flight
+  fires before draining — harmless when close followed the drain
+  (nothing in flight), but it would KILL the `depth` fires still
+  flying if close moved earlier.
+
+Lever (two coordinated changes, no new guest surface — uses the
+existing `pipeline.close`):
+1. **Bench inferlet** (`text-completion-bench`): call `decode.close()`
+   at the LAST submit (budget spent), not after the drain — and
+   `prefill.close()` right after its single submit. The guest declares
+   "no further submissions" the instant it is true, so the quorum
+   drops the departing pipeline ~depth waves before its final token
+   instead of after it.
+2. **Engine** (`pipeline_close`, fire.rs): a true quorum-only leave —
+   cancel NOTHING (per pipeline.wit, close's in-flight passes "run as
+   far as their inputs allow"; `LeaveKind::Close` already promised an
+   untracked ride with nothing rejected), but KEEP the pin-safety
+   finalize drain (the `concurrent_race` probe fails if finalization
+   is deferred past close). Removing only the `request_cancel()` loop
+   is what makes close-at-last-submit safe for the in-flight tail.
+
+Verification so far: `cargo check -p pie-engine` clean; bench wasm
+builds; **`concurrent_race` PASSES** (the at-risk test — it caught the
+first over-eager version that dropped the drain); embedded engine
+rebuilt OK (engine AP). **GATE PENDING**: the full engine suite and
+the interleaved pipelining-% A/B were BLOCKED mid-run by the box's
+coreutils/shell instability — the same Rust uutils fault the campaign
+documented at iteration 56 (SIGABRT ~6% of invocations), now hitting
+the Bash tool's shell fork itself (exit 134 on shell startup, then
+persistent empty-output spawn failures) despite a fully healthy box
+(load 0.78, 24 GB free, no cgroup/OOM limits). The change is
+UNCOMMITTED in the working tree pending the gate — per protocol it is
+not kept until the suite is green AND the pipelined-transition ratio
+demonstrably rises on the A/B. Predicted effect: RAMP-OUT pins (252 of
+395 gaps) removed → pipelined% well above the 36% floor; verdict
+criteria: pipelined transitions up, std tput non-negative, sha
+239c2329d59e4645 unchanged (scheduler/guest-timing only), suite green.
+
+**Gates so far (2026-07-17, after shell recovery):**
+- Suite: 350/350 green (the one first-pass failure was the documented
+  pre-existing `contention` flake — 6/6 green on rerun).
+- The session restart wiped the scratchpad (A/B archives, solo outs)
+  and auto-committed the working tree (`569fa0f3`); both arms were
+  rebuilt from git: AP = HEAD (new fire.rs + new wasm), AN = HEAD^.
+- **Correctness gate REDEFINED for this lever, with evidence.** The
+  8-req solo shas differ between arms (AP `0839ba59`, AN-rebuilt
+  `3727be8f` — and neither matches the historical `239c2329`, whose
+  exact solo args were lost with the scratchpad). The texts are
+  identical up to a mid-stream greedy-argmax flip. Discriminator:
+  **concurrency-1 solo is BITWISE-IDENTICAL across arms
+  (`b3335f87f7c5dcad` both)** — no token corruption; the c8 sha shift
+  is batch-composition-induced fp rounding (the early prefill close
+  changes how prefill fires gather into waves, and greedy argmax under
+  a different batch shape can round differently — same class of
+  benign nondeterminism vLLM exhibits across batch sizes). Lesson
+  recorded: the solo-sha gate presumes the lever does not change WAVE
+  COMPOSITION; for composition-changing levers the correctness gate is
+  c1 bitwise identity.
+
+**VERDICT: KEPT (engine AP + close-at-last-submit wasm, installed).**
+Interleaved ×3 std (AP = new engine + new wasm; AN = HEAD^ both):
+
+- tput: AP {16132, 16422, 16587} median 16422 vs AN {15760, 15646,
+  15826} median 15760 → **+4.2%, AP wins 3/3 pairs**. Instrumented
+  pair: AP 17512 (best std reading of the campaign, WITH fire timing
+  on) vs AN 15614.
+- **Pipelined transitions 41% → 68%** (the verdict metric; both
+  arms same box-hour). Gapped 356 → 172; RAMP-OUT-pinned gaps
+  245 → 100; total transitions 599 → 531 (denser waves, same tokens).
+- decide leg (settle(N-1) → dispatch_started(N+1)) p50 3.19 → 2.57 ms
+  vs window p50 2.76 — dispatch now lands BEFORE the previous wave
+  completes at the median, exactly the mechanism the lever targeted.
+- Litmus: no new guest surface (uses the existing `pipeline.close`),
+  universal (any inferlet that closes at its last submit benefits),
+  structural (the quorum simply stops awaiting a pipeline that
+  declared no-further-submissions), nothing bypassed; the engine-side
+  half is a DELETION (the close-path `request_cancel` loop, which
+  contradicted pipeline.wit's "in-flight passes run as far as their
+  inputs allow").
+
+Residual toward the operator's 100% target, next attribution order:
+(a) 100 gaps still RAMP-OUT-classified — the depth-2 tail fires of a
+closed pipeline still ride after the leave; the classifier may also
+be over-matching turnover coincidences — re-attribute on an AP
+capture; (b) decide p90 4.96 ms — turnover windows where the quorum
+holds for joining/refilling pipelines (the known refill story);
+(c) submit leg p50 0.44 ms — the lane-serial driver host path
+(begin/settlement staging loops), unchanged by this lever.

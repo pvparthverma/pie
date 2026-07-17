@@ -1257,17 +1257,23 @@ pub async fn pipeline_close<C: FireContext>(ctx: &mut C, this: Resource<Pipeline
         ctx.process_id(),
         crate::scheduler::worker::LeaveKind::Close,
     );
-    // Signal no further submissions: drain the pipeline's in-flight FIFO so
-    // its fires' prepared KV/RS writes (snapshot pins) finalize before the
-    // pipeline goes away (the pin-safety drain follows the FIFO — W3.1).
+    // Per pipeline.wit, close's in-flight passes "run as far as their inputs
+    // allow" — and LeaveKind::Close promises them an untracked ride with
+    // nothing rejected. So close cancels NOTHING: a guest may close at its
+    // LAST submit (the moment "no further submissions" becomes true) while
+    // tail fires are still queued, then take their outputs after close
+    // returns. The pin-safety drain (W3.1) stays: each fire's prepared
+    // KV/RS writes must finalize before close returns — the pipeline's
+    // effects are settled state to whatever the guest does next (the
+    // concurrent_race probe catches finalization deferred past close). A
+    // close whose remaining passes are input-starved blocks until the guest
+    // side that owed the inputs is torn down; abandoning mid-flight is
+    // `pipeline_drop`'s job (cancel + drain), not close's.
     let fires = ctx.resources().get(&this).ok().map(|pipeline| {
         pipeline.scope.close();
         pipeline.fires.clone()
     });
     if let Some(fires) = fires {
-        for fire in fires.lock().unwrap().iter() {
-            fire.request_cancel();
-        }
         loop {
             let fire = fires.lock().unwrap().pop_front();
             match fire {

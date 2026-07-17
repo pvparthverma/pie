@@ -227,13 +227,17 @@ async fn run_one(
     fwd_p
         .submit(&prefill)
         .map_err(|e| format!("prefill submit: {e}"))?;
+    // This pipeline's submissions end at the one fire above — close NOW so
+    // the wave barrier stops awaiting this process while the fire flies
+    // (pipeline.wit: close's in-flight passes run as far as their inputs
+    // allow; the channel takes below read their completed outputs).
+    prefill.close();
     step(&mut prologue_us, input.report_timing); // [4] build_submit
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
 
     let ttft_us = input
         .report_timing
@@ -290,6 +294,14 @@ async fn run_one(
             submitted += 1;
             in_flight += 1;
         }
+        // Close at the LAST submit, not after the drain: the guest knows
+        // "no further submissions" the moment the budget is spent, and
+        // holding the signal through the tail drain makes the wave barrier
+        // await a pipeline that will never submit again — pinning every
+        // wave a finishing request overlaps.
+        if submitted == budget {
+            decode.close();
+        }
         while in_flight > 0 {
             let t = out
                 .take()
@@ -322,9 +334,16 @@ async fn run_one(
                     .map_err(|e| format!("decode submit: {e}"))?;
                 submitted += 1;
                 in_flight += 1;
+                if submitted == budget {
+                    decode.close();
+                }
             }
         }
-        decode.close();
+        if submitted < budget {
+            // Stop-token exit: the budget was never spent, so the in-loop
+            // close never ran.
+            decode.close();
+        }
     }
 
     Ok(RunResult {
