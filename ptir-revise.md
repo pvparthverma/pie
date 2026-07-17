@@ -2247,7 +2247,17 @@ graph-capture architecture (forward_graph.hpp constraints 1–3):
    program identity in a cache key — a forbidden pattern (and
    exactly the reuse fragmentation the operator's constraint
    names). The argmax roofline (35 → 19 µs) proceeds as plain
-   kernel work instead.
+   kernel work instead. Scoped for next session:
+   `ptir_parallel_argmax` (fused_codegen.hpp:923) loops rows
+   SEQUENTIALLY inside one block (warp-shuffle chunks + log
+   reduce); whether the region launches one block or partitions
+   rows decides the fix shape (row-parallel blocks with a
+   two-stage segmented reduce, ties broken by lowest index to keep
+   outputs bit-identical). First step: dump the emitted source +
+   launch config for the two hot fused regions (38.3 µs and
+   29.7 µs, 496 instances each) and identify which contains the
+   argmax; any emitted-source change bumps
+   kCudaGeneratedEmitterVersion (→19).
 3. Tail pipelining (mean-gap − p50-gap ≈ 300 µs/wave): the
    wake-burst contention item — lane reply batching or a
    graph-side wait primitive (enqueue N+1's graph gated on a device
