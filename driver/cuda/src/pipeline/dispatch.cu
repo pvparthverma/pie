@@ -1031,6 +1031,15 @@ struct Dispatch::Impl {
     FixedDecodeUploadArena fixed_decode_upload;
     DecodeEnvelopeUploadArena decode_envelope_upload;
     std::vector<cudaEvent_t> available_publish_events;
+    // One publication-ordering point per WAVE instead of one per instance:
+    // every wave's channel publications ride the same callback stream, so a
+    // single event recorded after the wave's publication enqueue subsumes
+    // all per-instance ordering (the driver lane serializes launches, so a
+    // later wave's wait always observes the intended record). Per-instance
+    // `publish_done` remains only for the bind-time seed upload (a
+    // different stream), consumed at the instance's first completed wave.
+    cudaEvent_t publications_done = nullptr;
+    bool publications_recorded = false;
     std::vector<BoundInstance::CommitSnapshot> available_commit_snapshots;
     std::vector<std::unique_ptr<NotifyContext>> settlement_arenas;
     std::mutex settlement_mutex;
@@ -1952,6 +1961,10 @@ Dispatch::~Dispatch() {
         CUDA_CHECK(cudaStreamDestroy(impl_->output_copy_stream));
         impl_->output_copy_stream = nullptr;
     }
+    if (impl_->publications_done != nullptr) {
+        CUDA_CHECK(cudaEventDestroy(impl_->publications_done));
+        impl_->publications_done = nullptr;
+    }
 }
 
 namespace {
@@ -2085,6 +2098,11 @@ void close_bound_instance(
             CUDA_CHECK(cudaEventDestroy(it->second.publish_done));
         }
         it->second.publish_done = nullptr;
+    }
+    // After an instance's first completed wave its publications are ordered
+    // by the shared per-wave event; a close must not outrun them.
+    if (s.publications_recorded) {
+        CUDA_CHECK(cudaEventSynchronize(s.publications_done));
     }
     for (BoundInstance::CommitSnapshot& snapshot :
          it->second.commit_snapshots) {
@@ -3122,6 +3140,13 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     state.lanes.reserve(count);
     state.ticket_staging.reserve(view.channel_expected_head.size());
     state.pull_staging.reserve(count);
+    // ONE publication-ordering wait for the whole wave (see
+    // `Impl::publications_done`): the previous wave's publications all rode
+    // the callback stream, so this single wait replaces the per-instance
+    // event waits that used to cost ~2 host API calls per lane per wave.
+    if (impl_->publications_recorded) {
+        CUDA_CHECK(cudaStreamWaitEvent(stream, impl_->publications_done, 0));
+    }
     for (std::size_t program = 0; program < count; ++program) {
         const std::uint64_t instance_id =
             view.ptir_program_instances.data()[program];
@@ -3149,8 +3174,13 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
             throw std::runtime_error("PTIR launch has no compiler region plans");
         }
         lane->phase_plans = &bound.phase_plans;
-        ensure_event(&bound.publish_done);
-        CUDA_CHECK(cudaStreamWaitEvent(stream, bound.publish_done, 0));
+        // Per-instance ordering survives only for the bind-time seed
+        // upload (recorded on the seed copy stream); after the instance's
+        // first completed wave the event is retired and the shared
+        // `publications_done` wait above carries the ordering.
+        if (bound.publish_done != nullptr) {
+            CUDA_CHECK(cudaStreamWaitEvent(stream, bound.publish_done, 0));
+        }
         const std::uint32_t initial_commit =
             instance_occurrence == 0 ? 1u : 0u;
         lane->tickets =
@@ -3696,14 +3726,32 @@ bool Dispatch::finish(
     for (std::uint64_t instance_id : state.touched_instances) {
         auto found = impl_->instances.find(instance_id);
         if (found != impl_->instances.end()) {
-            CUDA_CHECK(cudaEventRecord(
-                found->second.publish_done, callback_stream));
+            // The instance's bind-time seed event is consumed: from here
+            // its publication ordering rides the shared per-wave event
+            // below. (Retire to the pool; close handles a null event.)
+            if (found->second.publish_done != nullptr) {
+                if (impl_->available_publish_events.size() <
+                    Impl::kMaxRetainedInstanceResources) {
+                    impl_->available_publish_events.push_back(
+                        found->second.publish_done);
+                } else {
+                    CUDA_CHECK(cudaEventDestroy(
+                        found->second.publish_done));
+                }
+                found->second.publish_done = nullptr;
+            }
             notify->callback_fences.push_back(
                 found->second.callback_fence);
             found->second.callback_fence->pending.fetch_add(
                 1, std::memory_order_acq_rel);
         }
     }
+    // ONE publication-ordering record for the whole wave (replaces the
+    // per-instance records): callback_stream has already been joined with
+    // the copy stream above, so this point covers every publication.
+    ensure_event(&impl_->publications_done);
+    CUDA_CHECK(cudaEventRecord(impl_->publications_done, callback_stream));
+    impl_->publications_recorded = true;
     const cudaError_t callback_status = cudaLaunchHostFunc(
         settlement_stream, notify_runtime_callback, notify);
     if (callback_status != cudaSuccess) {
@@ -3756,6 +3804,15 @@ void Dispatch::abort(
             lane->bound->publish_done != nullptr) {
             cudaEventRecord(lane->bound->publish_done, stream);
         }
+    }
+    // Instances whose seed events were already retired order through the
+    // shared per-wave event; re-arm it on the abort stream so a retried
+    // fire also orders after this cleanup. The abort stream waited on the
+    // previous record at begin, so this point transitively covers it.
+    if (state.owner != nullptr &&
+        state.owner->publications_done != nullptr) {
+        cudaEventRecord(state.owner->publications_done, stream);
+        state.owner->publications_recorded = true;
     }
     if (state.device_tickets != nullptr) {
         cudaFreeAsync(state.device_tickets, stream);
