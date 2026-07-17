@@ -2822,3 +2822,56 @@ capture; (b) decide p90 4.96 ms — turnover windows where the quorum
 holds for joining/refilling pipelines (the known refill story);
 (c) submit leg p50 0.44 ms — the lane-serial driver host path
 (begin/settlement staging loops), unchanged by this lever.
+
+### Iteration 63 — OPERATOR REDEFINES THE SHAPE: unlimited active batch
+
+Operator directive (2026-07-17): "the active batch size (wait set
+size) should be unlimited" — the 64-slot admission cap was a harness
+choice mirroring vLLM's c64 config, not pie's architecture. The
+harness already supports it (`--concurrency 0` → no admission cap;
+vllm_bench maps the same flag to `max_num_seqs = num_requests`), the
+driver's structural wave cap is 256 (`max_forward_requests`, caps
+table context.cpp:588), decode lanes ≤ 512, KV needs ~2,830 pages →
+`--kv-pages 8192`. All 256 inferlets admitted at t=0: ONE ramp-in,
+ONE ramp-out, zero mid-run membership churn.
+
+First readings (engine AP + close-at-last-submit wasm, 3 interleaved
+pairs + 1 instrumented pie run):
+
+| run | pie c0 | vLLM c0 (max_num_seqs=256) |
+|---|---|---|
+| 1 | 24,865 | 33,195 |
+| 2 | 23,963 | 33,295 |
+| 3 | 24,133 | 33,214 |
+
+- pie 16.4k → **24.1k median (+47%)**; instrumented run 25,597.
+  ITL p50 7.66 ms (~177-token waves), TTFT p50 113 ms (everyone
+  prefills at once), ITL p99 30 ms (ramp phase).
+- vLLM 18.7k → **33.2k (+78%, ±0.15%)**. Ratio: **72.7%** — the
+  unlimited shape helps vLLM MORE, and gate 1's fight moves to a new
+  front.
+- **The deficit is STILL the between-wave gap, with bigger stakes.**
+  The instrumented c0 capture: executing waves cost 4.82 ms p50 for
+  ~177 tokens = **27 µs/token — still faster than vLLM's ~30 µs/token
+  step** (256 tok / 7.7 ms). But pipelined transitions are only 41%
+  at c0, gap p50 1.92 ms, and decide (settle(N-1) →
+  dispatch_started(N+1)) p50 5.16 ms now EXCEEDS the 4.82 ms window —
+  the retire→dispatch host chain takes longer than the wave itself.
+  Arithmetic: at 100% pipelining pie ≈ 177 tok / 4.82 ms ≈ **36.7k >
+  vLLM's 33.2k** — the operator's 100%-pipelining directive is
+  exactly the gate-1 winner on this shape too.
+- The driver submit leg grew 0.44 → 1.81 ms p50 (per-lane host
+  staging loops × 256 lanes) — the lane-serial host path is no longer
+  a small pool; it is a first-class lever again.
+
+Attribution queue for iteration 64 (before any lever): decompose the
+5.16 ms decide on the c0 capture — candidate costs, in rank order:
+(a) retire-side host processing scaling with lane count (256
+settlements, publish copies, completions, guest wakes per wave, all
+serial on the worker/lane threads); (b) quorum re-gather across 256
+pipelines per logical wave (finish_logical_wave + 256 credit
+consumptions); (c) wake-burst contention (256 guests wake per wave —
+the iteration-46 run-queue story at 4× the herd size). Then the
+levers: slim/parallelize the per-lane retire+submit host loops, and
+make dispatch structural (post wave N+1 at wave N's post, not at
+N-1's retire).
