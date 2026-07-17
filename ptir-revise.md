@@ -2413,10 +2413,26 @@ whatever died there: it is scoped to loop-carried passes (the
 structure the PTIR device loop already guarantees), expressed as
 SDK intent, and cancellable.
 
-OPERATOR DECISION NEEDED: this adds SDK surface (a chain/auto-
-resubmit hint on loop-carried ForwardPass) and changes the
-submission contract for that case. Design is ready for review;
-implementation is a full session.
+SCOPED AGAINST THE CODE (revised, much smaller than feared):
+- The guest's decode loop already re-submits the SAME ForwardPass
+  object with zero per-iteration state (device-side cursor,
+  device-side tok_in loop) and consumes results via the OUT
+  CHANNEL — per-fire completions are never awaited in the loop. No
+  result-contract change.
+- Flow control already exists DEVICE-SIDE: the epilogue's ChanPut
+  against the capacity=depth out channel backpressures with the
+  RETRY outcome. The chain paces itself.
+- The re-arm is the RETRY machinery's sibling: retire's Committed
+  arm re-queues the request (queue_attempt + credit re-publish,
+  both existing) when chain_remaining > 1 — retry re-queues
+  without published effects; chain re-queues after them.
+- Total surface: one chain-count field on submit (WIT + SDK method
+  `submit_n`), `PendingRequest.chain_remaining`, one retire arm.
+  Estimate revised from "full session" to hours.
+
+OPERATOR DECISION NEEDED (unchanged in kind, smaller in size): the
+chain-count submit field is new SDK/WIT surface. Everything else
+rides existing semantics.
 
 **INCIDENT — CLOSED, pie exonerated.** The checkpoint-5 "AH
 SIGSEGV" and both crashes in the 30-run hunt (2/30, one pfx one
