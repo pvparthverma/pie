@@ -1902,6 +1902,7 @@ pool converges on the workload's shape classes and registration
 becomes allocation-free.
 
 **Verdict: KEPT (engine AD) on the attributed metric; tput null.**
+(See iteration 45 for the checkpoint that followed.)
 Instrumented pfx: cell_grew by run-quintile **98 % → 32 % → 27 % →
 5 % → 0 %** (the pool converges exactly as designed; the whole-run
 32 % average is warm-up minting, and fresh_words hits 0 from
@@ -1917,3 +1918,31 @@ does strictly less work (allocation-free steady state), and the
 change is a pure choice among free slots. `close_instance`'s own
 p99 3.3 ms tail (instance-close frees) is untouched — a separate
 site for a later lever if the worker-occupancy theme continues.
+
+### Iteration 45 — checkpoint 4 (engine AD: grace + presence + slot-fit)
+
+| gate / shape | pie (3) | vLLM (3) | verdict |
+|---|---|---|---|
+| 1: std tput | 16,892 / 16,973 / 16,836 | 18,642 / 18,756 / 18,693 | **90.4 % median, band 90.1–90.5** |
+| 2: TTFT p95 std | 1,510–1,533 ms | 1,291–1,303 ms | 1.17× (tracks tput) |
+| 3: prefix | 12,597 / 12,979 / 11,778 | 13,671 / 13,629 / 13,548 | 92.4 % median |
+| 4: mixed | 11,153 / 11,125 / 11,266 | 10,626 / 10,691 / 10,686 | **WON 3/3 (15/15 cumulative)** |
+| 5: ITL p50 std | 3.00–3.04 | 3.18–3.19 | **WON** |
+| 5: ITL p99 std | 10.6–11.4 ms | 3.9–5.9 ms | ~2.3× |
+
+Stragglers: std 0/0/0, mixed 0/0/0 (grace holding); prefix 22/1/25
+(one run hit a SINGLE demotion — the pause tail is now borderline).
+The headline is the VARIANCE: gate 1's band collapsed from 86–93 %
+(ckpt3) to **90.1–90.5 %** — three runs within 0.8 % of each other,
+the campaign's tightest, and the highest median. Prefix improved
+90.8 → 92.4 %. Reading: grace killed the demotion-decoherence tail
+and slot-fit removed the turnover allocator stalls, so run-to-run
+outcomes stopped depending on which run tripped a storm. ITL p99
+also firmed (10.6–11.4 vs 11.2–13.0). Remaining gate-1 gap ≈ 9.6 %
+≈ ~330 ms/run: turnover refill (feed-the-refill design — operator
+question still open), close_instance tail, argmax roofline,
+epilogue-in-graph (conditional per the operator's reusability
+constraint). Gate-5 p99 remains the synchronized host-pause tail —
+next attribution: the in-process client interference question needs
+the `pie serve` config adapter (the CLI's 3-role toml) to test
+process isolation.
