@@ -1633,3 +1633,26 @@ budget-deferral (medium; deletes iteration-35/37 machinery);
 (c) per-lane mask composition (larger, driver). End-state: cohort =
 batch always, window = anti-hang fallback only, zero stragglers by
 construction on every shape.
+
+### Iteration 39 — pipelining audit (operator question)
+
+Is the next wave fully enqueued before the previous completes?
+Measured (launch_returned(N+1) vs native_complete(N), steady pairs):
+
+| build | pipelined | margin p50 | total GPU idle/run |
+|---|---|---|---|
+| depth 3 (N) | 82.8 % | 3.91 ms | 321 ms |
+| depth 3 (M3) | 82.9 % | 3.68 ms | 286 ms |
+| depth 2 (U) | 81.1 % | 0.39 ms | 358 ms |
+
+Verdict: steady-state pipelining WORKS at both depths (depth 2's
+margin is thin but does not starve more — the depth-2 directive
+stands). The ~18 % starved transitions are DEPTH-INDEPENDENT: they
+are the cohort-turnover vacuum, where the GPU idles because the
+BARRIER holds waves while the refilling cohort converges —
+286–358 ms/run ≈ the entire remaining gate-1 deficit (~15 %),
+now expressed as one number. Pipelining cannot enqueue work the
+quorum has not released. The cure is exactly the ratified model:
+submission=presence composes refill prefills immediately;
+pass-splitting chunking bounds those waves. The ~350 ms is the
+measured prize for work items (a)+(b).
