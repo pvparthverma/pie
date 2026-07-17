@@ -1962,8 +1962,35 @@ demotion residual). Three eliminations and a conviction:
   spawn_blocking) — the thread count is the tokio pool (32 workers)
   plus driver/client threads. The iteration-30 "worker-pool sizing"
   null was judged on TPUT; the tail metric was never measured.
-  A/B in flight: worker_threads 32/16/8 on pfx, metric = ITL p99 +
-  demotions with tput as guard.
+
+**Worker-count verdict: NULL — and the real finding is the box.**
+The first probe (worker_threads 8) looked like a winner (+8 % pfx
+tput, max ITL halved, fewer demotions) — on a box that had been
+benching for ~6 hours. The 3-pair verification on a RECOVERED box:
+pfx dead even (w8 13,302 med vs w32 13,462), w32's demotions
+BETTER (0/0/2 vs 7/10/14), std w8 medians +3.4 % but with
+demotions appearing (1/0/1 vs 0/0/0) — fewer workers slightly
+starve guests at the margin, as theory predicts cuts both ways.
+No default change; the knob stays a knob.
+
+What the verification run actually revealed:
+1. **The pause tail scales with box stress, not just pie's code.**
+   The same engine (AD, default config) that showed 22–80 prefix
+   demotions during the stressed afternoon shows **0/0/2** on the
+   recovered box. The zero-straggler gate on prefix effectively
+   HOLDS under healthy conditions; the residual is thermal/load
+   coupling amplifying the wake-burst contention (which remains
+   the structural cause — 3–4 core-s/s of run-queue wait even when
+   healthy enough to score well).
+2. **Gate-3 near-parity: pfx 13,443 / 13,462 / 13,589 vs vLLM's
+   all-day band 13,548–13,671 = 98.5–99.5 %** — the campaign's
+   best prefix readings, at default config. (vLLM's variance is
+   ±0.3 %, so its band is trustworthy without fresh interleaves;
+   a formal interleaved gate-3 round should still confirm.)
+3. Checkpoint absolute numbers carry the box state of their hour —
+   another reason the interleaved-pairs discipline is the only
+   trustworthy comparison, and checkpoints late in a long bench
+   day underread.
 The headline is the VARIANCE: gate 1's band collapsed from 86–93 %
 (ckpt3) to **90.1–90.5 %** — three runs within 0.8 % of each other,
 the campaign's tightest, and the highest median. Prefix improved
