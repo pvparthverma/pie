@@ -1488,3 +1488,25 @@ population (chunking decision). EOS-hold aggregate cost ≈ 7 × 6 ms
 across 64 lanes ≈ noise; the optional literal-zero refinement
 (inferlet closes right after its FINAL submit — natural API idiom)
 is recorded but not landed: no gate would move.
+
+### Iteration 34 — checkpoint 2 (engine U: depth 2 + cadence threshold)
+
+| gate / shape | pie (3) | vLLM (3) | verdict | Δ vs ckpt 1 |
+|---|---|---|---|---|
+| 1: std tput | 16,756 / 16,356 / 17,060 | 18,801 / 18,821 / 18,820 | **89.0 %** | +1.2 pt |
+| 2: TTFT p95 | 1,477–1,531 ms | 1,288–1,290 ms | 1.17× | better |
+| 3: prefix tput | 13,137 / 12,473 / 12,676 | 13,556 / 13,601 / 13,562 | **93.5 %** | **−5.6 pt REGRESSION** |
+| 4: mixed tput | 11,331 / 11,203 / 11,093 | 10,653 / 10,658 / 10,690 | **+5.1 %, 3/3 (9/9 cum.)** | held |
+| 5: ITL p50 (std) | 3.01–3.02 ms | 3.19–3.20 ms | WINS | held |
+| 5: ITL p99 (std) | **10.1–10.5 ms** | 6.0–6.3 ms | 1.7× | from 2.3× |
+
+Depth 2 is a measured TRADE: standard shape clearly better (ratio
+89.0 %, ITL p99 10.1–10.5 all three runs, max 30–35 ms) and mixed
+holds its win — but the prefix shape regressed ~5 % (12.5–13.1k vs
+13.3–13.7k at depth 3): longer, more variable prefix waves lose
+more from the shallower pipeline than they gain from the tighter
+gather. OPERATOR TRADE-OFF to rule on: depth 2 (gates 1/5 better,
+gate 3 at 93.5 %) vs depth 3 (gate 3 at parity, worse tails), or a
+shape-adaptive depth (would need a derivation that avoids
+workload-detection). Depth 2 stays default per the standing
+directive until ruled otherwise.
