@@ -1166,6 +1166,10 @@ struct Dispatch::Impl {
     FixedDecodeUploadArena fixed_decode_upload;
     DecodeEnvelopeUploadArena decode_envelope_upload;
     std::vector<cudaEvent_t> available_publish_events;
+    // W6: per-wave launch events (source_ready, phase_done, signature_*)
+    // are acquired here and returned at StagedLaunch teardown — event
+    // create/destroy used to run 3-5x per wave on the lane thread.
+    std::vector<cudaEvent_t> available_launch_events;
     // One publication-ordering point per WAVE instead of one per instance:
     // every wave's channel publications ride the same callback stream, so a
     // single event recorded after the wave's publication enqueue subsumes
@@ -1260,6 +1264,11 @@ struct StagedLaunch::State {
     bool failed = false;
 };
 
+namespace {
+cudaEvent_t acquire_launch_event(Dispatch::Impl& s);
+void release_launch_event(Dispatch::Impl& s, cudaEvent_t event);
+}  // namespace
+
 StagedLaunch::StagedLaunch() : state_(std::make_unique<State>()) {}
 
 StagedLaunch::~StagedLaunch() {
@@ -1267,33 +1276,41 @@ StagedLaunch::~StagedLaunch() {
     if (state_->active) {
         cudaStreamSynchronize(state_->stream);
     }
+    // W6: these frees run PER WAVE on the lane thread at scope exit —
+    // stream-ordered frees and pool returns instead of the old plain
+    // cudaFree (potentially device-synchronizing) + event destroys.
     if (state_->device_tickets != nullptr) {
-        cudaFree(state_->device_tickets);
+        if (state_->stream != nullptr) {
+            cudaFreeAsync(state_->device_tickets, state_->stream);
+        } else {
+            cudaFree(state_->device_tickets);
+        }
         state_->device_tickets = nullptr;
     }
     if (state_->device_layer != nullptr) {
-        cudaFree(state_->device_layer);
+        if (state_->stream != nullptr) {
+            cudaFreeAsync(state_->device_layer, state_->stream);
+        } else {
+            cudaFree(state_->device_layer);
+        }
         state_->device_layer = nullptr;
     }
-    if (state_->source_ready != nullptr) {
-        cudaEventDestroy(state_->source_ready);
-        state_->source_ready = nullptr;
-    }
+    const auto retire_event = [this](cudaEvent_t& event) {
+        if (event == nullptr) return;
+        if (state_->owner != nullptr) {
+            release_launch_event(*state_->owner, event);
+        } else {
+            cudaEventDestroy(event);
+        }
+        event = nullptr;
+    };
+    retire_event(state_->source_ready);
     for (cudaEvent_t& event : state_->phase_done) {
-        if (event != nullptr) {
-            cudaEventDestroy(event);
-            event = nullptr;
-        }
+        retire_event(event);
     }
-    if (state_->signature_ready != nullptr) {
-        cudaEventDestroy(state_->signature_ready);
-        state_->signature_ready = nullptr;
-    }
+    retire_event(state_->signature_ready);
     for (cudaEvent_t& event : state_->signature_done) {
-        if (event != nullptr) {
-            cudaEventDestroy(event);
-            event = nullptr;
-        }
+        retire_event(event);
     }
 }
 
@@ -2098,6 +2115,9 @@ Dispatch::~Dispatch() {
     for (cudaEvent_t event : impl_->available_publish_events) {
         if (event != nullptr) CUDA_CHECK(cudaEventDestroy(event));
     }
+    for (cudaEvent_t event : impl_->available_launch_events) {
+        if (event != nullptr) CUDA_CHECK(cudaEventDestroy(event));
+    }
     for (const BoundInstance::CommitSnapshot& snapshot :
          impl_->available_commit_snapshots) {
         if (snapshot.device != nullptr) CUDA_CHECK(cudaFree(snapshot.device));
@@ -2145,6 +2165,33 @@ void ensure_event(cudaEvent_t* event) {
     if (*event == nullptr) {
         CUDA_CHECK(cudaEventCreateWithFlags(event, cudaEventDisableTiming));
     }
+}
+
+cudaEvent_t acquire_launch_event(Dispatch::Impl& s) {
+    if (!s.available_launch_events.empty()) {
+        cudaEvent_t event = s.available_launch_events.back();
+        s.available_launch_events.pop_back();
+        return event;
+    }
+    cudaEvent_t event = nullptr;
+    CUDA_CHECK(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
+    return event;
+}
+
+// Return a launch event to the pool (lane thread; the event's last use is
+// stream-ordered work the caller has already accounted for). Destroys past
+// the retention cap — in practice the pool converges on the per-wave set.
+void release_launch_event(Dispatch::Impl& s, cudaEvent_t event) {
+    if (event == nullptr) return;
+    if (s.available_launch_events.size() <
+        Dispatch::Impl::kMaxRetainedInstanceResources) {
+        try {
+            s.available_launch_events.push_back(event);
+            return;
+        } catch (const std::bad_alloc&) {
+        }
+    }
+    cudaEventDestroy(event);
 }
 
 BoundInstance::CommitSnapshot& commit_snapshot(
@@ -3207,13 +3254,18 @@ void execute_declared_phase(
             continue;
         }
 
-        ensure_event(&launch.signature_ready);
+        if (launch.signature_ready == nullptr) {
+            launch.signature_ready = acquire_launch_event(*launch.owner);
+        }
         CUDA_CHECK(cudaEventRecord(launch.signature_ready, stream));
         const std::size_t used_streams = std::min(
             groups.size(),
             Dispatch::Impl::kSignatureStreamCount);
         for (std::size_t index = 0; index < used_streams; ++index) {
-            ensure_event(&launch.signature_done[index]);
+            if (launch.signature_done[index] == nullptr) {
+                launch.signature_done[index] =
+                    acquire_launch_event(*launch.owner);
+            }
             CUDA_CHECK(cudaStreamWaitEvent(
                 launch.owner->signature_streams[index],
                 launch.signature_ready,
@@ -3273,13 +3325,21 @@ void execute_declared_phase(
 std::unique_ptr<StagedLaunch> Dispatch::begin(
     const pie_native::LaunchView& view,
     cudaStream_t stream) {
-    std::string validation_error;
-    const int status = validate_launch(view, &validation_error);
-    if (status != PIE_STATUS_OK) {
-        throw std::runtime_error(
-            validation_error.empty()
-                ? "invalid PTIR launch"
-                : validation_error);
+    const bool prologue_timing = fire_timing::enabled();
+    const auto prologue_mark = prologue_timing
+        ? fire_timing::Clock::now()
+        : fire_timing::Clock::time_point{};
+    // Structural validation only; the per-instance existence/hash checks
+    // are folded into pass A below (W6: the separate validate_launch call
+    // duplicated every instance map find).
+    {
+        const std::size_t programs = view.ptir_program_hashes.size();
+        if (programs == 0 ||
+            view.ptir_program_instances.size() != programs ||
+            view.terminal_cells.size() != programs) {
+            throw std::runtime_error(
+                "ptir launch has inconsistent program arrays");
+        }
     }
     auto launch = std::unique_ptr<StagedLaunch>(new StagedLaunch());
     StagedLaunch::State& state = *launch->state_;
@@ -3290,11 +3350,9 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
         reinterpret_cast<void**>(&state.device_layer),
         sizeof(std::uint32_t),
         stream));
-    CUDA_CHECK(cudaEventCreateWithFlags(
-        &state.source_ready, cudaEventDisableTiming));
+    state.source_ready = acquire_launch_event(*impl_);
     for (cudaEvent_t& event : state.phase_done) {
-        CUDA_CHECK(cudaEventCreateWithFlags(
-            &event, cudaEventDisableTiming));
+        event = acquire_launch_event(*impl_);
     }
     const std::size_t count = view.ptir_program_hashes.size();
     std::unordered_map<std::uint64_t, std::size_t> fire_counts;
@@ -3310,9 +3368,13 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     }
     // Pass A (serial): everything ordering- or allocation-sensitive — map
     // lookups, snapshot allocation, CUDA event waits.
-    const bool begin_timing = fire_timing::enabled();
+    const bool begin_timing = prologue_timing;
     auto begin_mark = begin_timing ? fire_timing::Clock::now()
                                    : fire_timing::Clock::time_point{};
+    if (begin_timing) {
+        launch->begin_breakdown_.prologue_us =
+            fire_timing::duration_us(prologue_mark, begin_mark);
+    }
     std::vector<std::unique_ptr<StagedLane>> pending_lanes(count);
     std::vector<std::uint32_t> pending_initial_commit(count, 0);
     // A wave overwhelmingly repeats one program (the bench: 256 lanes,
@@ -3331,6 +3393,12 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
             throw std::runtime_error("PTIR launch references a missing instance");
         }
         BoundInstance& bound = found->second;
+        if (bound.trace == nullptr ||
+            bound.program_hash !=
+                view.ptir_program_hashes.data()[program]) {
+            throw std::runtime_error(
+                "ptir launch references an incompatible instance");
+        }
         auto lane = std::make_unique<StagedLane>();
         const std::size_t instance_occurrence = fire_counts[instance_id]++;
         lane->program = program;

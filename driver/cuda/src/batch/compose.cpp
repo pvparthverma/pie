@@ -479,7 +479,9 @@ void handle_fire_batch(
                            << fire_timing::duration_us(t0, begin_end);
                 }
                 if (begin_breakdown.pass_a_us >= 0) {
-                    output << R"(,"begin_pass_a_us":)"
+                    output << R"(,"begin_prologue_us":)"
+                           << begin_breakdown.prologue_us
+                           << R"(,"begin_pass_a_us":)"
                            << begin_breakdown.pass_a_us
                            << R"(,"begin_tickets_us":)"
                            << begin_breakdown.tickets_us

@@ -3151,6 +3151,38 @@ Lesson recorded (twice-burned rule): parallelizing a leg before
 sub-stamping it wastes a build cycle — the begin "pool" was four
 nested costs, only one of which was per-lane loop work.
 
+### Iteration 70 — W6 increment 3 KEPT; the host chain's true floor is the graph fold
+
+Increment 3 (engine AX): per-wave `cudaFree(device_tickets)` /
+`cudaFree(device_layer)` in the StagedLaunch dtor (synchronous,
+lane-thread, charged to NO named leg — they ran after the last stamp)
+became stream-ordered `cudaFreeAsync`; the 3-5 per-wave
+`cudaEventCreate/Destroy` became a pooled acquire/release
+(`available_launch_events`); the duplicate `validate_launch` map-find
+pass folded into pass A; `prologue_us` stamp added. Measured:
+host_total 1.836 → 1.637 ms, settlement 0.858 → 0.715, settle_prep
+0.580 → 0.465, prologue 0.007 (nothing left unstamped in begin's
+head). c1 bitwise-identical. Interleaved AX vs AW ×3: **26,537 vs
+26,016 median (+2%), AX wins 2/3.** KEPT.
+
+**And the final attribution closes the W6 story.** The last unmapped
+~0.47 ms inside "begin" is `execute_declared_phase(PROLOGUE)` in
+begin's TAIL: the per-lane PTIR prologue kernel ENQUEUES (~256 launch
+API calls). With the epilogue's 0.26 ms, ~0.7 ms of the remaining
+~1.6 ms host chain is LANE-PINNED LAUNCH WORK — not movable host
+prep. The only lever that removes launch API calls is folding the
+stages into the decode graph = **task #31**, the pre-existing
+in-progress item, now confirmed as the properly-scoped successor.
+W6's remaining movable slice is the settle_prep pure/impure split
+(~0.3-0.4 of its 0.465 ms) — modest.
+
+W6 disposition: increments 1-3 kept (measurement foundation + ~0.2 ms
+host-chain reduction + the corrected map); the "move the O(C) chain
+off the lane" framing is RETIRED — the chain is mostly launches, not
+prep. Next big levers by measured value: (1) the ramp (whole/steady
+still ~0.75; instantiation span + thin entry waves), (2) task #31
+graph fold (~0.7 ms/wave of launch calls), (3) settle_prep split.
+
 **Operator ruled: depth 3 IS the default.** Flipped both constants
 (engine DEFAULT_MAX_IN_FLIGHT=3 with the measured rationale in the
 doc comment; SDK DEFAULT_RUNAHEAD_DEPTH=3), engine AQ built.

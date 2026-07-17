@@ -51,6 +51,7 @@ class StagedLaunch {
     // builds, the serial apply+staging pass, and the pull-validate
     // upload+launch (W6 attribution).
     struct BeginBreakdown {
+        std::int64_t prologue_us = -1;
         std::int64_t pass_a_us = -1;
         std::int64_t tickets_us = -1;
         std::int64_t pass_c_us = -1;
