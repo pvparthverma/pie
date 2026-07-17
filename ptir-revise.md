@@ -2005,17 +2005,54 @@ follow-up experiments made of it:
    effects mid-run. Two near-misses in one hour are the lesson:
    a pattern over 3–6 runs of an ±8 %-variance system is a story,
    not a finding.
-The headline is the VARIANCE: gate 1's band collapsed from 86–93 %
-(ckpt3) to **90.1–90.5 %** — three runs within 0.8 % of each other,
-the campaign's tightest, and the highest median. Prefix improved
-90.8 → 92.4 %. Reading: grace killed the demotion-decoherence tail
-and slot-fit removed the turnover allocator stalls, so run-to-run
-outcomes stopped depending on which run tripped a storm. ITL p99
-also firmed (10.6–11.4 vs 11.2–13.0). Remaining gate-1 gap ≈ 9.6 %
-≈ ~330 ms/run: turnover refill (feed-the-refill design — operator
-question still open), close_instance tail, argmax roofline,
-epilogue-in-graph (conditional per the operator's reusability
-constraint). Gate-5 p99 remains the synchronized host-pause tail —
-next attribution: the in-process client interference question needs
-the `pie serve` config adapter (the CLI's 3-role toml) to test
-process isolation.
+
+### Iteration 47 — the boot mode is scheduler-thread luck; the cure is jitter immunity
+
+8 instrumented pfx runs back-to-back (tput 11,497–12,732) + GPU
+dmon. Per-run diff eliminates everything except one variable:
+
+- Decode kernel time (GPU clocks): 4.42–4.90 ms, UNCORRELATED with
+  tput — the slowest run had the fastest kernels. GPU exonerated.
+- Instantiate cost (5.9–17.2 ms p50): uncorrelated.
+- Demotions (0–29): uncorrelated with tput — grace decoupled
+  punishment from throughput; the slowest run had ZERO demotions.
+- **Total GPU gap time: rank-correlates with tput almost perfectly**
+  (fast 543 ms → slow 732 ms). Gap anatomy diff (mode-5 vs mode-2):
+  waiting-for-fires equal (102 vs 82 ms); the whole difference is
+  **sched-lag-after-quorum — 283 vs 437 ms** — the worker sitting on
+  a complete, buildable wave, concentrated in 5–10 ms gaps (230 vs
+  398 ms). The slow mode is the scheduler thread MISSING THE
+  PIPELINING WINDOW more often, all run long.
+
+Reading: the run's mode is set by thread/core placement luck at
+boot (which core the scheduler worker lands on and what shares it)
+— consistent with the wake-burst contention finding (iteration 46)
+and invisible to every engine-event forensic. The engine-side cure
+is not to fight the OS but to make dispatch jitter-immune. Two
+candidate levers, both operator-gated or multi-session:
+
+1. **Run-ahead depth 3** ("two queued behind the executing wave"):
+   directly buys one wave-time (~3.5–6 ms) of slack against worker
+   jitter — the measured 5–10 ms misses would mostly vanish. The
+   operator explicitly chose depth 2 ("one fired, one queued"), so
+   this is THEIR call; the data above is the case for revisiting.
+   (Requires guest runahead 3 — SDK constant — plus engine cap.)
+2. **Decouple driver submit from the worker loop** (a dedicated
+   submit lane consuming built waves): converts the 1.2–2.5 ms
+   submit occupancy into overlap, shrinking the per-pass work that
+   must fit in the pipelining window. Multi-session (driver-call
+   threading contract).
+
+Also standing: the per-wave sched-lag even in FAST runs (~283 ms
+across 132 gaps) is the incompressible retire→gather→build→submit
+work straddling wave boundaries — the same two levers address it.
+
+(Checkpoint-4 closing note, displaced by the iteration-46 insert:
+the ckpt4 headline was the VARIANCE — gate 1's band collapsing from
+86–93 % to 90.1–90.5 % with the highest median, prefix 90.8 → 92.4 %,
+ITL p99 firming to 10.6–11.4 ms — grace killed demotion decoherence
+and slot-fit killed turnover allocator stalls, so runs stopped
+depending on which one tripped a storm. Remaining gate-1 gap
+≈ 9.6 %: turnover refill (feed-the-refill, operator question open),
+close_instance tail, argmax roofline, epilogue-in-graph under the
+operator's reusability constraint.)
