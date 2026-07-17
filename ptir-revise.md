@@ -2202,6 +2202,44 @@ Next: nsys kernel-level split (main pass / epilogue / argmax /
 inter-kernel gaps) to pick the first GPU-side lever under the
 operator's epilogue-reusability constraint.
 
+### Iteration 50 — the nsys ledger: pie's graph already beats vLLM's step; the war is the inter-graph gap
+
+nsys (CUDA trace) on an AH std run, steady-state (475 decode waves,
+model-load excluded — the "88 % of H2D is 2 MiB copies" first read
+was the WEIGHT LOAD on streams 21–24; steady-state H2D is only
+27 µs/wave in 28 tiny copies):
+
+| per decode wave | measured |
+|---|---|
+| transformer CUDA graph | **p50 2,370 µs** (vLLM's whole step: ~3,400 µs) |
+| inter-graph gap on the compute stream | p50 214 µs, mean 525 µs (total 249 ms/run) |
+| non-graph kernels in the gap | ~147 µs across ~12.8 launches (epilogue fused ×2 = 68 µs; k_pull_validate 15.6 + k_settle 12.9 + k_commit_bump 5.7 + readiness/compose ~11 µs) |
+| H2D / D2H | 27 µs / 2.5 µs |
+
+Reading: **pie's model compute is 30 % faster than vLLM's step**;
+the entire deficit is the inter-graph gap. At p50 the gap ≈ the
+in-stream non-graph work (enqueue-ahead is working); the mean is
+dragged by tail pipelining misses (the wake-burst jitter, again).
+Floor arithmetic: graph 2,370 + gap-work ~180 → cadence ~2.55 ms →
+**~25k tok/s ≈ 134 % of vLLM is the structural ceiling** if the gap
+work folds away and pipelining holds. Gate 1 is winnable on this
+architecture.
+
+Derived roadmap (expected value order):
+1. **Fold the channel-machinery kernels + epilogue into the wave's
+   graph** (up to ~180 µs/wave ≈ 7 % of cadence). Reuse-safety
+   sketch honoring the operator's constraint: the lane tables
+   already live at persistent addresses and upload per wave — move
+   the lane COUNTS into a device-read header and pad launch grids
+   to the lattice (the same padding discipline the decode graph
+   already uses), and the kernels become shape-invariant graph
+   nodes; no per-wave capture, no reuse fragmentation.
+2. Argmax roofline (35 → 19 µs) rides item 1's epilogue work.
+3. Tail pipelining (mean-gap − p50-gap ≈ 300 µs/wave): the
+   wake-burst contention item — lane reply batching or a
+   graph-side wait primitive (enqueue N+1's graph gated on a device
+   flag rather than a host round trip) as the eventual deep fix.
+
 **Verdict: KEPT (engine AH, installed as the bench default).** The
 lever moved its attributed cost decisively (sched-lag 437 → 134 ms,
 waiting-for-fires 102 → 25 ms), and AH is the only engine of the
