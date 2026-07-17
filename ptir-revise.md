@@ -3480,3 +3480,69 @@ steady-side levers (#31 shortens every wave, ramp included). The
 sub-stamps (process_launch/process_admitted) stay in-tree as
 measurement infrastructure; the lever code is reverted, preserved in
 this entry's diff history.
+
+### Operator ruling (2026-07-17, followup-4) — N6: join absorption = membership is the dispatch span
+
+Ratified, recorded ahead of implementation (implement + A/B on the
+post-N3 engine — a shorter wave changes the entry gather window, so
+measuring before N3 measures a shape about to change): **a pipeline
+is awaited by the wait-all barrier from its FIRST fire's wave
+dispatch to its LAST fire's dispatch.** R4 fixed the right edge
+(leave-at-last-dispatch); this fixes the left edge symmetrically.
+Before first dispatch, a prepared fire is an opportunistic RIDER: the
+wave consumes it if present at dispatch, but decide never counts a
+never-dispatched pipeline as missing. Bootstrap remains cold-hold's
+job; swap joiners hitchhike on member-formed waves; straggler-
+demotion semantics for members are unchanged; no cohort windows or
+derived gather heuristics — the barrier itself gathers.
+
+**Falsification guard:** the A/B must show entry/swap straggler
+demotions FALL in absolute counts (the N2 +9% signal — 134 vs 123
+mean — reverses). If they do not, the binding constraint is
+prep-queue contention (cohort first-preps starving member
+next-preps): stop, flag it as a separate prep-priority ruling
+candidate, do not improvise a fix.
+
+### Iteration 76 addendum — N2 provenance confirmation (followup-4, one pair)
+
+Per the work order: one interleaved pair, BOTH arms carrying the
+`instantiate_breakdown` stamps (BG = baseline + stamps, preinstantiate
+OFF, no memo, sha `07552783d1d2903c`, build-BG.log exit=0; BF = the
+reverted lever build, sha `c5c30250caa7ef46`, build-BF.log exit=0;
+identical env/shape/wasm both arms, PIE_FIRE_TIMING=1):
+
+| arm | pre_hit | get_component | resolve_deps | ctx+store | link+instantiate | tok/s |
+|---|---|---|---|---|---|---|
+| BG (baseline) | 0/258 | 2.79s | 2.25s | 0.00s | 0.10s | 26,678 |
+| BF (lever) | 256/258 | 0.00s | 0.00s | 0.00s | 0.03s | 27,140 |
+
+The mechanism movement reproduces per-arm in-session: the baseline's
+instantiation span is ~5.0s of program-service actor round-trips and
+only ~0.1s of actual full-linker work; the lever deletes both. (BF
+won this single pair — n=1, decides nothing; the original 3/3
+refutation stands.) The structural verdict is settled: deleting the
+instantiation span does not convert to throughput. All three
+provenance items quoted; no re-run owed.
+
+### Iteration 77 — N5: vLLM's whole/steady is 0.97 — the ramp axis is OPEN
+
+One instrumented vLLM run (--report-timing, same c0/256 shape;
+per-request ttft + intertoken vectors → token-completion curve; same
+mid-40% windowing as pie's census): **whole 34,920 tok/s, steady
+35,867 tok/s, whole/steady = 0.97** (the 0.35–0.9 window reads 1.05 —
+window choice does not change the verdict; summary rate 33,185
+matches the N1 family).
+
+Consequences for the gate arithmetic:
+- The prefill-capacity floor is NOT the binding cost — vLLM pays the
+  same 256-prompt prefill and absorbs it almost completely
+  (continuous batching mixes prefill into decode steps from step
+  one). Pie's whole/steady 0.74–0.78 is pie-side entry dynamics, not
+  physics: **~20 points of whole-run throughput are recoverable on
+  the ramp axis**, and N6 (membership = dispatch span) is the lever
+  that collects them.
+- vLLM's steady (~35.9k) sits INSIDE pie's steady band (34.4–35.8k):
+  at steady state the engines are already peers. Gate-1 therefore
+  needs BOTH N3 (steady above the band) and N6 (ramp absorption);
+  either alone caps below 36.6k — confirming the operator's
+  arithmetic from followup-3/4.
