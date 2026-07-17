@@ -82,7 +82,7 @@ fn resolve_wave_window(raw: Option<&str>, floor: Duration) -> (Duration, bool) {
     }
 }
 
-fn wave_window() -> Duration {
+pub(super) fn wave_window() -> Duration {
     static WINDOW: OnceLock<Duration> = OnceLock::new();
     *WINDOW.get_or_init(|| {
         let raw = std::env::var("PIE_SCHED_WAVE_WINDOW_US").ok();

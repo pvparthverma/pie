@@ -613,7 +613,17 @@ enum BindRespond {
 }
 
 struct DriverLane {
-    tx: crossbeam::channel::Sender<LaneRequest>,
+    /// Launch fast path: served before any queued control. A queued launch
+    /// and a queued control are ALWAYS mutually independent — a close only
+    /// posts once its instance is quiesced (in-flight counts from post), and
+    /// a fire can only exist after its bind COMMITTED on the worker — so
+    /// preferring launches never reorders a dependent pair. Without the
+    /// split, control bursts (a prefix cohort turnover posts hundreds of
+    /// closes + binds faster than the lane drains them) head-of-line block
+    /// the wave train: measured +7 % prefix regression on the single-FIFO
+    /// variant, gaps doubling while sched-lag stayed low.
+    launch_tx: crossbeam::channel::Sender<LaneRequest>,
+    control_tx: crossbeam::channel::Sender<LaneRequest>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -624,13 +634,15 @@ impl DriverLane {
         reply_tx: crossbeam::channel::Sender<SchedulerItem>,
         stats: Arc<SchedulerStats>,
     ) -> Self {
-        let (tx, rx) = crossbeam::channel::unbounded::<LaneRequest>();
+        let (launch_tx, launch_rx) = crossbeam::channel::unbounded::<LaneRequest>();
+        let (control_tx, control_rx) = crossbeam::channel::unbounded::<LaneRequest>();
         let thread = std::thread::Builder::new()
             .name(format!("pie-driver-{driver_idx}"))
-            .spawn(move || Self::run(driver, rx, reply_tx, stats))
+            .spawn(move || Self::run(driver, launch_rx, control_rx, reply_tx, stats))
             .expect("spawn pie-driver lane thread");
         Self {
-            tx,
+            launch_tx,
+            control_tx,
             thread: Some(thread),
         }
     }
@@ -638,13 +650,20 @@ impl DriverLane {
     fn post(&self, request: LaneRequest) {
         // The lane outlives every poster (shutdown joins it last); a send
         // failure means the lane thread panicked, which the join reports.
-        let _ = self.tx.send(request);
+        let _ = match &request {
+            LaneRequest::Launch { .. } => self.launch_tx.send(request),
+            LaneRequest::Control { .. } | LaneRequest::Shutdown { .. } => {
+                self.control_tx.send(request)
+            }
+        };
     }
 
-    /// Drain the FIFO and take the driver + channel set back for teardown.
+    /// Drain both queues and take the driver + channel set back for
+    /// teardown. The worker only calls this with `lane_inflight == 0`, so
+    /// both queues are empty and the Shutdown marker is the sole item.
     fn shutdown(&mut self) -> (Option<DriverBackend>, HashSet<u64>) {
         let (response_tx, response_rx) = crossbeam::channel::bounded(1);
-        let _ = self.tx.send(LaneRequest::Shutdown {
+        let _ = self.control_tx.send(LaneRequest::Shutdown {
             response: response_tx,
         });
         let state = response_rx
@@ -656,14 +675,68 @@ impl DriverLane {
         state
     }
 
+    /// Receive the next request, launches first. Blocks on both queues when
+    /// idle; between waves (a cadence of idle gaps) queued controls drain,
+    /// so control progress rides the wave rhythm instead of competing with
+    /// it.
+    fn next_request(
+        launch_rx: &crossbeam::channel::Receiver<LaneRequest>,
+        control_rx: &crossbeam::channel::Receiver<LaneRequest>,
+    ) -> std::result::Result<LaneRequest, ()> {
+        use crossbeam::channel::TryRecvError;
+        // Stay HOT for one wave window after going empty before parking.
+        // The lane hop sits on the enqueue-ahead path: a parked lane pays a
+        // thread wake (µs–ms under the box's wake-burst contention) on
+        // every submit, which measurably broke run-ahead pipelining
+        // (81 % → ~30 % of transitions enqueued ahead on the parked
+        // variant). At wave cadence the spin window always covers the next
+        // post, so the submit hop costs a cache-hot poll instead; the lane
+        // parks only after a full window of true idleness (between
+        // requests / at shutdown). The bound reuses the scheduler's own
+        // derived wave-window constant (PIE_SCHED_WAVE_WINDOW_US).
+        let mut spin_until = Instant::now() + quorum::wave_window();
+        loop {
+            match launch_rx.try_recv() {
+                Ok(request) => return Ok(request),
+                // Both senders live in the worker's `DriverLane` handle and
+                // drop together (the graceful path is the Shutdown marker):
+                // drain what remains on the other queue, then stop.
+                Err(TryRecvError::Disconnected) => {
+                    return control_rx.try_recv().map_err(|_| ());
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            match control_rx.try_recv() {
+                Ok(request) => return Ok(request),
+                Err(TryRecvError::Disconnected) => {
+                    return launch_rx.try_recv().map_err(|_| ());
+                }
+                Err(TryRecvError::Empty) => {}
+            }
+            if Instant::now() < spin_until {
+                std::hint::spin_loop();
+                continue;
+            }
+            let mut select = crossbeam::channel::Select::new();
+            select.recv(launch_rx);
+            select.recv(control_rx);
+            // Only wait; the loop re-runs the launch-first try_recv order
+            // (and the disconnect handling above) once something is ready,
+            // with a fresh spin window.
+            select.ready();
+            spin_until = Instant::now() + quorum::wave_window();
+        }
+    }
+
     fn run(
         mut driver: Option<DriverBackend>,
-        rx: crossbeam::channel::Receiver<LaneRequest>,
+        launch_rx: crossbeam::channel::Receiver<LaneRequest>,
+        control_rx: crossbeam::channel::Receiver<LaneRequest>,
         reply_tx: crossbeam::channel::Sender<SchedulerItem>,
         stats: Arc<SchedulerStats>,
     ) {
         let mut channels: HashSet<u64> = HashSet::new();
-        while let Ok(request) = rx.recv() {
+        while let Ok(request) = Self::next_request(&launch_rx, &control_rx) {
             match request {
                 LaneRequest::Launch { token, submission } => {
                     let LaneLaunch(submission) = submission;
@@ -1618,6 +1691,53 @@ impl BatchScheduler {
 
         loop {
             let mut progress = false;
+            // Drain the scheduler channel FIRST: lane replies upgrade posted
+            // waves to Accepted and posted controls to Ready, and readiness
+            // credits land in `pending` — retiring and dispatching against a
+            // fresh view saves one full pass of latency per wave, which at
+            // decode cadence is the difference between an enqueued-ahead
+            // launch and a GPU gap (the retire path breaks on a Posted head).
+            while let Ok(item) = rx.try_recv() {
+                progress = true;
+                if let SchedulerItem::DebugDump { response } = item {
+                    let _ = response.send(Self::render_debug_dump(
+                        &pending,
+                        &blocked_preparations,
+                        &frozen_pipelines,
+                        &departed_pipelines,
+                        &in_flight_launches,
+                        &in_flight_control,
+                        &active_preparations,
+                        &instances,
+                        &policy,
+                    ));
+                    continue;
+                }
+                if let SchedulerItem::Lane(reply) = item {
+                    Self::apply_lane_reply(
+                        reply,
+                        &mut lane_inflight,
+                        &mut in_flight_launches,
+                        &mut in_flight_control,
+                        &mut instances,
+                    );
+                    continue;
+                }
+                Self::enqueue_item(
+                    &mut pending,
+                    &mut blocked_preparations,
+                    &mut frozen_pipelines,
+                    &mut departed_pipelines,
+                    &mut in_flight_control,
+                    &mut active_preparations,
+                    &instances,
+                    limits,
+                    page_size,
+                    &mut stopping,
+                    &mut policy,
+                    item,
+                );
+            }
             progress |= Self::retire_ready_launches(
                 &mut in_flight_launches,
                 &mut instances,
@@ -1662,48 +1782,6 @@ impl BatchScheduler {
                 && lane_inflight == 0
             {
                 break;
-            }
-
-            while let Ok(item) = rx.try_recv() {
-                progress = true;
-                if let SchedulerItem::DebugDump { response } = item {
-                    let _ = response.send(Self::render_debug_dump(
-                        &pending,
-                        &blocked_preparations,
-                        &frozen_pipelines,
-                        &departed_pipelines,
-                        &in_flight_launches,
-                        &in_flight_control,
-                        &active_preparations,
-                        &instances,
-                        &policy,
-                    ));
-                    continue;
-                }
-                if let SchedulerItem::Lane(reply) = item {
-                    Self::apply_lane_reply(
-                        reply,
-                        &mut lane_inflight,
-                        &mut in_flight_launches,
-                        &mut in_flight_control,
-                        &mut instances,
-                    );
-                    continue;
-                }
-                Self::enqueue_item(
-                    &mut pending,
-                    &mut blocked_preparations,
-                    &mut frozen_pipelines,
-                    &mut departed_pipelines,
-                    &mut in_flight_control,
-                    &mut active_preparations,
-                    &instances,
-                    limits,
-                    page_size,
-                    &mut stopping,
-                    &mut policy,
-                    item,
-                );
             }
 
             if progress {

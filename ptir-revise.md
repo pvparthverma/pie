@@ -2125,9 +2125,66 @@ from iteration 47's spec, built:
 
 350/350 engine tests green (the epoch-gap test unmodified); solo
 sha 239c2329d59e4645 — outputs bit-identical, pure re-threading.
-Verdict: pending (interleaved AE-vs-AD std+pfx ×3 + instrumented
-sched-lag re-measure — the lever's attributed cost is the 283–437
-ms/run of sched-lag-after-quorum and the boot-mode spread).
+
+**Three verification cycles, each teaching one mechanism:**
+
+1. **AE (single FIFO)**: sched-lag-after-quorum collapsed
+   (283–437 → 236 ms ✓ the attributed cost) but pfx regressed −7 %:
+   control bursts head-of-line blocked launches in the FIFO — the
+   worker now posts controls instantly instead of being paced by
+   inline execution, so a turnover's hundreds of closes/binds queue
+   AHEAD of the wave train. Fix: two queues, launches preferred
+   (safe because a queued launch and a queued control are ALWAYS
+   mutually independent — closes gate on posted-launch counts, and
+   fires can only exist after their bind committed).
+2. **AF (two queues, parked lane)**: waiting-for-fires 25 ms,
+   sched-lag 134 ms — both best-ever — but the lane hop landed on
+   the enqueue-ahead path: a parked lane pays a thread wake per
+   submit under the box's wake-burst contention, and pipelining
+   collapsed 81 % → 30 % (std −9 %). Fix: the lane stays HOT for
+   one wave window (the scheduler's own derived constant) after its
+   last request before parking.
+3. **AH (hot lane + drain-first)**: the worker's pass order was
+   retire → dispatch → drain, so a lane reply waited a full pass
+   before the wave it accepted could retire and free its depth
+   slot; the drain moved to the pass head.
+
+**AH verdict (interleaved ×3 vs AD): a genuine shape trade.**
+
+| | AH | AD |
+|---|---|---|
+| pfx tput | **13,106 med (+9.1 %, won 3/3)** | 12,013 |
+| pfx demotions | **0 / 0 / 0** | 39 / 77 / 56 |
+| pfx ITL p99 | **8.5–10.2 ms** | 16.5–18.2 |
+| std tput | 15,760 med (−3.4 %, lost 3/3) | 16,315 |
+| std ITL p99 | **5.5–6.7 ms** | 10.4–12.3 |
+
+The lane wins wherever the worker was congested (turnover storms,
+prefix cadence) and costs a fixed per-wave overhead that only tight
+pure-decode cadence notices. Against the gates: **the operator's
+zero-straggler mandate is MET on prefix (0/0/0, with a tput win)**,
+gate 3 ≈ 96.7 %, gate-5 p99 goes from ~2.5× to ~1.2× of vLLM on
+std — while gate 1 gives back ~3 points (≈ 84–85 % vs 87–90 %).
+Residual: pipelining is still 42 % (the reply→retire→gather cycle
+gates it); the remaining std deficit is the lane's per-wave reply
+processing at 3.5 ms cadence — candidate next steps are batching
+lane replies or committing epochs lane-side, both larger changes.
+
+Mixed-phase (2 interleaved pairs): DEAD EVEN — AH 10,913/10,861 vs
+AD 10,918/10,944, both above vLLM's ~10,680 band; gate 4 unaffected.
+
+**Verdict: KEPT (engine AH, installed as the bench default).** The
+lever moved its attributed cost decisively (sched-lag 437 → 134 ms,
+waiting-for-fires 102 → 25 ms), and AH is the only engine of the
+campaign to meet the operator's hard zero-straggler gate on prefix
+(0/0/0 ×3, WITH a +9.1 % tput win), while nearly closing gate 5's
+tail (std p99 5.5–6.7 ms vs vLLM 4–6; was ~2.5×) and lifting gate 3
+to ≈ 96.7 %. The cost — gate 1 gives back ~3 points (≈ 84.5 % vs
+87–90 % on the same box-hour) — is the open operator question:
+accept the trade (and chase the std hop next: reply batching /
+lane-side epoch commit), or bench gate 1 on AD while AH matures.
+Engines AD/AE/AF/AG/AH all archived in ab-engines/ for one-command
+comparison either way.
 
 (Checkpoint-4 closing note, displaced by the iteration-46 insert:
 the ckpt4 headline was the VARIANCE — gate 1's band collapsing from
