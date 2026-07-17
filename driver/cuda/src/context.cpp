@@ -1159,6 +1159,16 @@ int Context::Impl::load_model(
     // (reverse-of-construction order): the engine's `dispatch` pointer is
     // never dangling.
     registry_ = own_emplace<pipeline::Registry>();
+    // W2: size the channel registry for the fleet at load. Live slots
+    // scale with concurrent instances (measured on the c0 bench: 256
+    // processes x ~18 slots ~= 4.6k vs the 1024 default), and every
+    // mid-ramp grow() costs a device-wide sync on the lane thread.
+    // x32 is the audited per-request slot budget (two passes x 9 slots,
+    // sampling rng included) with headroom; the registry rounds up to
+    // its power-of-two ladder. ~8k slots is well under 1 MB of device
+    // arrays.
+    registry_->dispatch().reserve_channel_slots(static_cast<std::uint32_t>(
+        std::max(1024, mem_plan.capacity.max_forward_requests * 32)));
     const bool complete_attention_hook_coverage =
         tp_size_ == 1
 #ifndef PIE_CUDA_QWEN_ONLY

@@ -133,6 +133,10 @@ class Dispatch {
     Dispatch(const Dispatch&) = delete;
     Dispatch& operator=(const Dispatch&) = delete;
 
+    // W2: size the channel registry for the fleet at model load (before
+    // any registration traffic) so grow() never fires mid-ramp.
+    void reserve_channel_slots(std::uint32_t min_slots);
+
     int register_program(std::uint64_t program_hash,
                          pie_native::ByteSlice canonical,
                          pie_native::ByteSlice sidecar,

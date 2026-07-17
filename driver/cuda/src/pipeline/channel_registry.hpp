@@ -21,12 +21,14 @@
 // cap1) is registry-owned and shared.
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -89,6 +91,23 @@ class DeviceChannelRegistry {
             initialization_stream_ = nullptr;
             throw;
         }
+    }
+
+    // Size the registry for the fleet at model load, BEFORE any traffic:
+    // a mid-ramp grow() pays a cudaDeviceSynchronize on the lane thread
+    // per doubling (W2 — the c0 fleet peaks at ~4.6-5.1k live slots vs
+    // the 1024 default, i.e. ~3 in-ramp syncs). Rounds up to a power of
+    // two to keep the doubling ladder aligned. After this call any
+    // further grow logs loudly: it means the load-time sizing was wrong.
+    void reserve_slots(std::uint32_t min_slots) {
+        std::uint32_t target = cap_slots_ > 0 ? cap_slots_ : kInitialChannelSlots;
+        while (target < min_slots) {
+            target *= 2;
+        }
+        if (target > cap_slots_) {
+            grow(target);
+        }
+        sized_at_load_ = true;
     }
     ~DeviceChannelRegistry() {
         free_all();
@@ -706,6 +725,12 @@ class DeviceChannelRegistry {
     }
 
     std::uint32_t alloc_slot(std::size_t required_cell_bytes) {
+#ifndef NDEBUG
+        if (!enqueuer_stamped_) {
+            enqueuer_thread_ = std::this_thread::get_id();
+            enqueuer_stamped_ = true;
+        }
+#endif
         if (!free_slots_.empty()) {
             // Size-aware recycling: the free list mixes slots whose retained
             // rings were sized for whatever channel they last held. A LIFO
@@ -886,7 +911,13 @@ class DeviceChannelRegistry {
         const std::size_t host_bytes =
             host_mirror_capacity_[slot] +
             (host_words_[slot] == nullptr ? 0 : kHostWordBytes);
-        if (inactive_slots_ >= kMaxInactiveSlots ||
+        // Retention scales with the load-sized registry (W2): a fleet
+        // whose whole working set churns at once (256-process turnover
+        // releases ~4.6k slots) must recycle as pure bookkeeping, not
+        // fall off a fixed cliff into real frees on the lane thread.
+        const std::size_t max_inactive_slots =
+            std::max<std::size_t>(kMaxInactiveSlots, cap_slots_);
+        if (inactive_slots_ >= max_inactive_slots ||
             device_bytes > kMaxInactiveDeviceBytes - std::min(
                 inactive_device_bytes_, kMaxInactiveDeviceBytes) ||
             host_bytes > kMaxInactiveHostBytes - std::min(
@@ -902,6 +933,27 @@ class DeviceChannelRegistry {
     }
 
     void grow(std::uint32_t new_cap) {
+#ifndef NDEBUG
+        // RV-27 single-enqueuer invariant, asserted instead of assumed:
+        // once registration traffic has started (alloc_slot stamps the
+        // enqueuer), every grow must come from that same thread — the
+        // quiesce-then-swap below is only safe because nothing else can
+        // launch concurrently. Load-time sizing (reserve_slots) runs
+        // before traffic and is exempt. TP>1 revisits this.
+        if (enqueuer_stamped_) {
+            assert(std::this_thread::get_id() == enqueuer_thread_ &&
+                   "channel registry grow off the enqueuer thread");
+        }
+#endif
+        if (sized_at_load_ && cap_slots_ > 0) {
+            std::fprintf(
+                stderr,
+                "[pie-driver-cuda] channel registry growing %u -> %u slots "
+                "AFTER load-time sizing: the reserve_slots capacity was "
+                "undersized for this fleet (each grow costs a device-wide "
+                "sync on the lane thread)\n",
+                cap_slots_, new_cap);
+        }
         settle_initialization();
         // Reallocate the shared device arrays, preserving live slot state.
         //
@@ -1036,6 +1088,11 @@ class DeviceChannelRegistry {
     static constexpr std::size_t kHostWordBytes =
         4 * sizeof(std::uint64_t);
     static constexpr std::size_t kMaxInactiveSlots = 4096;
+    bool sized_at_load_ = false;
+#ifndef NDEBUG
+    std::thread::id enqueuer_thread_{};
+    bool enqueuer_stamped_ = false;
+#endif
     static constexpr std::size_t kMaxInactiveDeviceBytes =
         64ull * 1024ull * 1024ull;
     static constexpr std::size_t kMaxInactiveHostBytes =

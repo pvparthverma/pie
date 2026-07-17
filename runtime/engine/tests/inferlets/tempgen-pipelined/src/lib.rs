@@ -66,16 +66,16 @@ async fn main(_input: String) -> Result<String> {
     fwd_p
         .submit(&prefill)
         .map_err(|e| format!("prefill submit: {e}"))?;
-    // Close at the LAST submit, before the take: the wave barrier drops the
-    // pipeline while its fire still flies (close-at-last-submit, the
-    // documented usage since V6 iteration 62) — this e2e is the in-tree
-    // regression for the straddling-close quorum accounting (W1).
-    prefill.close();
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
+    // Prefill closes AFTER its take (an unawaited prefill thins the entry
+    // ramp — see the bench inferlet's note); the DECODE close below sits
+    // at the last submit, which is the in-tree e2e regression for the
+    // straddling-close quorum accounting (W1).
+    prefill.close();
 
     let mut generated: Vec<u32> = Vec::with_capacity(MAX_TOKENS);
     generated.push(g0 as u32);

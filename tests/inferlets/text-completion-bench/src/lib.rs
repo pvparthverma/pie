@@ -227,17 +227,20 @@ async fn run_one(
     fwd_p
         .submit(&prefill)
         .map_err(|e| format!("prefill submit: {e}"))?;
-    // This pipeline's submissions end at the one fire above — close NOW so
-    // the wave barrier stops awaiting this process while the fire flies
-    // (pipeline.wit: close's in-flight passes run as far as their inputs
-    // allow; the channel takes below read their completed outputs).
-    prefill.close();
     step(&mut prologue_us, input.report_timing); // [4] build_submit
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
+    // Close AFTER the take, not at submit: a close is a quorum leave, and
+    // a prefill that leaves before its fire is credited rides untracked —
+    // the wave barrier then gathers NO prefills and the entry ramp fires
+    // thin waves (measured with the W1 accounting fix: steady batch p50
+    // 256 -> 180, +26% waves, -16% tput). The one fire has retired by
+    // here, so this close holds nothing. The DECODE pipeline still closes
+    // at its last submit — that half of iteration 62 is where the win is.
+    prefill.close();
 
     let ttft_us = input
         .report_timing

@@ -2996,6 +2996,60 @@ the steady 3.9% is a real third lever: stop rebuilding the per-wave
 lane tables on the CPU each wave (machinery fold / device-gated
 enqueue).
 
+### Iteration 66 — W1+W2 landed; the leak was an accidental wave-densifier (operator decision point)
+
+Handoff rev2 executed in order. W1 (close-leave credit leak): fixed via
+the sanctioned 4b generation stamp — the preferred 4a queue-walk cannot
+reach requests inside the ASYNC preparation pool at close time, which
+is exactly the re-arm window. Every quorum publication/consumption/drop
+site routes through `quorum_pid`; the three departed-set ghost guards
+became dead and were deleted. Gates: two new quorum regressions;
+tempgen-pipelined converted to decode-close-at-last-submit (in-tree
+debug e2e for the straddle); suite 352/352; **c0 run `untracked_ready`
+max 20-38 transient, FINAL 0** (pre-fix: permanent climb ~+256);
+`scheduler_wave` events carry the counter. W2 (registry sizing):
+`reserve_slots(max(1024, max_forward_requests×32))` at model load,
+loud warning on any post-sizing grow, single-enqueuer debug assert,
+retention scaled to registry capacity. Gate: **zero grows in c0** (was
+~3 device-wide syncs in the ramp). c1 solo bitwise-identical
+(`b3335f87`).
+
+**Finding 1 — iteration 62's prefill close was overreach.** With
+correct accounting, a prefill pipeline closed at submit leaves its
+(still-preparing) fire UNTRACKED — the barrier gathers no prefills and
+the entry ramp fires thin (steady bsz p50 256→180 first measured,
+tput −16%). The leak had masked this by ghost-re-tracking them. Fixed:
+prefill closes AFTER its g0 take (one fire, already retired — the
+close holds nothing); decode keeps close-at-last-submit (the real
+iteration-62 win). Bench + tempgen updated with the rationale.
+
+**Finding 2 — the leak was an accidental wave-density policy, and
+fixing it costs throughput at c0.** Interleaved AR (W1+W2+prefill fix)
+vs AQ ×3: **AQ wins 3/3 — 27,889/27,245/26,273 vs
+23,003/22,805/25,037**. Mechanism: leaked ghost rows sat in `missing`
+forever (until 2-expiry demotion), so the barrier held EVERY wave
+toward the 6 ms window; during the hold the fleet's resubmits landed →
+256-dense, window-paced waves. With clean books the barrier fires the
+moment nobody is legitimately missing (depth-capped pipelines are
+correctly invisible: they cannot ride the wave anyway) → ~180-lane
+waves at a faster rate → more waves → the lane's serial per-wave host
+cost (submit ~1.3-1.7 ms) congests (`pickup` p50 0.01→1.98 ms).
+Dense-slower beats thin-faster because the LANE is the bottleneck.
+
+The books must balance — W1 stays. The density loss needs a
+DELIBERATE mechanism instead of an accident. Options for the operator
+(this is wave-policy, adjacent to ruling R2):
+(a) a gather floor: when the batch is below the structural cap and
+    depth-capped pipelines' retirements are imminent, hold up to some
+    fraction of the window (new policy, needs a derivation);
+(b) accept thin waves and make them cheap: W6 (O(C) host chain off
+    the lane) attacks exactly the per-wave cost that makes thin waves
+    lose — possibly the regression self-heals once the lane is not
+    the bottleneck;
+(c) both, measured in that order.
+W3/W4 (ramp/exit) proceed regardless — they are phase levers, not
+steady-wave policy.
+
 **Operator ruled: depth 3 IS the default.** Flipped both constants
 (engine DEFAULT_MAX_IN_FLIGHT=3 with the measured rationale in the
 doc comment; SDK DEFAULT_RUNAHEAD_DEPTH=3), engine AQ built.

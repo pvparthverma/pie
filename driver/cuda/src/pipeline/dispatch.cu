@@ -2131,6 +2131,10 @@ void close_bound_instance(
 
 }  // namespace
 
+void Dispatch::reserve_channel_slots(std::uint32_t min_slots) {
+    impl_->channels.reserve_slots(min_slots);
+}
+
 int Dispatch::register_program(std::uint64_t program_hash,
                                    pie_native::ByteSlice canonical,
                                    pie_native::ByteSlice sidecar,
