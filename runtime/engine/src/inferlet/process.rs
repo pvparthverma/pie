@@ -199,7 +199,16 @@ pub fn get_runtime_stats() -> RuntimeProcessStats {
 pub fn init_admission(max_concurrent: Option<usize>) {
     let limit = max_concurrent.filter(|&n| n > 0);
     let sem = limit.map(|n| Arc::new(Semaphore::new(n)));
-    let prewarm = limit.map(|n| Arc::new(Semaphore::new(n.min(MAX_PREWARM_PROCESSES))));
+    // The prewarm bound is DECOUPLED from execution admission (W3): with
+    // unlimited execution (the hard-default shape) an unbounded prewarm
+    // would fan every queued process's instantiation out at once — a
+    // thundering herd of Store/linker/WASI setup competing with the
+    // scheduler threads. A bounded conveyor of MAX_PREWARM_PROCESSES keeps
+    // instantiation saturating the (now concurrent) linker without
+    // swamping the runtime; execution permits stay lazy and uncapped.
+    let prewarm = Some(Arc::new(Semaphore::new(
+        limit.map_or(MAX_PREWARM_PROCESSES, |n| n.min(MAX_PREWARM_PROCESSES)),
+    )));
     ADMISSION
         .set(sem)
         .expect("admission controller already initialized");
