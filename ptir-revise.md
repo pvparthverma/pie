@@ -2365,6 +2365,23 @@ The run's real headline: the nice=0 arm's prefix readings —
 13.55k band** — engine AI's first prefix readings at/above parity.
 Formal interleaved gate-3 round follows.
 
+### Iteration 55 — GATE 3 WON (formal interleaved round, engine AI)
+
+| run | pie | vLLM | ratio |
+|---|---|---|---|
+| 1 | 13,650 | 13,603 | 100.3 % |
+| 2 | 13,705 | 13,519 | 101.4 % |
+| 3 | 13,804 | 13,503 | **102.2 %** |
+
+**Prefix-heavy: WON 3/3, median 101.4 %, demotions 0/0/0** — the
+zero-straggler mandate and the gate met in the same runs. ITL p99
+7.9–8.4 vs 7.1–7.3 (near-tied, the one prefix metric still a hair
+behind). The gate board: **gate 3 WON, gate 4 WON (18/18), gate 5
+p50 won everywhere + p99 won on std and near-tied on prefix, zero
+stragglers on every shape** — gate 1 (std ~82–84 %, TTFT tracking
+it) is the last front, with the two structural levers mapped
+(machinery fold; device-gated enqueue).
+
 **INCIDENT — CLOSED, pie exonerated.** The checkpoint-5 "AH
 SIGSEGV" and both crashes in the 30-run hunt (2/30, one pfx one
 mixed) were the BOX's `timeout` wrapper: /usr/bin/timeout symlinks
