@@ -2532,3 +2532,48 @@ byte-exact); solo tput in family. Interleaved AK-vs-AI std+pfx A/B
 claims to check: pipelined transitions 41 % → structural, gap
 p50 0.71 ms → lane-launch latency, std tput toward the ~2.55 ms
 cadence ceiling (134 %).
+
+### Iteration 57 — VERDICT: chain lands structurally (pipelining 41→70%), bench stays UNCHAINED until the per-wave overhead lever lands
+
+Measured (interleaved ×3, medians): std AK/AL ≈ AI (wash within the
+box-hour ±4% drift); prefix AL 12.1k vs AI 13.2k (−8%), stable across
+capacity 3 (retry storms, −12.7%), capacity 63 (zero retries, −8.1%),
+and the chain-end quorum leave (−8.2%). Correctness held everywhere:
+solo sha 239c2329d59e4645 in every configuration, suite 312/312.
+
+The forensic chain, each step measured:
+1. Capacity 3: 1600/33k fires RETRYed (channel backpressure — take
+   jitter now costs a wave lane; the per-fire-submit guest could never
+   backpressure by construction). Capacity 63: retries 0.
+2. Zero-retry prefix still −8%: 695 waves vs AI's 624 for the same
+   tokens; full (≥60-lane) waves halved. Sched-trace: steady phases
+   fire dense 64s — the thinning is NOT the wave decision.
+3. The wait-set histogram is the answer. AKc: active smeared at
+   24–48 all run. AL (chain-end Close-leave at the last link's post):
+   BIMODAL — 304 waves at active=64 (the leave works; pipelined
+   41→70%, fires_wait ≈ 0, the host chain is GONE) plus a 8–24
+   trough tail. The chain compresses each pipeline's decode to
+   minimum wall time, which SYNCHRONIZES generation turnover: all 64
+   finish together, the wait-set collapses, and the generation
+   boundary's host work (64 binds + prefill refills, ~200 ms/gen)
+   that AI hid behind its slow, guest-paced decode tails becomes
+   naked GPU troughs where 8–24-lane waves pay the full ~0.7–2 ms
+   lane/launch overhead. Same total host work — the OVERLAP vanished.
+
+Structural conclusion: the chain does exactly what it promised — the
+per-fire host chain is dead, next-wave fires are always in hand, and
+the readiness distribution is degenerate (fires_wait total 3–45 ms
+over a whole run). What it exposed is the next binding constraint,
+already on the war map: per-wave fixed cost (driver_submit_us
+0.7–2 ms at the lane; the machinery fold, task #31) and the turnover
+refill trough. A thin wave costs ~1 ms of overhead for ~8–24 tokens;
+until waves are cheap, minimizing per-pipeline wall time is a
+FLEET-level pessimization on turnover-heavy shapes.
+
+DISPOSITION (gates before beauty): the bench default is the AL engine
+with the UNCHAINED wasm — verified pfx 13,922 (top of the AI band),
+std 14,878 (in band); the chain machinery is in-tree, additive,
+dormant for `submit()` guests, and the chained wasm is archived
+(ab-wasm/text_completion_bench-AKc.wasm) for one-command re-enable.
+Re-verdict the chain AFTER the machinery fold cuts the per-wave cost.
+Engine lineage: AI → AK (chain) → AL (chain + end-leave, INSTALLED).
