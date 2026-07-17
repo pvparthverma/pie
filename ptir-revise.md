@@ -1283,3 +1283,31 @@ Verdict (interleaved pairs O vs N, fire timing on both): tput
 attributed)**; straggler_fires 18/22 → 13/11; sha
 `239c2329d59e4645` unchanged; engine lib 308/308. Engine
 `engine-O-bindmerge.so`.
+
+### Iteration 27 — turnover-burst re-attribution at HEAD (in progress)
+
+The iteration-14 correlation HOLDS at HEAD (std7-O-1 capture): the
+worst settle-to-settle gaps (44/40/37/23 ms) coincide with
+instantiation bursts (64/36/43/16 inside the gap); the cadence tail
+past p95 is ~7 % of the run — the dominant remaining gate-1 term.
+Narrowing done this pass:
+
+- wasmtime POOLING ALLOCATOR is configured (bootstrap.rs
+  init_wasmtime) — wasm linear-memory mmap churn acquitted.
+- Instantiation already SERIALIZES through the singleton linker
+  actor — the burst is not parallel instantiation CPU; it is the
+  actor grinding ~40 queued instantiations back-to-back (~150 ms of
+  continuous CPU on one tokio worker) PLUS the fresh guest mains
+  (tokenize/prologue) fanning out across the runtime while 64
+  resident guests drain every wave.
+- No custom global allocator (glibc malloc) — allocator contention
+  between guest fan-out and the submit path remains a suspect.
+
+Candidate designs (pick after one more instrumented look at WHICH
+CPU coincides with the stretched waves): (a) spread the linker
+actor's queue — yield between instantiations so the actor never
+monopolizes a worker for 150 ms; (b) global allocator swap
+(mimalloc) — universal, helps the fan-out and submit path alike;
+(c) cap concurrent prewarm below the 64-wide thundering herd
+(needs a derivation, weakest). The prefill-chunking half of the
+turnover tail remains blocked on the operator.
