@@ -2980,3 +2980,16 @@ DEFAULT_RUNAHEAD_DEPTH 2→3 (ptir.rs) — the operator explicitly
 ratified depth 2 ("one fired, one queued") in the original design
 review, so flipping it needs their word. Note depth above 3 is capped
 by MAX_IN_FLIGHT=3 and driver kSchedulerMaxInFlight=3.
+
+**Operator ruled: depth 3 IS the default.** Flipped both constants
+(engine DEFAULT_MAX_IN_FLIGHT=3 with the measured rationale in the
+doc comment; SDK DEFAULT_RUNAHEAD_DEPTH=3), engine AQ built.
+Verification: suite 350/350; c1 solo BITWISE-IDENTICAL
+(`b3335f87f7c5dcad`, same as both depth-2 arms — depth cannot change
+tokens at batch 1); c0 verification run 26,811 tok/s, in-family with
+the D3 arm (26.2–28.0k). Depth >3 remains capped (engine
+MAX_IN_FLIGHT=3, driver kSchedulerMaxInFlight=3 pinned-staging
+sizing); PIE_SCHED_MAX_IN_FLIGHT can still reduce it. Campaign
+standing on the hard-default shape: pie ~27.4k median vs vLLM 33.2k
+= 82.4%; remaining levers: ramp overlap (A) and the residual steady
+host chain (submit 1.7 ms per-lane loops; 20% unpipelined).
