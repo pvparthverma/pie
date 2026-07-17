@@ -239,6 +239,9 @@ pub struct QuorumStats {
     pub cold_hold_fires: u64,
     /// Count of straggler-demotion fires (wave window expired, fired narrow).
     pub straggler_fires: u64,
+    /// Pipelines actually demoted at those fires (idle a full window since
+    /// their own last activity). Healthy workloads: ~0.
+    pub straggler_demotions: u64,
     /// Dummy-run / readiness-miss count (M3 gate: rate < 1%).
     pub readiness_miss: u64,
     /// Wait-for-all wave (M-AB): mean active_pipelines (wait-set size) sampled
@@ -319,6 +322,7 @@ pub(crate) fn aggregate(scheduler_stats: &[Arc<SchedulerStats>]) -> AggregateSta
     let mut q_cold_hold = 0u64;
     let mut q_cold_hold_fires = 0u64;
     let mut q_straggler_fires = 0u64;
+    let mut q_straggler_demotions = 0u64;
     let mut q_readiness_miss = 0u64;
     let mut q_wave_active_sum = 0u64;
     let mut q_wave_missing_sum = 0u64;
@@ -352,6 +356,7 @@ pub(crate) fn aggregate(scheduler_stats: &[Arc<SchedulerStats>]) -> AggregateSta
         q_cold_hold += f.quorum.cold_hold_us.load(Relaxed);
         q_cold_hold_fires += f.quorum.cold_hold_fires.load(Relaxed);
         q_straggler_fires += f.quorum.straggler_fires.load(Relaxed);
+        q_straggler_demotions += f.quorum.straggler_demotions.load(Relaxed);
         q_readiness_miss += f.quorum.readiness_miss.load(Relaxed);
         q_wave_active_sum += f.quorum.wave_active_sum.load(Relaxed);
         q_wave_missing_sum += f.quorum.wave_missing_sum.load(Relaxed);
@@ -431,6 +436,7 @@ pub(crate) fn aggregate(scheduler_stats: &[Arc<SchedulerStats>]) -> AggregateSta
                 cold_hold_us_sum: q_cold_hold,
                 cold_hold_fires: q_cold_hold_fires,
                 straggler_fires: q_straggler_fires,
+                straggler_demotions: q_straggler_demotions,
                 readiness_miss: q_readiness_miss,
                 avg_active_pipelines_at_fire: if q_wave_fires > 0 {
                     q_wave_active_sum / q_wave_fires

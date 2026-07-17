@@ -140,6 +140,11 @@ pub struct QuorumProbes {
     /// wave fired narrow, demoting the absentees. Divide by `total_batches`
     /// for the demotion rate — near-zero on homogeneous decode fleets.
     pub straggler_fires: AtomicU64,
+    /// Pipelines actually DEMOTED (punished) at straggler fires — idle a
+    /// full wave window since their own last activity. `straggler_fires`
+    /// counts narrow WAVES; this counts punished pipelines. A healthy
+    /// workload should hold this at ~0 even when narrow waves occur.
+    pub straggler_demotions: AtomicU64,
 
     /// Dummy-run / readiness-miss count: a pass launched as structurally
     /// ready (F5) whose genuinely-late host edge (grammar mask) had not

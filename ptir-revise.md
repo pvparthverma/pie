@@ -1374,3 +1374,35 @@ intrinsic to the closed-cohort benchmark shape; the standard cure
 (chunked prefill / staggered admission smoothing) remains the open
 operator question. The echo of iteration 4's lesson is recorded:
 control-vs-launch priority is a knife's edge in both directions.
+
+### Iteration 29 — demotion measures idleness, not deadline (KEPT): demotions → ~1/run
+
+Operator re-challenge answered with the true root cause. Census
+decomposition of the residual (0,0) demotions: ALL 135 mid-run
+cases had **gap-since-last-settle = 0.0 ms** — pipelines demoted at
+the exact instant their own wave retired, resubmitting 0.08–15 ms
+later. The wave window measures age from the wave's GATHER START,
+but under depth-3 run-ahead a wave gathers across ~2–3 cadences —
+a pipeline whose settle lands late in the gather meets an
+already-expired window at its natural replenish moment. Zero grace
+by construction; the semantics predate pipelining. The inferlet was
+never at fault.
+
+Fix (quorum.rs): `PipelineWaveState.last_activity` stamped on
+credit arrival and on each of its fires' retirement; the demotion
+branch punishes only pipelines idle a FULL window measured from
+their own last activity. The wave still fires on window expiry (no
+barrier held longer); a crashed guest still demotes after one
+window (anti-stall intact). Counter honesty: `straggler_fires`
+counts narrow WAVES; new `straggler_demotions` counts punished
+pipelines (exported through model_status → bench json); the
+straggler_demotion event now carries per-pid demoted/spared.
+
+Verdict: actual demotions **474 (named era) → 21 (spared
+accounting) → 1 per 256-request run** on the final build; tput
+16,868 (healthy band), pairs vs O a wash (the punishment was
+already rare enough not to move aggregates — the fix is
+correctness of the scheduler's behavior surface, exactly what the
+operator directive demanded); sha unchanged; engine lib 308/308.
+Engine `engine-S4-final.so`. The remaining ~1 is a genuinely idle
+pipeline (end-of-request teardown outlier) — the honest floor.

@@ -148,6 +148,16 @@ struct PipelineWaveState {
     /// consecutive expiry while still credited-and-unbuilt demotes it
     /// (the anti-stall property survives); participation clears the flag.
     straggler_grace: bool,
+    /// The pipeline's last observable liveness: a readiness credit arrived
+    /// or one of its fires retired. Demotion requires a FULL wave window of
+    /// idleness measured from HERE — not from the wave's gather start. With
+    /// run-ahead pipelining a wave gathers across ~2–3 cadences, so a
+    /// pipeline whose fire settles late in the gather met an already-expired
+    /// window at its natural replenish moment and was demoted 0 ms after its
+    /// own settlement (V6 iteration 29: all 135 mid-run demotions in the
+    /// census had gap-since-last-settle = 0.0 ms with resubmission
+    /// 0.08–15 ms later).
+    last_activity: Option<Instant>,
     in_flight: usize,
     generation: u64,
 }
@@ -236,6 +246,7 @@ impl WaitAllPolicy {
             Some(pid) => {
                 let state = self.active_state(pid);
                 state.wave_ready += 1;
+                state.last_activity = Some(now);
             }
             None => self.untracked_ready += 1,
         }
@@ -475,16 +486,31 @@ impl WaitAllPolicy {
                     // Credited backlog: the fire is queued, only composition
                     // excluded it. One grace window before demotion.
                     state.straggler_grace = true;
+                } else if state
+                    .last_activity
+                    .is_some_and(|at| now.saturating_duration_since(at) < window)
+                {
+                    // Active within the window (a fire of its just retired,
+                    // or a credit just arrived and was consumed): its
+                    // natural replenish moment is NOW — the wave fires
+                    // without it, but a pipeline is a straggler only after
+                    // a FULL window of idleness measured from its own last
+                    // activity, not from the wave's gather start.
                 } else {
                     state.demoted = true;
                     state.straggler_grace = false;
+                    if let Some(stats) = &self.stats {
+                        use std::sync::atomic::Ordering::Relaxed;
+                        stats.fire.quorum.straggler_demotions.fetch_add(1, Relaxed);
+                    }
                 }
             }
         }
         if crate::scheduler::fire_timing_enabled() {
-            // Name each demoted pipeline's state: in_flight > 0 means its
-            // drain is settle-gated (the engine's own pipeline lag);
-            // in_flight == 0 means the guest drained but has not resubmitted.
+            // Named absentees with their per-pid OUTCOME: "demoted" means
+            // punished (excluded until next participation); false means
+            // graced (credited backlog) or recently-active (idle-window
+            // rule) — still awaited, merely absent from THIS narrow wave.
             let detail: Vec<serde_json::Value> = missing
                 .iter()
                 .map(|pid| {
@@ -493,6 +519,7 @@ impl WaitAllPolicy {
                         "pid": pid.to_string(),
                         "in_flight": state.map(|s| s.in_flight),
                         "wave_ready": state.map(|s| s.wave_ready),
+                        "demoted": state.map(|s| s.demoted),
                     })
                 })
                 .collect();
@@ -564,11 +591,13 @@ impl WaitAllPolicy {
     /// `decide_wave_at`'s depth cap admits the next wave.
     pub fn on_wave_retired(&mut self, participants: &[Option<PipelineEpoch>]) {
         self.in_flight = self.in_flight.saturating_sub(1);
+        let now = Instant::now();
         for epoch in participants.iter().flatten() {
             if let Some(state) = self.active.get_mut(&epoch.pid)
                 && state.generation == epoch.generation
             {
                 state.in_flight = state.in_flight.saturating_sub(1);
+                state.last_activity = Some(now);
             }
         }
     }

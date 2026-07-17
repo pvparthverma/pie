@@ -220,6 +220,10 @@ impl Session {
                         serde_json::Value::from(inf.fire.quorum.straggler_fires),
                     );
                     stats.insert(
+                        format!("{}.fire.quorum.straggler_demotions", model_name),
+                        serde_json::Value::from(inf.fire.quorum.straggler_demotions),
+                    );
+                    stats.insert(
                         format!("{}.fire.quorum.readiness_miss", model_name),
                         serde_json::Value::from(inf.fire.quorum.readiness_miss),
                     );
