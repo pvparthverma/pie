@@ -2981,6 +2981,21 @@ ratified depth 2 ("one fired, one queued") in the original design
 review, so flipping it needs their word. Note depth above 3 is capped
 by MAX_IN_FLIGHT=3 and driver kSchedulerMaxInFlight=3.
 
+**CORRECTION (operator cross-examination, recorded so it is never
+re-derived wrong):** a gapped transition means REAL GPU idle at any
+depth — waves execute in stream order, so if N+1 is not enqueued when
+N completes, nothing can run (N+2 cannot start before N+1); there is
+no "absorption by the other in-flight wave" (my earlier claim, wrong).
+Depth 3's effect is that late enqueues become RARE (deadline starts a
+full wave earlier), not harmless. Measured GPU idle (sum of positive
+enqueue-after-complete gaps, D3 capture): ramp-in 96 ms/516 ms
+(18.6%), **steady 33 ms/850 ms (3.9%)**, ramp-out 52 ms/113 ms
+(46.2%). The steady 3.9% exactly accounts for steady 35.3k vs the
+no-gap ceiling ~36.7k. Lever ranking unchanged (ramp-in first), but
+the steady 3.9% is a real third lever: stop rebuilding the per-wave
+lane tables on the CPU each wave (machinery fold / device-gated
+enqueue).
+
 **Operator ruled: depth 3 IS the default.** Flipped both constants
 (engine DEFAULT_MAX_IN_FLIGHT=3 with the measured rationale in the
 doc comment; SDK DEFAULT_RUNAHEAD_DEPTH=3), engine AQ built.
