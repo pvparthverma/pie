@@ -108,6 +108,62 @@ pub(crate) fn register_channels(
     }
 }
 
+/// Register `plans` and bind the instance in ONE scheduler control —
+/// the pair always runs back-to-back at join time with only an ordering
+/// dependency, and two round trips doubled the turnover control convoy.
+pub(crate) fn register_channels_bind_classified(
+    driver_idx: DriverId,
+    mut plans: Vec<crate::driver::ChannelRegistrationPlan>,
+    program_id: ProgramId,
+    requested_instance_id: InstanceId,
+    channel_ids: Vec<u64>,
+    seed_values: Vec<ChannelValue>,
+    geometry_class: pie_driver_abi::GeometryClass,
+) -> Result<(Vec<Arc<ChannelEndpoint>>, BoundInstance)> {
+    let handle = scheduler_handle(driver_idx)?;
+    let table = pie_waker::WakerTable::global();
+    for plan in &mut plans {
+        plan.driver_id = driver_idx;
+        plan.reader_wait_id = table.alloc();
+        plan.writer_wait_id = table.alloc();
+    }
+    let pacing_wait_id = table.alloc();
+    let wait_ids: Vec<u64> = plans
+        .iter()
+        .flat_map(|plan| [plan.reader_wait_id, plan.writer_wait_id])
+        .chain([pacing_wait_id])
+        .collect();
+    let bind = InstanceBindingPlan {
+        driver_id: driver_idx,
+        program_id,
+        requested_instance_id,
+        pacing_wait_id,
+        channel_ids,
+        seed_values,
+        geometry_class,
+    };
+    match handle.register_channels_bind(plans, bind) {
+        Ok((channels, bound)) => {
+            let closer_handle = handle.clone();
+            let closer: crate::driver::ChannelCloser =
+                Arc::new(move |channel_id| closer_handle.close_channel(channel_id));
+            let endpoints = channels
+                .into_iter()
+                .map(|channel| {
+                    Arc::new(ChannelEndpoint::new(channel).with_closer(Arc::clone(&closer)))
+                })
+                .collect();
+            Ok((endpoints, bound))
+        }
+        Err(error) => {
+            for wait_id in wait_ids {
+                table.free(wait_id);
+            }
+            Err(error)
+        }
+    }
+}
+
 pub(crate) fn bind_instance(
     driver_idx: DriverId,
     program_id: ProgramId,

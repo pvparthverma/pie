@@ -470,45 +470,13 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                         .unwrap_or_default(),
                 });
             }
-            let registered = match crate::scheduler::register_channels(0, registration_plans) {
-                Ok(endpoints) => endpoints,
-                Err(error) => {
-                    for attached in &cells {
-                        attached.lock().unwrap().detach(instance_id);
-                    }
-                    return Ok(Err(format!("pipeline: register channels: {error:#}")));
-                }
-            };
-            if registered.len() != missing_dense.len() {
-                for attached in &cells {
-                    attached.lock().unwrap().detach(instance_id);
-                }
-                return Ok(Err(
-                    "pipeline: channel registration count mismatch".to_string()
-                ));
-            }
-            for (dense, endpoint) in missing_dense.into_iter().zip(registered) {
-                if let Err(error) = cells[dense].lock().unwrap().attach_endpoint(endpoint) {
-                    for attached in &cells {
-                        attached.lock().unwrap().detach(instance_id);
-                    }
-                    return Ok(Err(format!("pipeline: channel {dense} endpoint: {error}")));
-                }
-            }
-            if bind_timing.is_some() {
-                bind_stages[2] = crate::scheduler::fire_timing_now_us();
-            }
-
-            // All validation passed — stamp the container's roles onto the
-            // cells (the bind point) and mint the instance identity (the
-            // driver's persistent channel-arena key). The await FIFO is owned by
-            // the PIPELINE now (W3.1), wired to the channels at submit.
-            // Capture the dense-index → global-channel-id map now that the cells
-            // are validated (multi-pass channels: a global id is stable across
-            // every pass a channel binds into).
+            // All validation passed — capture ids, register the program
+            // (hash-cached, synchronous), and stage the seeds BEFORE the one
+            // combined register+bind control: the bind consumes only
+            // pre-known ids and host-staged seed bytes, so registration and
+            // bind have a pure ORDERING dependency — two separate controls
+            // doubled the turnover convoy (V6 iteration 25).
             let channel_ids: Vec<u64> = cells.iter().map(|c| c.lock().unwrap().global_id).collect();
-            // Capture the bound channel resource reps so `submit` can point each
-            // channel's await queue at the feeding pipeline (W3.1).
             let channel_reps: Vec<u32> = channels.iter().map(|c| c.rep()).collect();
             let program_id = match crate::scheduler::register_program(
                 0,
@@ -522,7 +490,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 Err(e) => return Ok(Err(format!("pipeline: register program: {e:#}"))),
             };
             if bind_timing.is_some() {
-                bind_stages[3] = crate::scheduler::fire_timing_now_us();
+                bind_stages[2] = crate::scheduler::fire_timing_now_us();
+                bind_stages[3] = bind_stages[2];
             }
             let mut instance_seeds = Vec::new();
             let mut seed_values = Vec::new();
@@ -549,22 +518,42 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 instance_id,
                 seeds: instance_seeds,
             };
-            let bound_instance = match crate::scheduler::bind_instance_classified(
-                0,
-                program_id,
-                instance.instance_id,
-                channel_ids.clone(),
-                seed_values,
-                geometry_class,
-            ) {
-                Ok(bound) => bound,
-                Err(e) => {
-                    for cell in &cells {
-                        cell.lock().unwrap().detach(instance_id);
+            let (registered, bound_instance) =
+                match crate::scheduler::register_channels_bind_classified(
+                    0,
+                    registration_plans,
+                    program_id,
+                    instance.instance_id,
+                    channel_ids.clone(),
+                    seed_values,
+                    geometry_class,
+                ) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        for attached in &cells {
+                            attached.lock().unwrap().detach(instance_id);
+                        }
+                        return Ok(Err(format!("pipeline: register+bind: {error:#}")));
                     }
-                    return Ok(Err(format!("pipeline: bind instance: {e:#}")));
+                };
+            if registered.len() != missing_dense.len() {
+                let _ = crate::scheduler::close_instance(&bound_instance);
+                for attached in &cells {
+                    attached.lock().unwrap().detach(instance_id);
                 }
-            };
+                return Ok(Err(
+                    "pipeline: channel registration count mismatch".to_string()
+                ));
+            }
+            for (dense, endpoint) in missing_dense.into_iter().zip(registered) {
+                if let Err(error) = cells[dense].lock().unwrap().attach_endpoint(endpoint) {
+                    let _ = crate::scheduler::close_instance(&bound_instance);
+                    for attached in &cells {
+                        attached.lock().unwrap().detach(instance_id);
+                    }
+                    return Ok(Err(format!("pipeline: channel {dense} endpoint: {error}")));
+                }
+            }
             if bind_timing.is_some() {
                 bind_stages[4] = crate::scheduler::fire_timing_now_us();
             }

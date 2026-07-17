@@ -339,6 +339,15 @@ enum SchedulerItem {
         plan: InstanceBindingPlan,
         response: crossbeam::channel::Sender<Result<BoundInstance>>,
     },
+    /// One dispatch registering an instance's channels AND binding it —
+    /// the two per-join controls always run back-to-back with only an
+    /// ordering dependency, and dispatching them separately doubled the
+    /// turnover control convoy (V6 iteration 25 attribution).
+    RegisterChannelsBind {
+        plans: Vec<ChannelRegistrationPlan>,
+        bind: InstanceBindingPlan,
+        response: crossbeam::channel::Sender<Result<(Vec<RegisteredChannel>, BoundInstance)>>,
+    },
     CopyKv {
         plan: crate::driver::KvCopyPlan,
         response: crossbeam::channel::Sender<Result<SubmissionCompletion>>,
@@ -469,6 +478,15 @@ enum QueuedItem {
     BindInstance {
         plan: InstanceBindingPlan,
         response: crossbeam::channel::Sender<Result<BoundInstance>>,
+    },
+    /// One dispatch registering an instance's channels AND binding it —
+    /// the two per-join controls always run back-to-back with only an
+    /// ordering dependency, and dispatching them separately doubled the
+    /// turnover control convoy (V6 iteration 25 attribution).
+    RegisterChannelsBind {
+        plans: Vec<ChannelRegistrationPlan>,
+        bind: InstanceBindingPlan,
+        response: crossbeam::channel::Sender<Result<(Vec<RegisteredChannel>, BoundInstance)>>,
     },
     CopyKv {
         plan: crate::driver::KvCopyPlan,
@@ -765,6 +783,20 @@ impl SchedulerHandle {
     pub fn bind_instance(&self, plan: InstanceBindingPlan) -> Result<BoundInstance> {
         let (tx, rx) = crossbeam::channel::bounded(1);
         self.send(SchedulerItem::BindInstance { plan, response: tx })?;
+        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+    }
+
+    pub fn register_channels_bind(
+        &self,
+        plans: Vec<ChannelRegistrationPlan>,
+        bind: InstanceBindingPlan,
+    ) -> Result<(Vec<RegisteredChannel>, BoundInstance)> {
+        let (tx, rx) = crossbeam::channel::bounded(1);
+        self.send(SchedulerItem::RegisterChannelsBind {
+            plans,
+            bind,
+            response: tx,
+        })?;
         rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
     }
 
@@ -1194,6 +1226,9 @@ impl BatchScheduler {
                     format!("RegisterChannels({})", plans.len())
                 }
                 QueuedItem::BindInstance { .. } => "BindInstance".to_string(),
+                QueuedItem::RegisterChannelsBind { .. } => {
+                    "RegisterChannelsBind".to_string()
+                }
                 QueuedItem::CopyKv { .. } => "CopyKv".to_string(),
                 QueuedItem::CopyKvTracked { .. } => "CopyKvTracked".to_string(),
                 QueuedItem::CopyState { .. } => "CopyState".to_string(),
@@ -1468,6 +1503,17 @@ impl BatchScheduler {
             SchedulerItem::BindInstance { plan, response } => {
                 pending.push_back(QueuedItem::BindInstance { plan, response });
             }
+            SchedulerItem::RegisterChannelsBind {
+                plans,
+                bind,
+                response,
+            } => {
+                pending.push_back(QueuedItem::RegisterChannelsBind {
+                    plans,
+                    bind,
+                    response,
+                });
+            }
             SchedulerItem::CopyKv { plan, response } => {
                 pending.push_back(QueuedItem::CopyKv { plan, response });
             }
@@ -1676,6 +1722,7 @@ impl BatchScheduler {
                     | QueuedItem::RegisterChannel { .. }
                     | QueuedItem::RegisterChannels { .. }
                     | QueuedItem::BindInstance { .. }
+                    | QueuedItem::RegisterChannelsBind { .. }
                     | QueuedItem::CloseChannel { .. }
             )
     }
@@ -1705,6 +1752,7 @@ impl BatchScheduler {
                 | QueuedItem::RegisterChannel { .. }
                 | QueuedItem::RegisterChannels { .. }
                 | QueuedItem::BindInstance { .. }
+                | QueuedItem::RegisterChannelsBind { .. }
                 | QueuedItem::CloseInstance { .. }
                 | QueuedItem::CloseChannel { .. }
         )
@@ -1767,6 +1815,7 @@ impl BatchScheduler {
                             | QueuedItem::RegisterChannel { .. }
                             | QueuedItem::RegisterChannels { .. }
                             | QueuedItem::BindInstance { .. }
+                            | QueuedItem::RegisterChannelsBind { .. }
                             | QueuedItem::CloseInstance { .. }
                             | QueuedItem::CloseChannel { .. }
                     ))
@@ -2305,6 +2354,7 @@ impl BatchScheduler {
             QueuedItem::RegisterChannel { .. } => "register_channel",
             QueuedItem::RegisterChannels { .. } => "register_channels",
             QueuedItem::BindInstance { .. } => "bind_instance",
+            QueuedItem::RegisterChannelsBind { .. } => "register_channels_bind",
             QueuedItem::CopyKv { .. } => "copy_kv",
             QueuedItem::CopyKvTracked { .. } => "copy_kv_tracked",
             QueuedItem::CopyState { .. } => "copy_state",
@@ -2461,6 +2511,80 @@ impl BatchScheduler {
                         None => Err(anyhow!("driver has no backend installed")),
                     }
                 };
+                let _ = response.send(result);
+            }
+            QueuedItem::RegisterChannelsBind {
+                plans,
+                bind,
+                response,
+            } => {
+                // Registration then bind in ONE control dispatch (the pair
+                // always runs back-to-back with only an ordering
+                // dependency); a bind failure rolls the registrations back
+                // so the caller observes all-or-nothing.
+                let result = (|| {
+                    let driver = driver
+                        .as_mut()
+                        .ok_or_else(|| anyhow!("driver has no backend installed"))?;
+                    let mut registered = Vec::with_capacity(plans.len());
+                    let mut registered_ids = Vec::with_capacity(plans.len());
+                    let mut error = None;
+                    for plan in &plans {
+                        if channels.contains(&plan.channel_id) {
+                            error = Some(anyhow!(
+                                "channel {} is already registered",
+                                plan.channel_id
+                            ));
+                            break;
+                        }
+                        match driver.register_channel(plan) {
+                            Ok(channel) => {
+                                channels.insert(plan.channel_id);
+                                registered_ids.push(plan.channel_id);
+                                registered.push(channel);
+                            }
+                            Err(cause) => {
+                                error = Some(cause);
+                                break;
+                            }
+                        }
+                    }
+                    let rollback = |driver: &mut DriverBackend,
+                                    channels: &mut HashSet<u64>,
+                                    ids: Vec<u64>| {
+                        for channel_id in ids.into_iter().rev() {
+                            let _ = driver.close_channel(channel_id);
+                            channels.remove(&channel_id);
+                        }
+                    };
+                    if let Some(error) = error {
+                        rollback(driver, channels, registered_ids);
+                        return Err(error);
+                    }
+                    if bind.requested_instance_id != 0
+                        && instances.contains_key(&bind.requested_instance_id)
+                    {
+                        rollback(driver, channels, registered_ids);
+                        return Err(anyhow!(
+                            "instance {} is already bound",
+                            bind.requested_instance_id
+                        ));
+                    }
+                    let bound = match driver.bind_instance(&bind) {
+                        Ok(bound) => bound,
+                        Err(error) => {
+                            rollback(driver, channels, registered_ids);
+                            return Err(error);
+                        }
+                    };
+                    if instances.contains_key(&bound.instance_id) {
+                        let _ = driver.close_instance(bound.instance_id);
+                        rollback(driver, channels, registered_ids);
+                        return Err(anyhow!("instance {} is already bound", bound.instance_id));
+                    }
+                    instances.insert(bound.instance_id, TrackedInstance::from_bound(&bound));
+                    Ok((registered, bound))
+                })();
                 let _ = response.send(result);
             }
             QueuedItem::CopyKv { plan, response } => {
