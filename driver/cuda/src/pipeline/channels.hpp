@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <span>
 #include <vector>
 
@@ -36,6 +37,7 @@
 
 #include "cuda_check.hpp"
 #include "pie_native/ptir/trace.hpp"
+#include "runahead.hpp"
 
 namespace pie_cuda_driver::pipeline {
 
@@ -145,25 +147,95 @@ __global__ void k_commit_bump_batch(
         value.commit);
 }
 
+// Rotating pinned+device staging for the per-wave channel-machinery
+// uploads (commit-bump lanes, settlement lanes, pull-validate tickets and
+// lanes). One rotation slot per potentially in-flight wave
+// (`kUploadStagingDepth` — the single-sourced staging invariant): a slot
+// is reused only after its wave has retired, which the run-ahead depth
+// guarantees before the host can begin the reusing wave. Buffers grow
+// geometrically and are never freed mid-run, so steady-state waves
+// perform ZERO CUDA allocations and copy from pinned (not pageable)
+// memory on the launch path. Measured motivation: 4 cudaMallocAsync +
+// 4 cudaFreeAsync + 4 pageable H2D staging copies per wave inside the
+// lane-serial begin/settlement pools (ptir-revise.md iterations 58–61).
+class MachineryUploadArena {
+public:
+    enum Role : std::size_t {
+        kCommitBump = 0,
+        kSettle = 1,
+        kPullTickets = 2,
+        kPullLanes = 3,
+        kRoleCount = 4,
+    };
+
+    struct View {
+        void* host = nullptr;
+        void* device = nullptr;
+    };
+
+    // Rotate to the next wave slot. Called once at launch begin; the
+    // wave's later machinery launches (settle/commit-bump at finish) use
+    // the same slot.
+    void advance() { next_ = (next_ + 1) % kUploadStagingDepth; }
+
+    // Pinned-host + device staging for `bytes` in `role` of the current
+    // slot. Growth is synchronous and rare (converges to the largest
+    // batch shape); steady state allocates nothing.
+    View acquire(Role role, std::size_t bytes) {
+        if (bytes == 0) return {};
+        Buffer& buffer = slots_[next_][role];
+        if (buffer.capacity < bytes) {
+            std::size_t grown = buffer.capacity == 0 ? 256 : buffer.capacity;
+            while (grown < bytes) grown *= 2;
+            if (buffer.host != nullptr) CUDA_CHECK(cudaFreeHost(buffer.host));
+            if (buffer.device != nullptr) CUDA_CHECK(cudaFree(buffer.device));
+            buffer.host = nullptr;
+            buffer.device = nullptr;
+            CUDA_CHECK(cudaHostAlloc(&buffer.host, grown, cudaHostAllocDefault));
+            CUDA_CHECK(cudaMalloc(&buffer.device, grown));
+            buffer.capacity = grown;
+        }
+        return {buffer.host, buffer.device};
+    }
+
+    ~MachineryUploadArena() {
+        for (auto& slot : slots_) {
+            for (Buffer& buffer : slot) {
+                if (buffer.host != nullptr) cudaFreeHost(buffer.host);
+                if (buffer.device != nullptr) cudaFree(buffer.device);
+            }
+        }
+    }
+
+private:
+    struct Buffer {
+        void* host = nullptr;
+        void* device = nullptr;
+        std::size_t capacity = 0;
+    };
+    Buffer slots_[kUploadStagingDepth][kRoleCount];
+    std::size_t next_ = 0;
+};
+
 inline void launch_commit_bump_batch(
     std::span<const CommitBumpLane> lanes,
+    MachineryUploadArena& arena,
     cudaStream_t stream) {
     if (lanes.empty()) return;
-    CommitBumpLane* device = nullptr;
-    CUDA_CHECK(cudaMallocAsync(
-        reinterpret_cast<void**>(&device),
-        lanes.size() * sizeof(CommitBumpLane),
-        stream));
+    const std::size_t bytes = lanes.size() * sizeof(CommitBumpLane);
+    const MachineryUploadArena::View staging =
+        arena.acquire(MachineryUploadArena::kCommitBump, bytes);
+    std::memcpy(staging.host, lanes.data(), bytes);
     CUDA_CHECK(cudaMemcpyAsync(
-        device,
-        lanes.data(),
-        lanes.size() * sizeof(CommitBumpLane),
+        staging.device,
+        staging.host,
+        bytes,
         cudaMemcpyHostToDevice,
         stream));
     k_commit_bump_batch<<<lanes.size(), 1, 0, stream>>>(
-        device, static_cast<std::uint32_t>(lanes.size()));
+        static_cast<CommitBumpLane*>(staging.device),
+        static_cast<std::uint32_t>(lanes.size()));
     CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaFreeAsync(device, stream));
 }
 
 inline constexpr std::uint32_t kMaxConditionalConsumeChannels = 64;
@@ -352,73 +424,68 @@ inline constexpr std::uint32_t kTicketRequireInput = 1u << 4;
 
     inline void launch_settle_host_channels_batch(
         std::span<const HostChannelSettlementLane> lanes,
+        MachineryUploadArena& arena,
         cudaStream_t stream) {
         if (lanes.empty()) return;
-        HostChannelSettlementLane* device = nullptr;
-        CUDA_CHECK(cudaMallocAsync(
-            reinterpret_cast<void**>(&device),
-            lanes.size() * sizeof(HostChannelSettlementLane),
-            stream));
+        const std::size_t bytes =
+            lanes.size() * sizeof(HostChannelSettlementLane);
+        const MachineryUploadArena::View staging =
+            arena.acquire(MachineryUploadArena::kSettle, bytes);
+        std::memcpy(staging.host, lanes.data(), bytes);
         CUDA_CHECK(cudaMemcpyAsync(
-            device,
-            lanes.data(),
-            lanes.size() * sizeof(HostChannelSettlementLane),
+            staging.device,
+            staging.host,
+            bytes,
             cudaMemcpyHostToDevice,
             stream));
         k_settle_host_channels_batch<<<lanes.size(), 128, 0, stream>>>(
-            device, static_cast<std::uint32_t>(lanes.size()));
+            static_cast<HostChannelSettlementLane*>(staging.device),
+            static_cast<std::uint32_t>(lanes.size()));
         CUDA_CHECK(cudaGetLastError());
-        CUDA_CHECK(cudaFreeAsync(device, stream));
     }
 
+    // Returns the ARENA-owned device ticket array for this wave's slot (or
+    // nullptr when the wave carries no tickets). The pointer stays valid
+    // through the wave's settlement — the rotation depth guarantees it —
+    // and is never freed by callers.
     inline DeviceHostChannelTicket* launch_pull_validate_host_channels_batch(
         const std::vector<DeviceHostChannelTicket>& tickets,
         const std::vector<PullValidateHostChannelLane>& lanes,
+        MachineryUploadArena& arena,
         cudaStream_t stream) {
         if (lanes.empty()) return nullptr;
         DeviceHostChannelTicket* device_tickets = nullptr;
-        PullValidateHostChannelLane* device_lanes = nullptr;
-        try {
-            if (!tickets.empty()) {
-                CUDA_CHECK(cudaMallocAsync(
-                    reinterpret_cast<void**>(&device_tickets),
-                    tickets.size() * sizeof(DeviceHostChannelTicket),
-                    stream));
-                CUDA_CHECK(cudaMemcpyAsync(
-                    device_tickets,
-                    tickets.data(),
-                    tickets.size() * sizeof(DeviceHostChannelTicket),
-                    cudaMemcpyHostToDevice,
-                    stream));
-            }
-            CUDA_CHECK(cudaMallocAsync(
-                reinterpret_cast<void**>(&device_lanes),
-                lanes.size() * sizeof(PullValidateHostChannelLane),
-                stream));
+        if (!tickets.empty()) {
+            const std::size_t ticket_bytes =
+                tickets.size() * sizeof(DeviceHostChannelTicket);
+            const MachineryUploadArena::View staging =
+                arena.acquire(MachineryUploadArena::kPullTickets, ticket_bytes);
+            std::memcpy(staging.host, tickets.data(), ticket_bytes);
             CUDA_CHECK(cudaMemcpyAsync(
-                device_lanes,
-                lanes.data(),
-                lanes.size() * sizeof(PullValidateHostChannelLane),
+                staging.device,
+                staging.host,
+                ticket_bytes,
                 cudaMemcpyHostToDevice,
                 stream));
-            k_pull_validate_host_channels_batch<<<lanes.size(), 256, 0, stream>>>(
-                device_tickets,
-                device_lanes,
-                static_cast<std::uint32_t>(lanes.size()));
-            CUDA_CHECK(cudaGetLastError());
-            CUDA_CHECK(cudaFreeAsync(device_lanes, stream));
-        } catch (...) {
-            auto release = [stream](void* allocation) {
-                if (allocation == nullptr) return;
-                if (cudaFreeAsync(allocation, stream) != cudaSuccess) {
-                    cudaStreamSynchronize(stream);
-                    cudaFree(allocation);
-                }
-            };
-            release(device_lanes);
-            release(device_tickets);
-            throw;
+            device_tickets =
+                static_cast<DeviceHostChannelTicket*>(staging.device);
         }
+        const std::size_t lane_bytes =
+            lanes.size() * sizeof(PullValidateHostChannelLane);
+        const MachineryUploadArena::View lane_staging =
+            arena.acquire(MachineryUploadArena::kPullLanes, lane_bytes);
+        std::memcpy(lane_staging.host, lanes.data(), lane_bytes);
+        CUDA_CHECK(cudaMemcpyAsync(
+            lane_staging.device,
+            lane_staging.host,
+            lane_bytes,
+            cudaMemcpyHostToDevice,
+            stream));
+        k_pull_validate_host_channels_batch<<<lanes.size(), 256, 0, stream>>>(
+            device_tickets,
+            static_cast<PullValidateHostChannelLane*>(lane_staging.device),
+            static_cast<std::uint32_t>(lanes.size()));
+        CUDA_CHECK(cudaGetLastError());
         return device_tickets;
     }
 
