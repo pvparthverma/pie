@@ -1169,3 +1169,39 @@ not stragglers — but that alone keeps the half-fleet waves).
 Next iteration takes the builder side: make dispatch's launch
 gather rotate past queued controls the same way the preview wanted
 to, THEN re-apply the preview change so both see the same set.
+
+### Iteration 23 — two-sided gather past non-ordering queue items (KEPT)
+
+The re-attempt after iteration 22's deadlock, moving BOTH sides
+together (engine `engine-M3-barrier.so`):
+
+- `lifecycle_control` hoisted to an associated fn: registers, binds,
+  closes never order against a QUEUED launch (a fire can only be
+  submitted after its own bind returned to the guest).
+- `dispatch_launch_batch`'s gather and `peek_launch_batch`'s preview
+  now share one rule: skip lifecycle controls outright; skip
+  Prepare/PreLaunchCopy items while BARRIERING their
+  instance/pipeline (later launches of the same lane defer — the
+  mixed prepared/direct-fire ordering hole); stop at pool resizes
+  and state copies. Preview mirrors gather exactly (the RV-20 rule
+  that iteration 22 violated).
+
+Verdict:
+- No deadlock (solo + 3 full-load runs clean); sha
+  `239c2329d59e4645` unchanged; engine lib 307/307.
+- Demotion census: demoted pids 495 → **126 (−75 %)**; credited
+  demotions 321 → 71; straggler-wave batch p50 20 → 50; true-jitter
+  (ready=0) 55.
+- Interleaved A/B vs L: tput non-negative (16,615/16,211 vs
+  16,470/16,180); **ITL p99 10.5/11.4 vs 13.9/14.6 ms** — a
+  consistent ~3 ms tail cut, the largest single gate-5 improvement
+  so far.
+
+Residual 71 credited demotions, next attribution: (a) grouping
+rejections — fires that do not compose with the current batch
+(mask-solo, geometry class, capacity) are excluded and their
+pipelines demoted; (b) barriered launches behind their own
+pipeline's in-progress preparation when the prepare thread backs up
+at turnover. Both are engine-schedulable work, so the same
+"backlog, not stragglers" argument applies; whether to exempt them
+from demotion (vs unblocking) is the next iteration's question.

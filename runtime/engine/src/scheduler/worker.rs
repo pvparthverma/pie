@@ -1692,6 +1692,24 @@ impl BatchScheduler {
     /// it occupies the free control slot exactly like a lifecycle control.
     /// Rotating front launches past it cannot break copy→consumer coupling —
     /// a consumer launch is enqueued behind its copy and stays behind it (a
+    /// Lifecycle controls (registers, binds, closes) never order against a
+    /// launch already in the queue: a fire can only be submitted after its
+    /// own bind returned to the guest, so every queued launch's lifecycle
+    /// dependencies have already dispatched. Only `PreLaunchCopy` (channel
+    /// data feeding a later queued launch of the same pipeline) and pool
+    /// resizes (pipe drains) order against queued launches.
+    const fn lifecycle_control(item: &QueuedItem) -> bool {
+        matches!(
+            item,
+            QueuedItem::RegisterProgram { .. }
+                | QueuedItem::RegisterChannel { .. }
+                | QueuedItem::RegisterChannels { .. }
+                | QueuedItem::BindInstance { .. }
+                | QueuedItem::CloseInstance { .. }
+                | QueuedItem::CloseChannel { .. }
+        )
+    }
+
     /// launch that reached the queue front has no queued copy left).
     fn rotate_launch_for_wave_work(
         pending: &mut VecDeque<QueuedItem>,
@@ -1708,24 +1726,14 @@ impl BatchScheduler {
         else {
             return false;
         };
-        const fn lifecycle_control(item: &QueuedItem) -> bool {
-            matches!(
-                item,
-                QueuedItem::RegisterProgram { .. }
-                    | QueuedItem::RegisterChannel { .. }
-                    | QueuedItem::RegisterChannels { .. }
-                    | QueuedItem::BindInstance { .. }
-                    | QueuedItem::CloseInstance { .. }
-                    | QueuedItem::CloseChannel { .. }
-            )
-        }
         if matches!(work, QueuedItem::Prepare(_)) {
             if !allow_preparation {
                 return false;
             }
         } else if !(Self::standalone_copy(work)
             || (allow_controls
-                && (lifecycle_control(work) || matches!(work, QueuedItem::PreLaunchCopy { .. }))))
+                && (Self::lifecycle_control(work)
+                    || matches!(work, QueuedItem::PreLaunchCopy { .. }))))
         {
             return false;
         }
@@ -1847,10 +1855,38 @@ impl BatchScheduler {
         let mut blocked_pipelines = HashSet::new();
         let mut pipelines = HashSet::new();
         let mut structurally_full = false;
+        let mut barrier_instances: HashSet<u64> = HashSet::new();
+        let mut barrier_pipelines: HashSet<ProcessId> = HashSet::new();
         for item in pending.iter() {
-            let QueuedItem::Launch(next) = item else {
-                break;
+            let next = match item {
+                QueuedItem::Launch(next) => next,
+                // Mirror dispatch_launch_batch exactly: skip lifecycle
+                // controls; skip preparations/pre-launch copies while
+                // barriering their instance/pipeline; stop at everything
+                // else (pool resizes, state copies).
+                item if Self::lifecycle_control(item) => continue,
+                QueuedItem::Prepare(request) => {
+                    barrier_instances.insert(request.instance_id);
+                    if let Some(pid) = request.pipeline_id {
+                        barrier_pipelines.insert(pid);
+                    }
+                    continue;
+                }
+                QueuedItem::PreLaunchCopy { pipeline_id, .. } => {
+                    if let Some(pid) = pipeline_id {
+                        barrier_pipelines.insert(*pid);
+                    }
+                    continue;
+                }
+                _ => break,
             };
+            if barrier_instances.contains(&next.instance_id)
+                || next
+                    .pipeline_id
+                    .is_some_and(|pid| barrier_pipelines.contains(&pid))
+            {
+                continue;
+            }
             if !instances.contains_key(&next.instance_id) {
                 continue;
             }
@@ -2570,7 +2606,52 @@ impl BatchScheduler {
         let mut deferred = VecDeque::new();
         let mut blocked_pipelines = HashSet::new();
         let mut rejected_stale = false;
-        while let Some(QueuedItem::Launch(next)) = pending.front() {
+        let mut barrier_instances: HashSet<u64> = HashSet::new();
+        let mut barrier_pipelines: HashSet<ProcessId> = HashSet::new();
+        loop {
+            // Gather past items that do not order against queued launches:
+            // lifecycle controls never do (see `lifecycle_control`);
+            // preparations and pre-launch copies order only against LATER
+            // fires of their own instance/pipeline, so they are skipped
+            // with a barrier that defers exactly those. Breaking on the
+            // first non-Launch let one queued close or preparation split
+            // the fleet — half-size waves and demoted pipelines whose
+            // fires were credited and queued (iteration 21 census).
+            // Deferred items return to the queue front in original order.
+            match pending.front() {
+                Some(QueuedItem::Launch(_)) => {}
+                Some(item) if Self::lifecycle_control(item) => {
+                    deferred.push_back(pending.pop_front().expect("control front"));
+                    continue;
+                }
+                Some(QueuedItem::Prepare(request)) => {
+                    barrier_instances.insert(request.instance_id);
+                    if let Some(pid) = request.pipeline_id {
+                        barrier_pipelines.insert(pid);
+                    }
+                    deferred.push_back(pending.pop_front().expect("prepare front"));
+                    continue;
+                }
+                Some(QueuedItem::PreLaunchCopy { pipeline_id, .. }) => {
+                    if let Some(pid) = pipeline_id {
+                        barrier_pipelines.insert(*pid);
+                    }
+                    deferred.push_back(pending.pop_front().expect("copy front"));
+                    continue;
+                }
+                _ => break,
+            }
+            let Some(QueuedItem::Launch(next)) = pending.front() else {
+                unreachable!();
+            };
+            if barrier_instances.contains(&next.instance_id)
+                || next
+                    .pipeline_id
+                    .is_some_and(|pid| barrier_pipelines.contains(&pid))
+            {
+                deferred.push_back(pending.pop_front().expect("barriered launch front"));
+                continue;
+            }
             if next.completion.is_settled() {
                 let Some(QueuedItem::Launch(dropped)) = pending.pop_front() else {
                     unreachable!();
