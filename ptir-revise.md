@@ -1473,3 +1473,18 @@ tput a wash; **ITL p99 and max better on BOTH pairs; straggler
 lands within the gather window naturally. Demotions near zero
 (10/0). sha identical; 308/308. Engine `engine-U-depth2.so`,
 wasm `wasm-depth2.wasm` (both now the installed defaults).
+
+### Iteration 33 — EOS-hold measurement (operator question)
+
+"Can demotions/holds come from the last submission before EOS?"
+Measured at current defaults (depth 2 + cadence threshold, fresh
+instrumented run): late-fired waves 8/696 = **1.1 %**, each held
+~6.1 ms. Of 132 pipeline-holds inside those late waves, **7 (5 %)
+were finished pipelines** (the EOS scenario — last submit done,
+close not yet landed; iteration 18's close-leave plus depth 2's
+at-cap accounting already bound this to ~1 cadence per request);
+**125 (95 %) were ACTIVE pipelines mid-refill** — the lane-vacuum
+population (chunking decision). EOS-hold aggregate cost ≈ 7 × 6 ms
+across 64 lanes ≈ noise; the optional literal-zero refinement
+(inferlet closes right after its FINAL submit — natural API idiom)
+is recorded but not landed: no gate would move.
