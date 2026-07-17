@@ -384,22 +384,38 @@ struct TicketReservation {
     cells: BoundCells,
     heads: Vec<u64>,
     tails: Vec<u64>,
+    /// Fires reserved (an engine-side chain reserves its whole range up
+    /// front — tickets are monotonic +1-per-fire sequence numbers, so the
+    /// scheduler derives link `k`'s expectations as the stored first pair
+    /// advanced by `k`).
+    count: u64,
     committed: bool,
 }
 
 impl TicketReservation {
     fn new(cells: &BoundCells, accesses: &[(bool, bool)]) -> Self {
+        Self::new_chain(cells, accesses, 1)
+    }
+
+    fn new_chain(cells: &BoundCells, accesses: &[(bool, bool)], count: u64) -> Self {
+        debug_assert!(count >= 1);
         let (heads, tails) = cells
             .iter()
             .zip(accesses)
             .map(|(cell, &(consume, publish))| {
-                cell.lock().unwrap().reserve_device_ticket(consume, publish)
+                let mut cell = cell.lock().unwrap();
+                let first = cell.reserve_device_ticket(consume, publish);
+                for _ in 1..count {
+                    cell.reserve_device_ticket(consume, publish);
+                }
+                first
             })
             .unzip();
         Self {
             cells: cells.clone(),
             heads,
             tails,
+            count,
             committed: false,
         }
     }
@@ -420,10 +436,23 @@ impl Drop for TicketReservation {
             return;
         }
         for ((cell, &head), &tail) in self.cells.iter().zip(&self.heads).zip(&self.tails).rev() {
-            if !cell.lock().unwrap().rollback_device_ticket(head, tail) {
-                tracing::error!(
-                    "channel ticket rollback lost LIFO ownership; preserving newer reservations"
-                );
+            let mut cell = cell.lock().unwrap();
+            for k in (0..self.count).rev() {
+                let head_k = if head == crate::driver::command::CHANNEL_TICKET_NONE {
+                    head
+                } else {
+                    head + k
+                };
+                let tail_k = if tail == crate::driver::command::CHANNEL_TICKET_NONE {
+                    tail
+                } else {
+                    tail + k
+                };
+                if !cell.rollback_device_ticket(head_k, tail_k) {
+                    tracing::error!(
+                        "channel ticket rollback lost LIFO ownership; preserving newer reservations"
+                    );
+                }
             }
         }
     }
@@ -465,13 +494,23 @@ pub(crate) async fn await_channel_progress(
 
 type Anyhow<T> = anyhow::Result<T>;
 
-/// The body behind `forward-pass.submit(on)`.
+/// The body behind `forward-pass.submit(on)` (`chain = 1`) and
+/// `forward-pass.submit-chain(on, count)` (`chain = count`): a chain
+/// reserves the whole extent — KV token bound, containment envelope,
+/// channel tickets — up front, submits the first link, and the scheduler
+/// re-arms the remaining `count - 1` structurally identical fires itself.
 pub async fn submit_pass<C: FireContext>(
     ctx: &mut C,
     this: Resource<Pipeline>,
     fwd: Resource<ForwardPass>,
+    chain: u32,
 ) -> Anyhow<Result<(), String>> {
     {
+        if chain == 0 {
+            return Ok(Err(
+                "pipeline: submit-chain: count must be >= 1".to_string()
+            ));
+        }
         // Device-geometry pass (Track B): the [B,P] geometry is
         // device-produced (the program traces the wire form in-graph) and
         // the driver resolves it pre-forward, so this pass leases physical
@@ -479,6 +518,13 @@ pub async fn submit_pass<C: FireContext>(
         // RUNS AHEAD like any pass (the FIFO carries it; NOT synchronous like
         // the deleted host-replay beam branch).
         if ctx.resources().get(&fwd)?.devgeo.is_some() {
+            if chain > 1 {
+                return Ok(Err(
+                    "pipeline: submit-chain requires a device-loop-carried decode-envelope \
+                     pass; device-geometry (Track B) passes fire one at a time"
+                        .to_string(),
+                ));
+            }
             return fire_device_geometry(ctx, this, fwd).await;
         }
         // W3.1: the PIPELINE owns the in-flight FIFO. Point each of this
@@ -525,6 +571,7 @@ pub async fn submit_pass<C: FireContext>(
             instance_id,
             program,
             completion,
+            chain_guest,
             canonical_evidence,
             dense_mask,
             accesses,
@@ -535,6 +582,27 @@ pub async fn submit_pass<C: FireContext>(
                 return Ok(Err(format!(
                     "pipeline: forward-pass failed by an earlier fire: {e}"
                 )));
+            }
+            if chain > 1 {
+                // The chain surface is exactly the structure the PTIR
+                // device loop guarantees: a decode-envelope pass whose
+                // consecutive fires are identical (device-side position
+                // cursor, channel-fed tokens). Anything else fires one at
+                // a time — loudly, never a silent fallback.
+                if p.decode_envelope.is_none() {
+                    return Ok(Err(
+                        "pipeline: submit-chain requires a device-loop-carried \
+                         decode-envelope pass (host-resolved geometry changes per fire)"
+                            .to_string(),
+                    ));
+                }
+                if !p.rs_ws.is_empty() {
+                    return Ok(Err(
+                        "pipeline: submit-chain does not support recurrent-state-bound \
+                         passes (RS mappings publish per fire)"
+                            .to_string(),
+                    ));
+                }
             }
             // Evaluate every descriptor port by folding the geometry
             // prologue over the host shadow: the submission geometry for
@@ -601,6 +669,11 @@ pub async fn submit_pass<C: FireContext>(
                 p.bound_instance.instance_id,
                 Arc::clone(&p.instance.program),
                 p.bound_instance.reserve_completion(),
+                // A chain settles the guest through separate bookkeeping:
+                // each link (including the first, reserved above) carries
+                // its own native completion, and this one — never handed
+                // to the driver — resolves at the last link's commit.
+                (chain > 1).then(|| p.bound_instance.reserve_completion()),
                 canonical_evidence,
                 p.dense_mask,
                 accesses,
@@ -624,7 +697,24 @@ pub async fn submit_pass<C: FireContext>(
         // The held `KvTxn` rides the PendingFire across the async fire;
         // finalized (commit → mapping publishes / abort → pending slots
         // release) when a take/read/drop drains it.
-        let new_tokens: Vec<u32> = req.token_ids.clone();
+        //
+        // A chain reserves its WHOLE extent here: `count` fires each append
+        // the template's tokens, so the token bound, containment envelope,
+        // page growth, and translation below all span the chain — every
+        // re-armed link replays this identical plan and writes inside it.
+        // The token VALUES are template placeholders (device-resolved), so
+        // repeating them carries no identity.
+        let new_tokens: Vec<u32> = if chain > 1 {
+            let per_fire = req.token_ids.len();
+            req.token_ids
+                .iter()
+                .copied()
+                .cycle()
+                .take(per_fire * chain as usize)
+                .collect()
+        } else {
+            req.token_ids.clone()
+        };
         let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
         let ws = ctx.resources().get(&ws_res)?.clone();
         let stores = crate::store::registry::get(ws.model, ws.driver as usize);
@@ -706,16 +796,23 @@ pub async fn submit_pass<C: FireContext>(
         // Canonical gate, fire-time half: hash under the host-verified token
         // values only when they cover this fire's full-context append.
         // Continuation fires (`committed_tokens > 0`) hash like any other.
-        let hash_tokens: Option<Vec<u32>> = canonical_evidence.and_then(|evidence| {
-            kv::canonical_hash_tokens(
-                evidence,
-                &req,
-                decode_envelope.is_some(),
-                committed_tokens,
-                reserved_end,
-                ws.page_size,
-            )
-        });
+        // A chain never hashes canonically: only the seed token is host-
+        // known, the rest are channel-fed device values — the chain's slots
+        // draw opaque hashes (concrete identity, never CAS-matching).
+        let hash_tokens: Option<Vec<u32>> = if chain > 1 {
+            None
+        } else {
+            canonical_evidence.and_then(|evidence| {
+                kv::canonical_hash_tokens(
+                    evidence,
+                    &req,
+                    decode_envelope.is_some(),
+                    committed_tokens,
+                    reserved_end,
+                    ws.page_size,
+                )
+            })
+        };
 
         // ── Prefix-cache graft (kv_refact.md, the matching consumer) ──
         // First canonical fire of a FRESH working set: probe the CAS for
@@ -1062,11 +1159,15 @@ pub async fn submit_pass<C: FireContext>(
         });
 
         // Fire through the scheduler → dispatch-time KV preparation → driver.
-        let ticket_reservation = TicketReservation::new(&cells, &accesses);
+        // A chain reserves every link's channel tickets up front (monotonic
+        // +1-per-fire sequence numbers); the scheduler advances the plan's
+        // expectations per re-armed link.
+        let ticket_reservation =
+            TicketReservation::new_chain(&cells, &accesses, u64::from(chain));
         ticket_reservation.apply_to(&mut req);
         let retry_cells = cells.clone();
         let retry_accesses = accesses.clone();
-        let retry_classifier: crate::scheduler::RetryClassifier = Box::new(move || {
+        let retry_classifier: crate::scheduler::RetryClassifier = Arc::new(move || {
             retry_cells
                 .iter()
                 .zip(&retry_accesses)
@@ -1087,6 +1188,7 @@ pub async fn submit_pass<C: FireContext>(
             Some(retry_classifier),
             rs_copy_src,
             rs_copy_dst,
+            chain_guest.clone().map(|guest| (chain, guest)),
         )
         .err()
         .map(|error| format!("{error:#}"));
@@ -1119,7 +1221,11 @@ pub async fn submit_pass<C: FireContext>(
             .lock()
             .unwrap()
             .push_back(PendingOp::Fire(PendingFire {
-                completion,
+                // A chain's guest FIFO op awaits the CHAIN's completion —
+                // it settles at the last link's commit, so the KV txn, the
+                // working-set fire lease, and the pipeline op all span the
+                // whole chain (exactly the lone-fire invariants, chain-wide).
+                completion: chain_guest.unwrap_or(completion),
                 kv: FireKv::Deferred(kvtxn_slot),
                 rstxns,
                 ws_guard,

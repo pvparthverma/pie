@@ -257,13 +257,17 @@ async fn run_one(
     // the `max_tokens` sampler activations.
     let budget = input.max_tokens - 1;
 
-    // ── 2. DECODE LOOP (1-wide, device loop-carried, depth-pipelined).
+    // ── 2. DECODE LOOP (1-wide, device loop-carried, engine-chained).
     if !stopped && budget > 0 {
         let depth = DEFAULT_RUNAHEAD_DEPTH;
         let tok_in = bx(Channel::from(vec![g0]).named("tok_in"));
+        // Capacity = the scheduler's max in-flight (depth + 1): the chain
+        // paces device-side against this channel, and the extra cell keeps
+        // guest take jitter from costing a fire a wave (a full cell RETRYs
+        // the whole fire).
         let out = bx(
             Channel::new([1], dtype::i32)
-                .capacity(depth as u32)
+                .capacity(depth as u32 + 1)
                 .named("out"),
         );
 
@@ -282,14 +286,14 @@ async fn run_one(
         });
 
         let decode = Pipeline::new();
-        let mut submitted = 0usize;
-        let mut in_flight = 0usize;
-        while in_flight < depth && submitted < budget {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit: {e}"))?;
-            submitted += 1;
-            in_flight += 1;
-        }
+        // One engine-side chain covers the whole decode: the engine re-arms
+        // each successor fire at dispatch, so this guest is off the
+        // per-token critical path and only drains results. On a stop token
+        // the chain keeps firing (its extent is fixed); the drain below
+        // discards post-stop tokens exactly like the old in-flight drain.
+        fwd.submit_n(&decode, budget as u32)
+            .map_err(|e| format!("decode submit_n: {e}"))?;
+        let mut in_flight = budget;
         while in_flight > 0 {
             let t = out
                 .take()
@@ -301,7 +305,7 @@ async fn run_one(
                 return Err("out.take: empty tensor".into());
             };
             if stopped {
-                continue; // drain a fire submitted before the stop landed
+                continue; // drain a fire chained before the stop landed
             }
             if stop_tokens.contains(&(t0 as u32)) {
                 stopped = true;
@@ -316,12 +320,6 @@ async fn run_one(
             }
             if input.wasm_delay_us > 0 {
                 std::thread::sleep(wasm_delay);
-            }
-            if submitted < budget {
-                fwd.submit(&decode)
-                    .map_err(|e| format!("decode submit: {e}"))?;
-                submitted += 1;
-                in_flight += 1;
             }
         }
         decode.close();

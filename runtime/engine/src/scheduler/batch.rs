@@ -230,6 +230,8 @@ mod tests {
             retry_classifier: None,
             preparation_retries: 0,
             credit_published: false,
+            chain: None,
+            chain_spawned: false,
             timing: None,
         }
     }

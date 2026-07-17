@@ -67,6 +67,22 @@ impl BoundWaitSlots {
         }
     }
 
+    /// Allocate a fresh work-item completion leased on these wait slots —
+    /// the per-fire completion contract (`BoundInstance::reserve_completion`
+    /// delegates here). Also used by the scheduler to arm the successor
+    /// links of an engine-side fire chain, so chained fires hold the same
+    /// close-pacing lease as guest-submitted ones.
+    pub(crate) fn reserve_completion(
+        this: &Arc<Self>,
+    ) -> crate::driver::completion::WorkItemCompletion {
+        let wait_id = pie_waker::WakerTable::global().alloc();
+        crate::driver::completion::WorkItemCompletion::with_guard(
+            wait_id,
+            0,
+            Self::acquire_completion_lease(this, wait_id),
+        )
+    }
+
     fn acquire_completion_lease(
         this: &Arc<Self>,
         completion_wait_id: u64,
@@ -194,12 +210,7 @@ impl BoundInstance {
     }
 
     pub fn reserve_completion(&self) -> crate::driver::completion::WorkItemCompletion {
-        let wait_id = pie_waker::WakerTable::global().alloc();
-        crate::driver::completion::WorkItemCompletion::with_guard(
-            wait_id,
-            0,
-            BoundWaitSlots::acquire_completion_lease(&self.wait_slots, wait_id),
-        )
+        BoundWaitSlots::reserve_completion(&self.wait_slots)
     }
 
     pub(crate) fn wait_slots(&self) -> Arc<BoundWaitSlots> {
