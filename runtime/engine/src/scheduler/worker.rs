@@ -2075,6 +2075,23 @@ impl BatchScheduler {
                 break;
             }
         }
+        // Classify every remaining queued launch: the composing pass stops
+        // at the batch-full / drain break, but queued fires beyond it are
+        // SCHEDULED (composer/ordering-deferred), not missing — without
+        // this sweep, budget-queued prefills past the break counted missing
+        // and demoted en masse on the prefix shape (V6 iteration 35's open
+        // bug). Preparation-barriered lanes stay awaited: their fires are
+        // imminent and waiting ~1 ms for them keeps waves dense.
+        for item in pending.iter() {
+            if let QueuedItem::Launch(next) = item
+                && let Some(pid) = next.pipeline_id
+                && !pipelines.contains(&pid)
+                && !barrier_pipelines.contains(&pid)
+                && !barrier_instances.contains(&next.instance_id)
+            {
+                deferred.insert(pid);
+            }
+        }
         LaunchBatchPreview {
             count: grouping.count,
             pipelines,

@@ -1574,3 +1574,28 @@ Fix for next session: after the batch fills, continue scanning
 launches solely to classify their pids as deferred (cheap id sweep,
 no composition work). Then re-verify all three shapes; expected:
 zero stragglers everywhere with U-level tput.
+
+### Iteration 37 — the synthesis verified (engine Y): standard & mixed at ZERO
+
+The deferred-classification sweep completes W2's design (every queued
+launch beyond the batch-full break is classified composer-deferred;
+preparation-barriered lanes stay awaited). Three-shape verdict:
+
+- Standard: **0 fires / 0 demotions on BOTH interleaved runs** at
+  full tput (16,925/16,615 vs U 16,159/17,111 — dead even; X's pure
+  readiness was −14 %, W2 read low-band). ITL p99 10.9/12.4.
+- Mixed: **0 / 0**, tput 10,833 (still ahead of vLLM ~10,670).
+- Prefix: 128 demotions (was 356; U-lineage 39). Remaining cause:
+  fires sitting in PREPARATION (graft probe + KV prepare convoys at
+  turnover) past the idle threshold — the clock counts engine
+  prepare latency as inferlet idleness. Scoped fix: stamp
+  last_activity at SUBMISSION (the inferlet proved timeliness by
+  submitting; the idle clock should measure inferlet responsiveness
+  only). One small policy hook + worker call; verify prefix → 0.
+
+Answer to the operator's foundational question recorded above the
+code: cohort ≠ buildable batch only through (1) the ~1 ms temporal
+convergence the window exists to absorb, (2) composer-declared
+policy deferrals (chunk budget), (3) rare physical geometry
+conflicts absent from this workload. sha unchanged; 308/308.
+Engine `engine-Y-synthesis.so` (installed).
