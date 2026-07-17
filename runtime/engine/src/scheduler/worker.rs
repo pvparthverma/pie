@@ -246,6 +246,28 @@ fn fire_membership_hash<'a>(logical_fire_ids: impl IntoIterator<Item = &'a u64>)
         })
 }
 
+/// Per-wave token budget (chunked-prefill composition bound, operator-
+/// approved V6 iteration 35). A wave's total forward tokens are capped at
+/// this SCHEDULING budget — far below the driver's capacity limit — so
+/// prefill floods spread across consecutive waves instead of stretching
+/// one wave 2–3× (the measured gate-3/4/5 tail: 300–500-token mixed waves
+/// at 5–7 ms inflight vs the ~3 ms decode cadence). Default 2048 matches
+/// vLLM's max_num_batched_tokens — the comparison system's semantics, the
+/// fairness anchor. Floored at max_forward_requests so a full pure-decode
+/// wave always fits; a single oversized prefill still ships alone (the
+/// first fire in a group bypasses capacity checks). Env:
+/// PIE_SCHED_WAVE_TOKEN_BUDGET.
+fn wave_token_budget() -> usize {
+    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BUDGET.get_or_init(|| {
+        std::env::var("PIE_SCHED_WAVE_TOKEN_BUDGET")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(2048)
+            .max(1)
+    })
+}
+
 #[derive(Default)]
 struct LaunchGrouping {
     instances: HashSet<u64>,
@@ -287,8 +309,11 @@ impl LaunchGrouping {
             return true;
         }
         let usage = batch::request_capacity_usage(request, page_size);
+        let token_cap = limits
+            .max_forward_tokens
+            .min(wave_token_budget().max(limits.max_forward_requests));
         self.count.saturating_add(usage.forward_requests) <= limits.max_forward_requests
-            && self.forward_tokens.saturating_add(usage.forward_tokens) <= limits.max_forward_tokens
+            && self.forward_tokens.saturating_add(usage.forward_tokens) <= token_cap
             && self.page_refs.saturating_add(usage.page_refs) <= limits.max_page_refs
     }
 
@@ -312,6 +337,11 @@ impl LaunchGrouping {
 struct LaunchBatchPreview {
     count: usize,
     pipelines: HashSet<ProcessId>,
+    /// Pipelines whose queued fires the COMPOSER deferred to the next wave
+    /// (grouping capacity, wave token budget, same-instance dedup). They
+    /// are scheduled, not late — the quorum treats them as at-depth, never
+    /// missing (zero-straggler gate, V6 iteration 35).
+    deferred: HashSet<ProcessId>,
     structurally_full: bool,
 }
 
@@ -1956,6 +1986,7 @@ impl BatchScheduler {
         let mut grouping = LaunchGrouping::default();
         let mut blocked_pipelines = HashSet::new();
         let mut pipelines = HashSet::new();
+        let mut deferred: HashSet<ProcessId> = HashSet::new();
         let mut structurally_full = false;
         let mut barrier_instances: HashSet<u64> = HashSet::new();
         let mut barrier_pipelines: HashSet<ProcessId> = HashSet::new();
@@ -1987,6 +2018,10 @@ impl BatchScheduler {
                     .pipeline_id
                     .is_some_and(|pid| barrier_pipelines.contains(&pid))
             {
+                // NOT deferred: a fire behind its own preparation is
+                // imminent (~1 ms) — the barrier's short hold for it is the
+                // useful gathering (excluding these fired eager narrow
+                // waves and cost 20 % tput, measured V6 iteration 35).
                 continue;
             }
             if !instances.contains_key(&next.instance_id) {
@@ -2022,7 +2057,11 @@ impl BatchScheduler {
                     && let Some(pid) = next.pipeline_id
                 {
                     blocked_pipelines.insert(pid);
+                    deferred.insert(pid);
                     continue;
+                }
+                if let Some(pid) = next.pipeline_id {
+                    deferred.insert(pid);
                 }
                 structurally_full = grouping.count != 0;
                 break;
@@ -2039,6 +2078,7 @@ impl BatchScheduler {
         LaunchBatchPreview {
             count: grouping.count,
             pipelines,
+            deferred,
             structurally_full,
         }
     }
@@ -2200,6 +2240,7 @@ impl BatchScheduler {
                         match policy.decide_candidate_wave_at(
                             candidate.count,
                             &candidate.pipelines,
+                            &candidate.deferred,
                             candidate.structurally_full,
                             Instant::now(),
                         ) {

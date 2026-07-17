@@ -1510,3 +1510,36 @@ gate 3 at 93.5 %) vs depth 3 (gate 3 at parity, worse tails), or a
 shape-adaptive depth (would need a derivation that avoids
 workload-detection). Depth 2 stays default per the standing
 directive until ruled otherwise.
+
+### Iteration 35 — zero-straggler gate + chunk budget: PARTIAL, verification open
+
+Operator gates: depth 2 confirmed default; chunked prefill approved;
+ZERO stragglers is now a hard gate. Landed in this commit (task
+branch only — the verified runtime default remains engine-U):
+
+1. Wave token budget (2048, vLLM-parity default, env
+   PIE_SCHED_WAVE_TOKEN_BUDGET) in LaunchGrouping::accepts — prefill
+   floods spread across waves; preview/gather share the bound.
+2. Composer-deferred pipelines (capacity/budget/dedup) are
+   scheduled-not-missing — never awaited, never straggler-counted.
+   First attempt also excluded preparation-barriered fires and cost
+   20 % tput (eager narrow waves) — narrowed to composition only.
+3. Honest clause accounting: a window-expired fire that demotes
+   nobody records as Quorum, not Straggler.
+
+Verification state:
+- Standard: **straggler_fires 0 / demotions 0 across two censuses**
+  — the zero gate MET; sha unchanged; ITL p99 10.5–10.8. BUT tput
+  reads low-band (15,942/16,009 vs U's 16,308–17,060) — needs
+  interleaved pairs to separate from drift.
+- Prefix: REGRESSED — 11,557 tok/s with **356 demotions**: budget-
+  deferred pipelines are excluded from waves but their idleness
+  clocks still run; queued-behind-budget prefills demote in droves.
+  The deferral must also stamp/park the demotion clock (deferred =
+  scheduled = active), and the budget likely needs the prefix
+  shape's grafted-continuation sizes accounted. OPEN.
+
+Next session: (a) park the idle clock for composer-deferred pids;
+(b) proper std pairs W2-vs-U; (c) prefix re-read; keep or revert by
+the numbers. Engines: `engine-W2-zerostrag.so` (this code),
+`engine-U-depth2.so` (installed default).

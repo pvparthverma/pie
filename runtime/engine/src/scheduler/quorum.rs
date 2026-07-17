@@ -376,7 +376,14 @@ impl WaitAllPolicy {
     /// (all-ready dense fire / bootstrap gather).
     #[cfg(test)]
     pub fn decide_wave_at(&mut self, current_batch_size: usize, now: Instant) -> WaveDecision {
-        self.decide_wave_inner(current_batch_size, None, false, now)
+        static EMPTY: OnceLock<HashSet<ProcessId>> = OnceLock::new();
+        self.decide_wave_inner(
+            current_batch_size,
+            None,
+            EMPTY.get_or_init(HashSet::new),
+            false,
+            now,
+        )
     }
 
     /// Production decision using the pipelines present in the batch that the
@@ -386,12 +393,14 @@ impl WaitAllPolicy {
         &mut self,
         current_batch_size: usize,
         candidate_pipelines: &HashSet<ProcessId>,
+        deferred_pipelines: &HashSet<ProcessId>,
         structurally_full: bool,
         now: Instant,
     ) -> WaveDecision {
         self.decide_wave_inner(
             current_batch_size,
             Some(candidate_pipelines),
+            deferred_pipelines,
             structurally_full,
             now,
         )
@@ -401,6 +410,7 @@ impl WaitAllPolicy {
         &mut self,
         current_batch_size: usize,
         candidate_pipelines: Option<&HashSet<ProcessId>>,
+        deferred_pipelines: &HashSet<ProcessId>,
         structurally_full: bool,
         now: Instant,
     ) -> WaveDecision {
@@ -439,6 +449,10 @@ impl WaitAllPolicy {
             .filter(|(pid, state)| {
                 !state.wave_participated
                     && !state.demoted
+                    // Deferred BY THE COMPOSER (capacity / wave token
+                    // budget / same-instance dedup): scheduled for the next
+                    // wave, not late — never awaited, never a straggler.
+                    && !deferred_pipelines.contains(*pid)
                     && state.in_flight < configured_max_in_flight()
                     && candidate_pipelines
                         .map(|pipelines| !pipelines.contains(pid))
@@ -493,6 +507,7 @@ impl WaitAllPolicy {
             let remaining = window - age;
             return WaveDecision::Wait(remaining.min(Duration::from_micros(QUORUM_POLL_US)));
         }
+        let mut any_demoted = false;
         for pid in &missing {
             if let Some(state) = self.active.get_mut(pid) {
                 if state.wave_ready > 0 && !state.straggler_grace {
@@ -512,6 +527,7 @@ impl WaitAllPolicy {
                 } else {
                     state.demoted = true;
                     state.straggler_grace = false;
+                    any_demoted = true;
                     if let Some(stats) = &self.stats {
                         use std::sync::atomic::Ordering::Relaxed;
                         stats.fire.quorum.straggler_demotions.fetch_add(1, Relaxed);
@@ -545,7 +561,17 @@ impl WaitAllPolicy {
                 "missing": detail,
             }));
         }
-        self.record_clause(FireClause::Straggler);
+        // A patience-expired fire that punished NOBODY (every absentee is
+        // within its own idle grace or credited backlog) is a normal quorum
+        // outcome — the barrier waited its window and moved on with everyone
+        // unharmed. Only a fire that actually demoted someone is a
+        // straggler event (zero-straggler gate: this counter must be 0 for
+        // healthy workloads because no pipeline IS a straggler).
+        self.record_clause(if any_demoted {
+            FireClause::Straggler
+        } else {
+            FireClause::Quorum
+        });
         self.record_wave(missing.len());
         WaveDecision::Fire { missing }
     }
@@ -834,7 +860,7 @@ mod tests {
         let candidates: HashSet<ProcessId> = [a].into_iter().collect();
         let expiry1 = t0 + Duration::from_micros(wave_window().as_micros() as u64 + 100);
         assert_eq!(
-            policy.decide_candidate_wave_at(1, &candidates, false, expiry1),
+            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), false, expiry1),
             WaveDecision::Fire { missing: vec![b] }
         );
         // B kept its credit and was NOT demoted: it still holds the barrier.
@@ -844,7 +870,7 @@ mod tests {
         let expiry2 =
             expiry1 + Duration::from_micros(wave_window().as_micros() as u64 + 100);
         assert_eq!(
-            policy.decide_candidate_wave_at(1, &candidates, false, expiry2),
+            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), false, expiry2),
             WaveDecision::Fire { missing: vec![b] }
         );
         // Second expiry demoted B: it no longer blocks the wave decision.
@@ -852,7 +878,7 @@ mod tests {
         policy.on_wave_retired(&epochs);
         policy.on_pipeline_request(Some(a), expiry2);
         assert_eq!(
-            policy.decide_candidate_wave_at(1, &candidates, false, expiry2),
+            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), false, expiry2),
             WaveDecision::Fire {
                 missing: Vec::new()
             }
@@ -979,11 +1005,11 @@ mod tests {
         policy.on_pipeline_request(Some(a), t);
         policy.on_pipeline_request(Some(b), t);
         assert!(matches!(
-            policy.decide_candidate_wave_at(1, &HashSet::from([a]), false, t),
+            policy.decide_candidate_wave_at(1, &HashSet::from([a]), &HashSet::new(), false, t),
             WaveDecision::Wait(_)
         ));
         assert_eq!(
-            policy.decide_candidate_wave_at(2, &HashSet::from([a, b]), false, t,),
+            policy.decide_candidate_wave_at(2, &HashSet::from([a, b]), &HashSet::new(), false, t),
             WaveDecision::Fire {
                 missing: Vec::new()
             }
