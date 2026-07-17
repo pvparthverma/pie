@@ -2337,6 +2337,19 @@ timeout wrapper per the new harness rule):
 Gate-5 p99 standing: std WON, prefix TIED, mixed still behind
 (~13–15 vs 11–13) — the mixed tail is the next tail target.
 
+Post-fix gap re-measurement (instrumented AI std, 15,691 tok/s):
+the spike class is DEAD — submit max 6.68 → 3.05 ms, gap max
+6.71 → 3.09 ms — and the residual is purely structural: 349 gaps
+of p50 0.71 ms with BIMODAL legs (gather_to_pickup p50 0.04 /
+p90 2.40; dispatch−last_fire p50 0.21 / p90 3.28 — either instant
+or ~one wave). That is the depth-2 boundary itself: the
+retire→wake→submit→quorum→build→post→lane→launch chain (~2 ms
+typical) either fits inside the ~3.4 ms wave (pipelined, 41 %) or
+slips one small leg and lands ~0.7 ms late. No single villain
+remains; the two committed roadmap items are exactly the remedy —
+shave the in-stream work (machinery fold) and remove the host from
+the per-wave chain (device-gated enqueue).
+
 **INCIDENT — CLOSED, pie exonerated.** The checkpoint-5 "AH
 SIGSEGV" and both crashes in the 30-run hunt (2/30, one pfx one
 mixed) were the BOX's `timeout` wrapper: /usr/bin/timeout symlinks
