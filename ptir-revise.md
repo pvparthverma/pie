@@ -1701,3 +1701,27 @@ silent guests. Three-shape verdict (vs engine Y, interleaved):
   legitimately long — if so, the cadence-derived threshold needs
   the PREFILL cadence, or the g0-await is engine-visible work).
 sha unchanged; 308/308. Engine `engine-Z-presence.so` (installed).
+
+### Iteration 41 — checkpoint 3 (engine Z: submission = presence)
+
+| gate / shape | pie (3) | vLLM (3) | verdict |
+|---|---|---|---|
+| 1: std tput | 16,203 / 17,484 / 16,314 | 18,798 / 18,791 / 18,803 | 86.8 % median (band 86–93 across runs) |
+| 3: prefix | 12,606 / 11,912 / 12,304 | 13,568 / 13,547 / 13,578 | 90.8 % |
+| 4: mixed | 10,866 / 11,325 / 10,873 | 10,669 / 10,685 / 10,685 | **WON 3/3 (12/12 cumulative)** |
+| 5: ITL p50 std | 2.98–3.06 | 3.19–3.21 | WON |
+| 5: ITL p99 std | 11.2–13.0 ms | 4.1–5.4 ms | ~2.5× |
+
+Zero-straggler state: standard/mixed 0/0 (three consecutive
+verifications); prefix residual ~52. Gate-1 sits in an 86–93 % band
+dominated by pie's own run variance; the structural remainder is
+the turnover idle (refill latency + the barrier's dense-keeping
+holds for preparing pipelines — retained deliberately after the X
+experiment). Next session: idle re-audit on Z (how much of the
+350 ms remains), then feed-the-refill design WITHIN the ratified
+model (submitted work composes immediately; the open question is
+whether refill sub-waves should fire before the full cohort
+converges at turnover — an operator question, since it trades
+momentary density for continuity). Note: pass-splitting chunking
+never triggers on these shapes (prompts ≤ 450 < 2048) — item 2's
+value is general-workload correctness, not these gates.
