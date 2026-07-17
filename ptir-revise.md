@@ -2253,6 +2253,25 @@ graph-capture architecture (forward_graph.hpp constraints 1–3):
    graph-side wait primitive (enqueue N+1's graph gated on a device
    flag rather than a host round trip) as the eventual deep fix.
 
+### Iteration 52 — checkpoint 5 (engine AH): pie wins the majority of the board
+
+| gate / shape | pie (3) | vLLM (3) | verdict |
+|---|---|---|---|
+| 1: std tput | 15,245 / 15,293 / 15,475 | 18,809 / 18,841 / 18,821 | 81.3 % — the one deficit |
+| 3: prefix | 12,980 / 13,273 / 13,642 | 13,596 / 13,545 / 13,573 | **97.8 % — run 3 BEAT vLLM** |
+| 4: mixed | 10,832 / 11,239 / 11,168 | 10,692 / 10,677 / 10,691 | **WON 3/3 (18/18 cumulative)** |
+| 5: ITL p50 | won on ALL THREE shapes (3.00/3.55/3.27 vs 3.19/4.55/3.71) | | **WON** |
+| 5: ITL p99 std | **5.3 / 6.9 / 5.5 vs 6.2 / 6.0 / 6.4 — pie's first p99 WIN** | | pfx/mix p99 still behind (~9–15 vs 7–13) |
+
+Stragglers: std 0/0/0, mixed 0/0/0, prefix 0/0/7. The board: mixed
+won, prefix at parity's edge, every p50 won, the std p99 tail WON —
+and gate 1 concentrated as the single remaining deficit, with the
+nsys ledger showing the path (graph 2,370 µs vs vLLM step 3,400 µs;
+fold the gap work → ~134 % structural ceiling). The next
+implementation item is the machinery graph-fold (task #31, design
+committed); the open SIGSEGV incident below must be resolved before
+AH ships anywhere.
+
 **INCIDENT (open): one SIGSEGV on engine AH**, prefix shape,
 checkpoint-5 run 2 (uninstrumented; process died silently right
 after measured-start; no panic, no core — apport-intercepted,
