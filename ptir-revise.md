@@ -2229,8 +2229,20 @@ Derived roadmap (expected value order), REFINED after reading the
 graph-capture architecture (forward_graph.hpp constraints 1–3):
 1. **Fold the channel-machinery kernels into the decode graph via
    graph-exec param updates** (~45 µs kernel + ~50 µs launch
-   overhead ≈ 3.7 % of cadence). Two constraints discovered and
-   their principled resolutions:
+   overhead ≈ 3.7 % of cadence). Implementation-ready map
+   (ground-truthed call sites): stream order per wave is
+   [k_pull_validate — dispatch.cu:3204, launched in the pre-pass
+   prepare] → [forward GRAPH — capture/instantiate/launch in
+   batch/forward.cpp:189/286/535] → [epilogue fused ×2, stays out]
+   → [k_settle — dispatch.cu:3664] + [k_commit_bump —
+   dispatch.cu:3559, both in the finish/notify path] → host-func
+   callback. So the fold is TWO pieces: pull_validate joins the
+   FRONT of the forward capture (it precedes the transformer on
+   the stream), and settle+commit_bump form a small trailing
+   "publication graph" (2 nodes) — both with per-replay
+   `cudaGraphExecKernelNodeSetParams` pointer updates for the
+   rotating lane arenas, device-read counts, lattice-padded grids.
+   Two constraints discovered and their principled resolutions:
    - The lane tables live in ROTATING pinned staging arenas
      (kUploadStagingDepth slots — the rotation IS the
      enqueue-ahead correctness mechanism), so fixed-pointer capture
