@@ -1656,3 +1656,25 @@ quorum has not released. The cure is exactly the ratified model:
 submission=presence composes refill prefills immediately;
 pass-splitting chunking bounds those waves. The ~350 ms is the
 measured prize for work items (a)+(b).
+
+## North star (operator-reviewed, 2026-07-17)
+
+1. **Submission = presence** (S): prefix demotions → 0; refill waves
+   compose immediately. Missing-filter becomes one line.
+2. **Pass-splitting chunked prefill** (M): with (1), attacks the
+   350 ms/run turnover GPU idle = the gate-1 deficit; deletes the
+   budget-deferral + classification machinery.
+3. **Per-lane driver composition** (L): one path for mixed
+   decode/prefill/masked lanes; deletes the template-vs-general fork
+   and the solo-mask rule.
+4. Epilogue-in-graph (+2–3 %); 5. argmax to roofline; 6. cold-join
+   constant rides gate 1. Arithmetic: pie's steady instantaneous
+   rate already exceeds vLLM's (ITL p50 3.01 vs 3.19) — (1)+(2)
+   ≈ 103–106 %, (3)+(4)+(5) carry past 110 %.
+7. Green tree: #16 (9 red e2e), C1, C4, C5, polish batch.
+8. Scheduler collapse: quorum over submitted cohort + compose one
+   sub-pass per pipeline + silent-guest fallback — three sentences,
+   scaffolding deleted.
+
+Done = five gates × three consecutive checkpoints, zero stragglers
+by construction, one composition path, one predicate.
