@@ -1329,3 +1329,28 @@ Next: instrument the linker actor's grind windows directly
 correlate stretched waves against grind-active vs grind-idle;
 if grind-active dominates, the lever is yielding/spreading the
 actor's queue, not thread counts.
+
+**Iteration 27 conclusion — the vacuum is real, two levers null.**
+The "stretched cadence gaps" are NOT stalls: they are 40–150 ms
+windows of SMALL waves (bs 1–31) while a finished cohort's ~50
+replacement lanes crawl through the refill chain — a lane VACUUM.
+This one mechanism plausibly underlies the efficiency gap
+(82 vs 95 % — vLLM's continuous batching has no vacuum), pie's ±5 %
+variance (cohort phase alignment), and part of the ITL tail. Two
+levers tested against it, both NULL at n≥2 pairs and reverted:
+worker-pool size (5 pairs, +0.75 % mean — not core contention) and
+contiguous lifecycle-control drain (bind p50 barely moved; the
+iteration-26 merge had already thinned the convoy below relevance).
+Also corrected: process_instantiated events include ACTOR QUEUE
+WAIT (mean 14 ms vs ~1–3 ms work), and the next cohort DOES
+pre-instantiate during the previous one (prewarm works; the
+turnover instantiation storms are cohort N+2's prewarm, not the
+refill path). Remaining refill-chain suspects, in dependency order:
+admission release → reserve return → prologue → prefill-wave
+FORMATION (a fresh cohort's 50 prefills must gather into waves
+through cold-hold/quorum machinery designed for steady state).
+The benchmark's cohort synchronization is itself an artifact of
+submit-all + uniform max_tokens — real serving arrivals are
+staggered; NOTE for the operator: gate-1's shape makes the vacuum
+maximally punishing, and chunked-prefill (still open) is also the
+standard cure for refill smoothing.
