@@ -1431,3 +1431,26 @@ causes: lane-vacuum + prefill floods → the chunked-prefill operator
 decision; and the closed-cohort benchmark shape note. Remaining
 unilateral engine item: per-lane device-composed generalization
 (mixed-wave resolve ~2 ms — worth ~1 ms of tail, small).
+
+### Iteration 31 — cadence-derived idleness threshold (KEPT)
+
+The split counter caught an n=1 overclaim ("1 demotion/run" was one
+census): the checkpoint showed 9–54 demotions on standard and
+200–220 on prefix-heavy. Cause: the 6 ms window's own rationale is
+"must exceed one dense-wave cadence", calibrated at the standard
+shape's ~3 ms — the prefix shape runs ~4.5 ms cadence, leaving
+1.5 ms margin, so ordinary settle→resubmit cycles demoted en masse.
+Fix: the policy tracks a retire-to-retire cadence EWMA (α=1/8,
+100 ms clamp) and the idleness threshold becomes
+`wave_window + cadence` — a runtime derivation replacing a
+shape-dependent constant. Verdict: standard demotions → **1**,
+prefix → **39** (−80 %), tput unchanged both shapes
+(16,782 / 13,384), sha identical, 308/308. Engine
+`engine-T-cadence.so`. Prefix residual 39 = end-of-request
+teardown outliers + turnover stalls past window+cadence — next
+census decides if further chase is warranted.
+
+**Operator directive received: run-ahead depth 2** ("while one is
+being fired, one is queued up") — scheduler DEFAULT_MAX_IN_FLIGHT
+3→2 and SDK DEFAULT_RUNAHEAD_DEPTH 3→2, measured as its own lever
+next. CUDA pinned staging is sized for depth 3 (> 2, safe).

@@ -169,6 +169,15 @@ pub(super) struct PipelineEpoch {
 }
 
 pub(super) struct WaitAllPolicy {
+    /// Rolling estimate (EWMA, α=1/8) of the wave retire-to-retire cadence
+    /// in µs. The straggler idleness threshold is `wave_window + cadence`:
+    /// the window constant's own rationale ("must exceed one dense-wave
+    /// cadence") calibrated it for the ~3 ms standard-shape cadence, and at
+    /// prefix-heavy cadence (~4.5 ms) the fixed 6 ms left ~1.5 ms of margin
+    /// — ordinary settle→resubmit cycles looked idle and demoted en masse
+    /// (V6 iteration 31: 200–220 demotions/run on the prefix shape).
+    cadence_ewma_us: u64,
+    last_retire_at: Option<Instant>,
     /// Structural cap — a full batch always fires immediately.
     max_forward_requests: usize,
     /// Batches enqueued but not yet retired; bounded by the configured depth.
@@ -193,6 +202,8 @@ pub(super) struct WaitAllPolicy {
 impl WaitAllPolicy {
     pub fn new(max_forward_requests: usize, stats: Option<Arc<SchedulerStats>>) -> Self {
         Self {
+            cadence_ewma_us: 0,
+            last_retire_at: None,
             max_forward_requests,
             in_flight: 0,
             active: BTreeMap::new(),
@@ -486,10 +497,10 @@ impl WaitAllPolicy {
                     // Credited backlog: the fire is queued, only composition
                     // excluded it. One grace window before demotion.
                     state.straggler_grace = true;
-                } else if state
-                    .last_activity
-                    .is_some_and(|at| now.saturating_duration_since(at) < window)
-                {
+                } else if state.last_activity.is_some_and(|at| {
+                    now.saturating_duration_since(at)
+                        < window + Duration::from_micros(self.cadence_ewma_us)
+                }) {
                     // Active within the window (a fire of its just retired,
                     // or a credit just arrived and was consumed): its
                     // natural replenish moment is NOW — the wave fires
@@ -592,6 +603,17 @@ impl WaitAllPolicy {
     pub fn on_wave_retired(&mut self, participants: &[Option<PipelineEpoch>]) {
         self.in_flight = self.in_flight.saturating_sub(1);
         let now = Instant::now();
+        if let Some(prev) = self.last_retire_at {
+            // Clamp samples to 100 ms: end-of-run silences must not poison
+            // the estimate.
+            let sample = (now.saturating_duration_since(prev).as_micros() as u64).min(100_000);
+            self.cadence_ewma_us = if self.cadence_ewma_us == 0 {
+                sample
+            } else {
+                (self.cadence_ewma_us * 7 + sample) / 8
+            };
+        }
+        self.last_retire_at = Some(now);
         for epoch in participants.iter().flatten() {
             if let Some(state) = self.active.get_mut(&epoch.pid)
                 && state.generation == epoch.generation
