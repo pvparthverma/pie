@@ -2653,3 +2653,30 @@ A. Slim/de-serialize the driver host path — persistent ticket arena
 B. Fold pull_validate + settle + commit_bump into/around the forward
    graph (task #31, ~45 µs kernels + launch gaps).
 C. Two-stage argmax emission (epilogue occupancy, ~19 µs).
+
+### Iteration 60 — VERDICT: KEPT. Publication-event coalescing (engine AN)
+
+Lever: one per-wave publication-ordering event instead of per-instance
+publish_done (64 waits + 64 records → 1 + 1 per wave; bind-time seed
+events survive to the instance's first completed wave; abort re-arms
+the shared point on the failing stream; close synchronizes it).
+
+Measured (interleaved ×3 + prof pair + pfx no-regression):
+- std: AN {15647, 15921, 16131} median 15921 vs AM {15401, 15217,
+  15658} median 15401 → +3.4%, 3/3 pairs, best std of the campaign
+  (16131). Prof pair agrees (+1.7% under instrumentation).
+- pfx: 13593 vs 13409 — no regression.
+- solo sha 239c2329d59e4645 unchanged; suite untouched (engine crate
+  not modified).
+- Attribution honesty: host_total p50 521→493 µs (−28), p90 871→738
+  (−133 — the tail is where 128 fewer CUDA API calls per wave stop
+  colliding with the callback thread). begin_us barely moved (196→189)
+  — its bulk is NOT the events but the per-lane host staging loops
+  (build_channel_tickets vector builds, snapshot lookups). The
+  ranking for the next levers is corrected accordingly:
+  A2a. per-wave ticket cudaMallocAsync/cudaFreeAsync pair → persistent
+       rotating arena (also the pull_validate fold prerequisite);
+  A2b. per-lane settle-table vector builds in settlement_enqueue
+       (entry.published/consumed/poisoned reserves, 64×/wave);
+  A2c. per-lane tickets vector in begin (64 allocs/wave).
+Engine lineage: AM (no-chain) → AN (pub-event coalesce, INSTALLED).
