@@ -2382,6 +2382,42 @@ stragglers on every shape** — gate 1 (std ~82–84 %, TTFT tracking
 it) is the last front, with the two structural levers mapped
 (machinery fold; device-gated enqueue).
 
+### Iteration 56 — the gate-1 finisher, designed: engine-side fire chaining for loop-carried pipelines
+
+The post-capture profile isolated the residual gate-1 deficit as
+the depth-2 boundary: the per-token host chain
+(retire → guest wake → guest submit → quorum → build → lane →
+launch, ~2 ms) racing the ~3.4 ms wave. No priority knob fixes it
+(iteration 54); shaving in-stream work (the machinery fold) buys
+~1–1.5 %. The structural exit:
+
+**For a device-loop-carried pipeline, consecutive fires are
+structurally IDENTICAL** — same instance, same plan shape, the
+position cursor advances ON DEVICE ("the generated prologue
+advances it 1/fire"), and results flow through capacity=depth
+channels. The guest's per-fire submission exists only for flow
+control and result plumbing. So: let the SDK mark a loop-carried
+ForwardPass as CHAINED — the ENGINE re-submits the next fire at
+retire, zero host-chain latency, while the guest consumes results
+asynchronously and can cancel the chain (stop tokens / cancel).
+The quorum sees chained fires as submitted-on-time BY CONSTRUCTION
+— the wait-all model's ideal citizen. Enqueue-ahead then always
+has the next wave's fires in hand; pipelining goes structural
+instead of racing, and the ~2.55 ms cadence floor (134 % ceiling)
+becomes reachable.
+
+Evidence a predecessor existed: `submit_ahead_fires` /
+`chain_submits` / `chain_drops` are declared counters with NO
+incrementers — removed machinery. This design differs from
+whatever died there: it is scoped to loop-carried passes (the
+structure the PTIR device loop already guarantees), expressed as
+SDK intent, and cancellable.
+
+OPERATOR DECISION NEEDED: this adds SDK surface (a chain/auto-
+resubmit hint on loop-carried ForwardPass) and changes the
+submission contract for that case. Design is ready for review;
+implementation is a full session.
+
 **INCIDENT — CLOSED, pie exonerated.** The checkpoint-5 "AH
 SIGSEGV" and both crashes in the 30-run hunt (2/30, one pfx one
 mixed) were the BOX's `timeout` wrapper: /usr/bin/timeout symlinks
