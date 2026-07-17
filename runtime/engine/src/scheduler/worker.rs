@@ -300,6 +300,17 @@ fn wave_token_budget() -> usize {
 #[derive(Default)]
 struct LaunchGrouping {
     instances: HashSet<u64>,
+    /// Tracked pipelines already contributing to this wave. ONE wave-member
+    /// per pipeline per wave: fires of one pipeline are ORDERED (B3), and
+    /// the driver's compose-time geometry/containment validation reads the
+    /// device state as of wave entry — a decode fire composed into the same
+    /// wave as the prefill it depends on (R4-4 device-carried handoff
+    /// submits it run-ahead) validates against KV the prefill has not
+    /// committed yet and FAIL-STOPs the lane. Same-instance dedup already
+    /// enforced this within an instance; the single-pipeline stream makes
+    /// the cross-instance case reachable. Also aligns the composer with the
+    /// quorum's one-credit-per-pipeline-per-wave model.
+    pipelines: HashSet<ProcessId>,
     count: usize,
     forward_tokens: usize,
     page_refs: usize,
@@ -311,6 +322,12 @@ struct LaunchGrouping {
 impl LaunchGrouping {
     fn accepts(&self, request: &PendingRequest, limits: SchedulerLimits, page_size: u32) -> bool {
         if self.instances.contains(&request.instance_id) {
+            return false;
+        }
+        if request
+            .pipeline_id
+            .is_some_and(|pid| self.pipelines.contains(&pid))
+        {
             return false;
         }
         if self.count != 0 && (request.requires_solo_submission() || self.has_solo_submission) {
@@ -349,6 +366,9 @@ impl LaunchGrouping {
     fn push(&mut self, request: &PendingRequest, limits: SchedulerLimits, page_size: u32) -> bool {
         let usage = batch::request_capacity_usage(request, page_size);
         self.instances.insert(request.instance_id);
+        if let Some(pid) = request.pipeline_id {
+            self.pipelines.insert(pid);
+        }
         self.count = self.count.saturating_add(usage.forward_requests);
         self.forward_tokens = self.forward_tokens.saturating_add(usage.forward_tokens);
         self.page_refs = self.page_refs.saturating_add(usage.page_refs);
@@ -2865,7 +2885,10 @@ impl BatchScheduler {
                 continue;
             }
             if !grouping.accepts(next, limits, page_size) {
-                if grouping.instances.contains(&next.instance_id)
+                if (grouping.instances.contains(&next.instance_id)
+                    || next
+                        .pipeline_id
+                        .is_some_and(|pid| grouping.pipelines.contains(&pid)))
                     && let Some(pid) = next.pipeline_id
                 {
                     blocked_pipelines.insert(pid);
@@ -3615,7 +3638,10 @@ impl BatchScheduler {
                 continue;
             }
             if !grouping.accepts(next, limits, page_size) {
-                if grouping.instances.contains(&next.instance_id)
+                if (grouping.instances.contains(&next.instance_id)
+                    || next
+                        .pipeline_id
+                        .is_some_and(|pid| grouping.pipelines.contains(&pid)))
                     && let Some(pid) = next.pipeline_id
                 {
                     blocked_pipelines.insert(pid);
