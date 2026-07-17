@@ -2818,6 +2818,7 @@ impl BatchScheduler {
     fn peek_launch_batch(
         pending: &VecDeque<QueuedItem>,
         instances: &HashMap<u64, TrackedInstance>,
+        in_flight_launches: &VecDeque<PendingLaunchBatch>,
         limits: SchedulerLimits,
         page_size: u32,
     ) -> LaunchBatchPreview {
@@ -2828,6 +2829,21 @@ impl BatchScheduler {
         let mut structurally_full = false;
         let mut barrier_instances: HashSet<u64> = HashSet::new();
         let mut barrier_pipelines: HashSet<ProcessId> = HashSet::new();
+        // Mirror dispatch's instance-handoff settle barrier exactly (see
+        // `dispatch_launch_batch`): a fire behind an in-flight fire of a
+        // sibling instance on its pipeline is composer-deferred, never
+        // missing.
+        let mut inflight_pipeline_instances: HashMap<ProcessId, HashSet<u64>> = HashMap::new();
+        for batch in in_flight_launches.iter() {
+            for request in &batch.requests {
+                if let Some(pid) = request.pipeline_id {
+                    inflight_pipeline_instances
+                        .entry(pid)
+                        .or_default()
+                        .insert(request.instance_id);
+                }
+            }
+        }
         for item in pending.iter() {
             let next = match item {
                 QueuedItem::Launch(next) => next,
@@ -2882,6 +2898,15 @@ impl BatchScheduler {
                 .pipeline_id
                 .is_some_and(|pid| blocked_pipelines.contains(&pid))
             {
+                continue;
+            }
+            if let Some(pid) = next.pipeline_id
+                && inflight_pipeline_instances.get(&pid).is_some_and(|set| {
+                    set.iter().any(|&instance| instance != next.instance_id)
+                })
+            {
+                blocked_pipelines.insert(pid);
+                deferred.insert(pid);
                 continue;
             }
             if !grouping.accepts(next, limits, page_size) {
@@ -3108,7 +3133,13 @@ impl BatchScheduler {
                         break;
                     }
                     let candidate =
-                        Self::peek_launch_batch(pending, instances, limits, page_size);
+                        Self::peek_launch_batch(
+                            pending,
+                            instances,
+                            in_flight_launches,
+                            limits,
+                            page_size,
+                        );
                     if !stopping {
                         match policy.decide_candidate_wave_at(
                             candidate.count,
@@ -3541,6 +3572,28 @@ impl BatchScheduler {
         let mut rejected_stale = false;
         let mut barrier_instances: HashSet<u64> = HashSet::new();
         let mut barrier_pipelines: HashSet<ProcessId> = HashSet::new();
+        // Pipeline instance-handoff settle barrier (R4-4): a fire whose
+        // pipeline still has an IN-FLIGHT fire of a DIFFERENT instance
+        // defers until that batch retires. The driver's compose-time
+        // geometry/containment validation reads device state as of the
+        // last SETTLED wave — under run-ahead, wave W+1 is composed before
+        // wave W settles, so a decode fire composed while its prefill
+        // (different instance, same pipeline) is still in flight validates
+        // against KV the prefill has not committed yet and FAIL-STOPs the
+        // lane (the old g0 host round-trip enforced this ordering by
+        // accident). Same-instance run-ahead is unaffected: the fixed-
+        // decode chain state is stream-carried per instance.
+        let mut inflight_pipeline_instances: HashMap<ProcessId, HashSet<u64>> = HashMap::new();
+        for batch in in_flight_launches.iter() {
+            for request in &batch.requests {
+                if let Some(pid) = request.pipeline_id {
+                    inflight_pipeline_instances
+                        .entry(pid)
+                        .or_default()
+                        .insert(request.instance_id);
+                }
+            }
+        }
         loop {
             // Gather past items that do not order against queued launches:
             // lifecycle controls never do (see `lifecycle_control`);
@@ -3635,6 +3688,16 @@ impl BatchScheduler {
                 .is_some_and(|pid| blocked_pipelines.contains(&pid))
             {
                 deferred.push_back(pending.pop_front().expect("blocked launch front"));
+                continue;
+            }
+            if let Some(pid) = next.pipeline_id
+                && inflight_pipeline_instances.get(&pid).is_some_and(|set| {
+                    set.iter().any(|&instance| instance != next.instance_id)
+                })
+            {
+                // Instance-handoff settle barrier (see the map above).
+                blocked_pipelines.insert(pid);
+                deferred.push_back(pending.pop_front().expect("handoff launch front"));
                 continue;
             }
             if !grouping.accepts(next, limits, page_size) {
