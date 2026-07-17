@@ -144,11 +144,16 @@ struct PipelineWaveState {
     /// window while the fleet was ready. It still rides any wave it shows
     /// up for, and participation re-promotes it immediately.
     demoted: bool,
-    /// A credited pipeline (wave_ready > 0) survived one window expiry
-    /// without demotion: its work HAS arrived — only batch composition
-    /// excluded it — so it is backlog, not a straggler. A second
-    /// consecutive expiry while still credited-and-unbuilt demotes it
-    /// (the anti-stall property survives); participation clears the flag.
+    /// This pipeline was absent at one window expiry and got a grace
+    /// window instead of demotion. Demotion requires a SECOND consecutive
+    /// expiry with the pipeline still absent-and-idle (the anti-stall
+    /// fallback survives, one window later); any sign of life —
+    /// participation or a fresh submission — clears the flag. Universal
+    /// (not just credited backlog): the demotion forensics (V6 iteration
+    /// 42) showed absentees arriving in synchronized cohorts of 28–45 of
+    /// 64 — a host-global pause, not individual straggling — and a global
+    /// pause shorter than two windows must demote nobody, because every
+    /// healthy pipeline resumes during the grace window.
     straggler_grace: bool,
     /// The pipeline's last observable liveness: a readiness credit arrived
     /// or one of its fires retired. Demotion requires a FULL wave window of
@@ -260,6 +265,10 @@ impl WaitAllPolicy {
                 let state = self.active_state(pid);
                 state.wave_ready += 1;
                 state.last_activity = Some(now);
+                // A fresh submission ends any grace episode: the pipeline
+                // is alive, so its next absence starts a new first-expiry
+                // grace instead of inheriting a stale second-strike.
+                state.straggler_grace = false;
             }
             None => self.untracked_ready += 1,
         }
@@ -507,10 +516,25 @@ impl WaitAllPolicy {
         }
         let mut any_demoted = false;
         for pid in &missing {
+            if submitted_pipelines.contains(pid) {
+                // Submission = presence (north-star item 1): this pipeline
+                // has work IN THE ENGINE (queued behind a barrier, preparing,
+                // or pre-launch copying) — the barrier may hold for it
+                // (density), but it can never be punished. An inferlet that
+                // submitted is on time by definition; only silent guests age
+                // toward demotion. (The b61297af commit ratified this but
+                // only plumbed the parameter; this is the missing consumer.)
+                continue;
+            }
             if let Some(state) = self.active.get_mut(pid) {
-                if state.wave_ready > 0 && !state.straggler_grace {
-                    // Credited backlog: the fire is queued, only composition
-                    // excluded it. One grace window before demotion.
+                if !state.straggler_grace {
+                    // First expiry absent: one universal grace window — a
+                    // credited backlog's fire has arrived (composition
+                    // excluded it), and an uncredited absentee is more often
+                    // a victim of a host-global pause than a straggler
+                    // (iteration 42 forensics: demotions land in
+                    // synchronized cohorts of 28–45/64). Whoever is back
+                    // before the next expiry was never a straggler.
                     state.straggler_grace = true;
                 } else if state.last_activity.is_some_and(|at| {
                     now.saturating_duration_since(at)
@@ -547,6 +571,7 @@ impl WaitAllPolicy {
                         "in_flight": state.map(|s| s.in_flight),
                         "wave_ready": state.map(|s| s.wave_ready),
                         "demoted": state.map(|s| s.demoted),
+                        "grace": state.map(|s| s.straggler_grace),
                     })
                 })
                 .collect();
@@ -950,43 +975,166 @@ mod tests {
             WaveDecision::Wait(_) => {}
             other => panic!("expected a straggler hold, got {other:?}"),
         }
-        // Past the window the wave fires narrow, naming and demoting `b`.
-        let t_narrow = past_cold_hold + wave_window() + Duration::from_micros(100);
-        match policy.decide_wave_at(1, t_narrow) {
+        // Past the window the wave fires narrow, naming `b` — but the FIRST
+        // expiry only grants the universal grace window: `b` is still
+        // awaited afterwards.
+        let expiry1 = past_cold_hold + wave_window() + Duration::from_micros(100);
+        match policy.decide_wave_at(1, expiry1) {
             WaveDecision::Fire { missing } => assert_eq!(missing, vec![b]),
             other => panic!("expected a narrow straggler fire, got {other:?}"),
         }
-        let epochs = policy.on_wave_dispatched(&[Some(a)], t_narrow);
+        let epochs = policy.on_wave_dispatched(&[Some(a)], expiry1);
         policy.on_wave_retired(&epochs);
 
-        // Wave 3: the demoted `b` no longer holds the barrier at all.
-        policy.on_pipeline_request(Some(a), t_narrow);
-        match policy.decide_wave_at(1, t_narrow) {
+        // Wave 3: the graced `b` still holds the barrier within the window.
+        policy.on_pipeline_request(Some(a), expiry1);
+        assert!(matches!(
+            policy.decide_wave_at(1, expiry1 + Duration::from_micros(250)),
+            WaveDecision::Wait(_)
+        ));
+        // A second consecutive expiry with `b` still absent-and-idle demotes.
+        let expiry2 = expiry1 + wave_window() + Duration::from_micros(100);
+        match policy.decide_wave_at(1, expiry2) {
+            WaveDecision::Fire { missing } => assert_eq!(missing, vec![b]),
+            other => panic!("expected the demoting straggler fire, got {other:?}"),
+        }
+        let epochs = policy.on_wave_dispatched(&[Some(a)], expiry2);
+        policy.on_wave_retired(&epochs);
+
+        // Wave 4: the demoted `b` no longer holds the barrier at all.
+        policy.on_pipeline_request(Some(a), expiry2);
+        match policy.decide_wave_at(1, expiry2) {
             WaveDecision::Fire { missing } => {
                 assert!(missing.is_empty(), "demoted straggler must not be awaited")
             }
             other => panic!("expected an immediate dense fire, got {other:?}"),
         }
-        let epochs = policy.on_wave_dispatched(&[Some(a)], t_narrow);
+        let epochs = policy.on_wave_dispatched(&[Some(a)], expiry2);
         policy.on_wave_retired(&epochs);
 
-        // Wave 4: `b` shows up and rides — participation re-promotes it.
-        policy.on_pipeline_request(Some(a), t_narrow);
-        policy.on_pipeline_request(Some(b), t_narrow);
+        // Wave 5: `b` shows up and rides — participation re-promotes it.
+        policy.on_pipeline_request(Some(a), expiry2);
+        policy.on_pipeline_request(Some(b), expiry2);
         assert_eq!(
-            policy.decide_wave_at(2, t_narrow),
+            policy.decide_wave_at(2, expiry2),
             WaveDecision::Fire {
                 missing: Vec::new()
             }
         );
-        let epochs = policy.on_wave_dispatched(&[Some(a), Some(b)], t_narrow);
+        let epochs = policy.on_wave_dispatched(&[Some(a), Some(b)], expiry2);
         policy.on_wave_retired(&epochs);
 
-        // Wave 5: `a` alone again — the re-promoted `b` holds the barrier
+        // Wave 6: `a` alone again — the re-promoted `b` holds the barrier
         // within the window, exactly like before its demotion.
-        policy.on_pipeline_request(Some(a), t_narrow);
+        policy.on_pipeline_request(Some(a), expiry2);
         assert!(matches!(
-            policy.decide_wave_at(1, t_narrow + Duration::from_micros(250)),
+            policy.decide_wave_at(1, expiry2 + Duration::from_micros(250)),
+            WaveDecision::Wait(_)
+        ));
+    }
+
+    #[test]
+    fn submitted_pipeline_is_awaited_but_never_demoted() {
+        // Submission = presence: a pipeline whose work sits in the engine
+        // (preparing / queued behind a barrier / pre-launch copying) may be
+        // held for, but never punished — across ANY number of expiries.
+        let mut policy = WaitAllPolicy::new(4, None);
+        let (a, b) = (pid(), pid());
+        let t0 = Instant::now();
+        policy.on_pipeline_request(Some(a), t0);
+        policy.on_pipeline_request(Some(b), t0);
+        let past_cold_hold = bootstrap_fire(&mut policy, 2, t0);
+
+        // `b`'s next pass is submitted but stuck in preparation: it is in
+        // the SUBMITTED set, absent from the candidate, for three expiries.
+        policy.on_pipeline_request(Some(a), past_cold_hold);
+        let candidates: HashSet<ProcessId> = [a].into_iter().collect();
+        let submitted: HashSet<ProcessId> = [b].into_iter().collect();
+        let mut expiry = past_cold_hold;
+        for _ in 0..3 {
+            expiry += wave_window() + Duration::from_micros(100);
+            match policy.decide_candidate_wave_at(
+                1,
+                &candidates,
+                &HashSet::new(),
+                &submitted,
+                false,
+                expiry,
+            ) {
+                WaveDecision::Fire { missing } => assert_eq!(missing, vec![b]),
+                other => panic!("expected a narrow fire awaiting b, got {other:?}"),
+            }
+            let epochs = policy.on_wave_dispatched(&[Some(a)], expiry);
+            policy.on_wave_retired(&epochs);
+            policy.on_pipeline_request(Some(a), expiry);
+        }
+
+        // Still awaited after all of it: the barrier holds for `b` within
+        // the window — a demoted pipeline would not hold it.
+        assert!(matches!(
+            policy.decide_candidate_wave_at(
+                1,
+                &candidates,
+                &HashSet::new(),
+                &submitted,
+                false,
+                expiry + Duration::from_micros(250),
+            ),
+            WaveDecision::Wait(_)
+        ));
+    }
+
+    #[test]
+    fn pause_survivor_is_regraced_not_demoted() {
+        // A pipeline that misses one expiry (host-global pause), resumes,
+        // and later misses another expiry gets a FRESH grace window each
+        // episode: a new submission ends the episode, so no stale
+        // second-strike ever demotes a pipeline that keeps coming back.
+        let mut policy = WaitAllPolicy::new(4, None);
+        let (a, b) = (pid(), pid());
+        let t0 = Instant::now();
+        policy.on_pipeline_request(Some(a), t0);
+        policy.on_pipeline_request(Some(b), t0);
+        let past_cold_hold = bootstrap_fire(&mut policy, 2, t0);
+
+        // Episode 1: `b` misses an expiry — graced, fired around.
+        policy.on_pipeline_request(Some(a), past_cold_hold);
+        let expiry1 = past_cold_hold + wave_window() + Duration::from_micros(100);
+        assert_eq!(
+            policy.decide_wave_at(1, expiry1),
+            WaveDecision::Fire { missing: vec![b] }
+        );
+        let epochs = policy.on_wave_dispatched(&[Some(a)], expiry1);
+        policy.on_wave_retired(&epochs);
+
+        // `b` resumes and rides a dense wave — the grace episode ends.
+        policy.on_pipeline_request(Some(a), expiry1);
+        policy.on_pipeline_request(Some(b), expiry1);
+        assert_eq!(
+            policy.decide_wave_at(2, expiry1),
+            WaveDecision::Fire {
+                missing: Vec::new()
+            }
+        );
+        let epochs = policy.on_wave_dispatched(&[Some(a), Some(b)], expiry1);
+        policy.on_wave_retired(&epochs);
+
+        // Episode 2: `b` misses another expiry — a fresh grace, not the
+        // second strike of a demotion.
+        policy.on_pipeline_request(Some(a), expiry1);
+        let expiry2 = expiry1 + wave_window() + Duration::from_micros(100);
+        assert_eq!(
+            policy.decide_wave_at(1, expiry2),
+            WaveDecision::Fire { missing: vec![b] }
+        );
+        let epochs = policy.on_wave_dispatched(&[Some(a)], expiry2);
+        policy.on_wave_retired(&epochs);
+
+        // Still awaited: the barrier holds for `b` within the next window —
+        // a demoted pipeline would not hold it.
+        policy.on_pipeline_request(Some(a), expiry2);
+        assert!(matches!(
+            policy.decide_wave_at(1, expiry2 + Duration::from_micros(250)),
             WaveDecision::Wait(_)
         ));
     }

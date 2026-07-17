@@ -1667,7 +1667,13 @@ measured prize for work items (a)+(b).
 3. **Per-lane driver composition** (L): one path for mixed
    decode/prefill/masked lanes; deletes the template-vs-general fork
    and the solo-mask rule.
-4. Epilogue-in-graph (+2–3 %); 5. argmax to roofline; 6. cold-join
+4. Epilogue-in-graph (+2–3 %) — **operator constraint (2026-07-17):
+   only if it does not hurt graph reusability.** If folding the
+   epilogue in adds per-wave-varying state to the capture key
+   (sampling params, output counts, batch composition) and would
+   fragment the graph cache into more variants / force recaptures,
+   skip it — the 2–3 % launch saving is not worth losing reuse.
+5. argmax to roofline; 6. cold-join
    constant rides gate 1. Arithmetic: pie's steady instantaneous
    rate already exceeds vLLM's (ITL p50 3.01 vs 3.19) — (1)+(2)
    ≈ 103–106 %, (3)+(4)+(5) carry past 110 %.
@@ -1725,3 +1731,135 @@ converges at turnover — an operator question, since it trades
 momentary density for continuity). Note: pass-splitting chunking
 never triggers on these shapes (prompts ≤ 450 < 2048) — item 2's
 value is general-workload correctness, not these gates.
+
+### Iteration 42 — idle re-audit on Z + demotion attribution: the host, not the guests
+
+Instrumented std+pfx runs on engine Z, then gap/demotion forensics
+(fire-level `submitted/ready/settled_us` vs wave-level
+`native_complete/dispatch_started/launch_returned_us`).
+
+**Std idle re-audit (gate 1).** 81 % of wave transitions still fully
+pipelined. Post-warmup gaps total ~413 ms (instrumented; inflated by
+the 75k-line stderr stream itself). Decomposition kills two
+hypotheses and convicts two mechanisms:
+
+- Guests are prompt: across all gaps > 3 ms, only 38 ms was spent
+  waiting for the last fire; in the worst gaps the full 64-fire wave
+  was in hand BEFORE the previous wave completed, yet
+  `dispatch_started` lagged 4–7 ms (157 ms total
+  scheduler-lag-after-full-quorum). Settle is cheap (p50 0.15 ms,
+  p99 0.68 ms) — the retire path is NOT the cost.
+- Mechanism 1 — synchronous lifecycle controls occupy the worker:
+  `register_channels_bind` executes inline in `dispatch_ordered_item`
+  (~3 ms per join: driver `bind_instance` FFI does the work on the
+  scheduler thread). Gap∩control-settle overlap: 66 ms/run std,
+  88 ms/run pfx (binds 53/73 ms). The worker's own doc comment
+  (worker.rs "Lifecycle controls never order against a launch") is
+  sound, but the ordering isn't the issue — thread OCCUPANCY is.
+  Fix direction (north-star, refines "cold-join constant"): move the
+  synchronous lifecycle driver calls off the worker thread (needs a
+  driver-concurrency audit; the reverted "unsafe lifecycle prewarm"
+  is the cautionary tale). NOT a one-iteration lever.
+- Mechanism 2 — CPython GC in the shared interpreter (see below).
+
+**Prefix demotion attribution.** Per-event forensics on 40
+demotion-clause events (only 4 actually demoted anyone: 6+28+45+22
+= 101; `straggler_fires`=4 ✓). All victims mid-request, all healthy
+by construction: identical dense sub→settle rhythm right up to a
+SYNCHRONIZED pause (28–45 of 64 pipelines at once, 6–16 ms), then a
+thundering-herd resubmit whose preparations lag ~7 ms
+(`sub→ready` 7 ms vs the normal < 0.5 ms), compounding past the
+idleness threshold (window 6 ms + cadence EWMA ≈ 10 ms). Bench-side
+`intertoken_us` vectors confirm: clusters of 30–43 requests spike
+10–16 ms at the same wall instant, at scattered token indices (rules
+out page-boundary/trie synchronization; graft lookups are once per
+request — 32,766 of 33,024 `prefix_graft` events are the cheap
+"ineligible" bail). A pause that takes down half the fleet at once
+is a host-global event, not individual straggling.
+
+**GC diagnostic (falsifiable, sitecustomize `gc.disable`).** The
+bench hosts the server IN-PROCESS (`python_pie_client` for
+cuda_native): the client's growing token heap and the engine's
+delivery path share one interpreter — vLLM's server never carries
+its client's GC load (separate process). Result: std tput
+14,989 → 16,160 instrumented (+7.8 %), intertoken p90 6.05 → 4.27 ms
+(−29 %), p99 13.7 → 12.6, 0/0 stragglers. Prefix demotions
+UNCHANGED (126 vs 101) — GC is one global-pause source (std tail),
+but not the only one (pfx pauses persist with GC off; the remaining
+source is event-loop/host scheduling, unattributed).
+
+**Lever (iteration 42): `gc.collect()+gc.freeze()` after engine
+bootstrap in `pie.server.Server`** (env override). Verdict: **NULL —
+REVERTED**, and the GC hypothesis itself is RETRACTED at bench
+scale. Interleaved freeze-vs-stock (4 std pairs): 16,255 vs 16,749
+median, overlapping p90/p99. Tiebreaker interleaved
+`gc.disable`-vs-stock (4 pairs): 16,308 vs 15,991 median, pairs
+split 2–2, p99 11.06 vs 11.72 — all inside pie's ±5 % band. The
+diagnostic's "+7.8 %, p90 −29 %" was two single runs ~40 min apart —
+cross-session drift, the exact n=1 pitfall this file already
+documents. GC pauses exist but do not move medians beyond noise;
+the synchronized guest pauses persist with GC fully off, so their
+source remains host scheduling / event-loop, still unattributed.
+What SURVIVES from iteration 42: the audit facts (guests prompt,
+settle cheap, 66–88 ms/run of gap directly under synchronous
+lifecycle-control occupancy of the worker thread, demotion victims
+healthy-by-construction taken down in synchronized cohorts).
+Prefix demotion count is wildly run-variant (52 / 101 / 126 / 242
+across four runs) — any demotion lever must verify on ≥5 runs.
+
+### Iteration 43 — universal grace window + the presence skip that was never wired
+
+Two composed changes in `quorum.rs`, both completing ratified
+designs rather than adding policy:
+
+1. **Universal one-window grace before demotion.** The credited-only
+   `straggler_grace` generalizes to EVERY absentee: first expiry
+   marks grace and the wave fires narrow around it (unpunished);
+   only a second consecutive expiry with the pipeline still
+   absent-and-idle demotes; any fresh submission ends the episode
+   (grace clears in `on_pipeline_request`). Rationale from the
+   iteration-42 forensics: demotion victims arrive in synchronized
+   cohorts of 28–45/64 — host-global pauses — and every victim
+   resumed within ~3–10 ms of the demote decision. A global pause
+   shorter than two windows now demotes nobody, because every
+   healthy pipeline is back during its grace window. The
+   malicious-guest fallback survives, one window later (~12 ms of
+   true silence). No new constants; the credited-backlog branch
+   MERGED into the universal rule (deletion, not bypass).
+2. **The presence skip (`submitted_pipelines`) actually consumed.**
+   Commit b61297af (iteration 40) ratified "submission = presence:
+   never demoted" but only plumbed the parameter into
+   `decide_wave_inner` — it was never read (compiler-warning
+   evidence); the measured 128→52 demotion drop came from the
+   worker-side deferred-set widening in the same commit. Now the
+   demote loop skips submitted pids explicitly: they stay in
+   `missing` (the barrier may hold for them — density, the
+   X-experiment lesson) but can never be punished, even when a long
+   preparation outlasts one grace window.
+
+Tests: `straggler_demotes_to_a_narrower_wave_after_the_window`
+rewritten to the two-expiry contract; new
+`pause_survivor_is_regraced_not_demoted` and
+`submitted_pipeline_is_awaited_but_never_demoted`; 350/350 engine
+tests green. Demotion fire-timing detail gains a `grace` field.
+
+**Verdict: KEPT (engine AA).** Solo sha 239c2329d59e4645 ✓
+(scheduler-only, outputs bit-identical). Prefix demotions across 5
+runs: **31 / 48 / 6 / 19 / 40 (median 31)** vs baseline
+52 / 101 / 126 / 242 (median ~113) — the lever moved its attributed
+cost ~4×. Std interleaved ×3: AA 16,814/16,878/16,330 vs Z
+16,241/15,610/16,546 (AA median +3.5 %, favorable-or-neutral).
+Mixed: first AA run read 9,522 (12 % below band) — two interleaved
+pairs settled it as a variance outlier (AA 10,834/10,939 vs Z
+10,741/11,024, dead even, 0/0 counters both). CUDA structure gate
+passed; driver code untouched.
+
+Residual prefix demotions = the pause tail beyond two windows:
+intertoken > 16 ms hits 0.9 % of tokens, > 20 ms 0.45 % (pfx-AA-5).
+The quorum now forgives everything the ratified model says it
+should — the remaining work is the PAUSE SOURCE itself
+(synchronized 10–40 ms host stalls; GC refuted, event-loop backlog
+in the shared in-process interpreter is the standing suspect), plus
+one observability gap: a graced past-window narrow fire records as
+Quorum clause, indistinguishable from a dense fire in counters —
+worth a `grace_fires` counter next time the file is open.
