@@ -470,7 +470,6 @@ pub async fn submit_pass<C: FireContext>(
     ctx: &mut C,
     this: Resource<Pipeline>,
     fwd: Resource<ForwardPass>,
-    end_of_stream: bool,
 ) -> Anyhow<Result<(), String>> {
     {
         // Device-geometry pass (Track B): the [B,P] geometry is
@@ -480,7 +479,7 @@ pub async fn submit_pass<C: FireContext>(
         // RUNS AHEAD like any pass (the FIFO carries it; NOT synchronous like
         // the deleted host-replay beam branch).
         if ctx.resources().get(&fwd)?.devgeo.is_some() {
-            return fire_device_geometry(ctx, this, fwd, end_of_stream).await;
+            return fire_device_geometry(ctx, this, fwd).await;
         }
         // W3.1: the PIPELINE owns the in-flight FIFO. Point each of this
         // pass's channels at this pipeline's queue so their `take`/`read`
@@ -491,20 +490,15 @@ pub async fn submit_pass<C: FireContext>(
             if pipeline.scope.is_closed() {
                 return Ok(Err("pipeline: pipeline is closed".to_string()));
             }
-            // R4-2: the final-submit marker ends the ordered stream — a
-            // LATER submit is a guest contract error, surfaced here rather
-            // than as a scheduler mystery. `swap` both checks and records
-            // (a marker submit is itself the last legal one).
-            use std::sync::atomic::Ordering;
-            if end_of_stream {
-                if pipeline.finalized.swap(true, Ordering::AcqRel) {
-                    return Ok(Err(
-                        "pipeline: submit-final on an already-finalized pipeline".to_string(),
-                    ));
-                }
-            } else if pipeline.finalized.load(Ordering::Acquire) {
+            // F7: `finish` ended the ordered stream — a later submit is a
+            // guest contract error, surfaced here rather than as a
+            // scheduler mystery.
+            if pipeline
+                .finished
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
                 return Ok(Err(
-                    "pipeline: submit after the final submit (the stream ended)".to_string(),
+                    "pipeline: submit after finish (the stream ended)".to_string(),
                 ));
             }
             (
@@ -1083,14 +1077,30 @@ pub async fn submit_pass<C: FireContext>(
         ticket_reservation.apply_to(&mut req);
         let retry_cells = cells.clone();
         let retry_accesses = accesses.clone();
+        let finished_flag = ctx.resources().get(&this)?.finished.clone();
         let retry_classifier: crate::scheduler::RetryClassifier = Box::new(move || {
             retry_cells
                 .iter()
                 .zip(&retry_accesses)
                 .find_map(|(cell, &(consume, publish))| {
-                    cell.lock()
-                        .unwrap()
-                        .permanent_retry_cause(consume || publish)
+                    let cell = cell.lock().unwrap();
+                    cell.permanent_retry_cause(consume || publish).or_else(|| {
+                        // F8: finish() is the decidability point — a put
+                        // still blocked on a full ring with no attached
+                        // consumer and no host role can never commit.
+                        (publish
+                            && finished_flag.load(std::sync::atomic::Ordering::Acquire)
+                            && cell.is_consumerless_device_ring())
+                        .then(|| {
+                            format!(
+                                "channel {} put can never commit: the pipeline \
+                                 finished with no consumer attached \
+                                 (device-only ring, single pass) — a definite \
+                                 deadlock",
+                                cell.global_id
+                            )
+                        })
+                    })
                 })
         });
         let submit_error = crate::scheduler::submit_async_deferred_with_rs_copy(
@@ -1104,7 +1114,6 @@ pub async fn submit_pass<C: FireContext>(
             Some(retry_classifier),
             rs_copy_src,
             rs_copy_dst,
-            end_of_stream,
         )
         .err()
         .map(|error| format!("{error:#}"));
@@ -1312,6 +1321,24 @@ async fn pipeline_cancel_and_drain<C: FireContext>(
             crate::scheduler::worker::LeaveKind::Close,
         );
     }
+    Ok(())
+}
+
+/// `pipeline.finish` (F7): graceful end of stream. A SEQUENCED verb — the
+/// finish event rides the same FIFO scheduler channel the pipeline's
+/// submissions rode, so it lands after every prior fire's admission (the
+/// same ordering close-at-last-submit relied on). The scheduler sets the
+/// stream books' `end_seen` at receipt; the leave condition (end_seen &&
+/// undispatched == 0, R4-3) is untouched, so the row leaves the wait-set
+/// the moment the last fire dispatches. Queued fires DRAIN normally —
+/// finish cancels nothing; `close` remains the cancel.
+pub async fn pipeline_finish<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>) -> Anyhow<()> {
+    if let Ok(pipeline) = ctx.resources().get(&this) {
+        pipeline
+            .finished
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    crate::scheduler::worker::notify_pipeline_finish(ctx.process_id());
     Ok(())
 }
 
@@ -1604,7 +1631,6 @@ async fn fire_device_geometry<C: FireContext>(
     ctx: &mut C,
     this: Resource<Pipeline>,
     fwd: Resource<ForwardPass>,
-    end_of_stream: bool,
 ) -> Anyhow<Result<(), String>> {
     // Wire each of this pass's channels at this pipeline's FIFO (§3.4: all
     // passes binding a channel must submit on ONE pipeline — the entire
@@ -1614,17 +1640,13 @@ async fn fire_device_geometry<C: FireContext>(
         if pipeline.scope.is_closed() {
             return Ok(Err("pipeline: pipeline is closed".to_string()));
         }
-        // R4-2 final-submit marker — same contract as the ordinary submit.
-        use std::sync::atomic::Ordering;
-        if end_of_stream {
-            if pipeline.finalized.swap(true, Ordering::AcqRel) {
-                return Ok(Err(
-                    "pipeline: submit-final on an already-finalized pipeline".to_string(),
-                ));
-            }
-        } else if pipeline.finalized.load(Ordering::Acquire) {
+        // F7 — same contract as the ordinary submit.
+        if pipeline
+            .finished
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return Ok(Err(
-                "pipeline: submit after the final submit (the stream ended)".to_string(),
+                "pipeline: submit after finish (the stream ended)".to_string(),
             ));
         }
         (
@@ -1947,7 +1969,6 @@ async fn fire_device_geometry<C: FireContext>(
         copy_dst,
         rs_copy_src,
         rs_copy_dst,
-        end_of_stream,
     )
     .err()
     .map(|error| format!("{error:#}"));

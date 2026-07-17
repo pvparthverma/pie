@@ -133,7 +133,7 @@ async fn main(input: Input) -> Result<String> {
         fwd_p.port_channel(Port::WSlot, &w_slot_p);
         fwd_p.port_channel(Port::WOff, &w_off_p);
         fwd_p.attn_mask(&mask_p);
-        fwd_p.epilogue(|| {
+        fwd_p.epilogue(move || {
             let r = rng_p.take();
             let tok = sample_token(&r, temperature, top_p, vocab);
             let r_next = add(&r, iota(2)); // advance ctr: [key, ctr+1]
@@ -141,14 +141,14 @@ async fn main(input: Input) -> Result<String> {
             rng_p.put(&r_next);
         });
 
-        // max_tokens == 1: the prefill spends the whole budget, so it is
-        // knowably the stream's last submit — mark it final (R4-2).
-        let r = if max_tokens == 1 {
-            fwd_p.submit_final(&pipe)
-        } else {
-            fwd_p.submit(&pipe)
-        };
-        r.map_err(|e| format!("prefill submit: {e}"))?;
+        fwd_p
+            .submit(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+        // max_tokens == 1: the prefill spends the whole budget, so it was
+        // the stream's last submit — finish() right after it (F7).
+        if max_tokens == 1 {
+            pipe.finish();
+        }
         g0_ch
             .take()
             .get::<i32>()
@@ -201,7 +201,7 @@ async fn main(input: Input) -> Result<String> {
     fwd.port_channel(Port::WSlot, &w_slot);
     fwd.port_channel(Port::WOff, &w_off);
     fwd.attn_mask(&mask);
-    fwd.epilogue(|| {
+    fwd.epilogue(move || {
         // TAKES + compute first, PUTS last (value-id discipline).
         let base = fill.take().tensor(); // [1] u32 — position this fire writes
         let pids = pool_ids_ch.take().tensor();
@@ -225,13 +225,17 @@ async fn main(input: Input) -> Result<String> {
 
         tok_in.put(&tok);
         out.put(&tok);
+        mask.take();
         mask.put(&new_mask);
         w_slot.put(&w_slot_v);
         w_off.put(&w_off_v);
+        klen.take();
         klen.put(&klen_v);
         pos.put(&base);
         fill.put(&next_free);
+        pages.take();
         pages.put(&pages_v);
+        page_indptr.take();
         page_indptr.put(&pidx_v);
         rng.put(&r_next);
         pool_ids_ch.put(&pids);
@@ -245,15 +249,17 @@ async fn main(input: Input) -> Result<String> {
     let mut submitted = 0usize;
     let mut in_flight = 0usize;
     while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-        // The budget-determined last submit carries the final-submit marker.
-        let r = if submitted + 1 == budget {
-            fwd.submit_final(&pipe)
-        } else {
-            fwd.submit(&pipe)
-        };
-        r.map_err(|e| format!("decode submit: {e}"))?;
+        fwd.submit(&pipe)
+            .map_err(|e| format!("decode submit: {e}"))?;
         submitted += 1;
         in_flight += 1;
+    }
+    // Budget spent inside the burst: finish() right after the last submit
+    // (F7). `budget > 0` guards the max_tokens == 1 case (the prefill
+    // already finished the stream) and the done-at-g0 case, which ends via
+    // close() below.
+    if budget > 0 && submitted == budget {
+        pipe.finish();
     }
     while !done && in_flight > 0 {
         let t = out
@@ -278,14 +284,13 @@ async fn main(input: Input) -> Result<String> {
             _ => {}
         }
         if submitted < budget {
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit: {e}"))?;
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit: {e}"))?;
             submitted += 1;
             in_flight += 1;
+            if submitted == budget {
+                pipe.finish();
+            }
         }
     }
     while in_flight > 0 {
@@ -296,7 +301,7 @@ async fn main(input: Input) -> Result<String> {
         in_flight -= 1;
     }
     // Every submitted fire was drained above, so this cancels nothing; it
-    // ends stop-path streams that never reached the final-submit marker.
+    // ends stop-path streams that never reached finish() (F7).
     pipe.close();
 
     Ok(text)

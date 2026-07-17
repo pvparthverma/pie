@@ -45,10 +45,6 @@ enum Kind {
     TopKTopP { k: u32, p: f32 },
 }
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// This kind's keep-mask over `scaled` (temperature-scaled logits), `[vocab]` bool.
 fn keep_mask(kind: Kind, scaled: &Tensor) -> Tensor {
     match kind {
@@ -84,7 +80,7 @@ fn sample(kind: Kind, scaled: Tensor, vocab: u32, r: impl AsTensor) -> Tensor {
 #[inferlet::main]
 async fn main(_input: String) -> Result<String> {
     let vocab = wit_model::output_vocab_size();
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     model::configure(vocab, ws.page_size(), 1);
 
     let samplers: [(&str, Kind); 4] = [
@@ -107,13 +103,13 @@ async fn main(_input: String) -> Result<String> {
     // ── PREFILL FIRE (N-wide) — the first kind's first token. ──
     let (_, kind0) = samplers[0];
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
-    let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
+    let toks_p = Channel::from(prompt_i32).named("toks_p");
+    let rng_p = Channel::from(vec![0x9e37_u32, 0]).named("rng_p");
+    let g0_ch = Channel::new([1], dtype::i32).named("g0");
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, 0, max_pages);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, Tensor::constant(vec![0u32, n]));
+    fwd_p.attn_working_set(&ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
         let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -159,14 +155,14 @@ async fn main(_input: String) -> Result<String> {
             // the prefill→decode seam. The SDK-owned cursor starts at the
             // committed length before this kind's first fire and advances
             // 1/fire.
-            let tok_in = bx(Channel::from(vec![last_tok; 1]).named("tok_in"));
-            let rng = bx(Channel::from(vec![0x51ed_u32 ^ (i as u32), 0]).named("rng"));
-            let out = bx(Channel::new([1], dtype::i32).named("out"));
+            let tok_in = Channel::from(vec![last_tok; 1]).named("tok_in");
+            let rng = Channel::from(vec![0x51ed_u32 ^ (i as u32), 0]).named("rng");
+            let out = Channel::new([1], dtype::i32).named("out");
             let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
-            let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-            fwd.embed(tok_in, lane1);
-            fwd.attn_working_set(ws, n + count - 1, max_pages);
+            let fwd = ForwardPass::new();
+            fwd.embed(&tok_in, lane1);
+            fwd.attn_working_set(&ws, n + count - 1, max_pages);
             fwd.epilogue(move || {
                 let r = rng.take(); // [2] u32 rng state
                 let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -179,15 +175,14 @@ async fn main(_input: String) -> Result<String> {
                 rng.put(&r_next);
             });
 
-            // Fixed budget: the last kind's last step is knowably the final
-            // submit of the stream, so it carries the final-submit marker.
+            // Fixed budget: the last kind's last step is knowably the
+            // stream's last submit, so finish() (F7) lands right after it.
             for step in 0..steps {
-                let r = if i + 1 == samplers.len() && step + 1 == steps {
-                    fwd.submit_final(&pipeline)
-                } else {
-                    fwd.submit(&pipeline)
-                };
-                r.map_err(|e| format!("{name} submit @{step}: {e}"))?;
+                fwd.submit(&pipeline)
+                    .map_err(|e| format!("{name} submit @{step}: {e}"))?;
+                if i + 1 == samplers.len() && step + 1 == steps {
+                    pipeline.finish();
+                }
                 let t = out
                     .take()
                     .get::<i32>()

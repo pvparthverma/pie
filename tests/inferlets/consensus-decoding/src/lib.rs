@@ -131,7 +131,7 @@ async fn main(input: Input) -> Result<String> {
         fwd_p.port_channel(Port::WSlot, &w_slot_p);
         fwd_p.port_channel(Port::WOff, &w_off_p);
         fwd_p.attn_mask(&mask_p);
-        fwd_p.epilogue(|| {
+        fwd_p.epilogue(move || {
             let r = rng_p.take();
             // Shared nucleus keep-mask over the read-out row, then B independent
             // Gumbel draws → B distinct first tokens.
@@ -150,15 +150,15 @@ async fn main(input: Input) -> Result<String> {
 
         // ONE pipeline, ONE stream (R4-4): the shared-prefix prefill and the
         // batched decode are sequential phases of the same stream. With
-        // `max_tokens == 1` the prefill's sample IS the whole stream, so its
-        // submit carries the final-submit marker.
+        // `max_tokens == 1` the prefill's sample IS the whole stream, so
+        // finish() lands right after its submit (F7).
         let pipe = Pipeline::new();
-        let r = if max_tokens == 1 {
-            fwd_p.submit_final(&pipe)
-        } else {
-            fwd_p.submit(&pipe)
-        };
-        r.map_err(|e| format!("prefill submit: {e}"))?;
+        fwd_p
+            .submit(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+        if max_tokens == 1 {
+            pipe.finish();
+        }
         let g0s: Vec<i32> = g0s_ch
             .take()
             .get::<i32>()
@@ -215,7 +215,7 @@ async fn main(input: Input) -> Result<String> {
         fwd.port_channel(Port::WSlot, &w_slot);
         fwd.port_channel(Port::WOff, &w_off);
         fwd.attn_mask(&mask);
-        fwd.epilogue(|| {
+        fwd.epilogue(move || {
             // TAKES + compute first, PUTS last (value-id discipline).
             let base = fill.take().tensor(); // [1] u32 — next fire's first append cell
             let pids = pool_ids_ch.take().tensor();
@@ -259,10 +259,13 @@ async fn main(input: Input) -> Result<String> {
             mask.put(&new_mask);
             w_slot.put(&w_slot_n);
             w_off.put(&w_off_n);
+            klen.take();
             klen.put(&klen_n);
             pos.put(&pos_n);
             fill.put(&filled);
+            pages.take();
             pages.put(&pages_n);
+            page_indptr.take();
             page_indptr.put(&pidx_n);
             rng.put(&r_next);
             pool_ids_ch.put(&pids);
@@ -275,16 +278,17 @@ async fn main(input: Input) -> Result<String> {
         let mut submitted = 0usize;
         let mut in_flight = 0usize;
         while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-            // The budget-th submit is knowably the last (R4-2); an early
-            // all-lanes-done exit keeps close-after-drain instead.
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit: {e}"))?;
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit: {e}"))?;
             submitted += 1;
             in_flight += 1;
+        }
+        // Budget spent inside the burst: finish() right after the last
+        // submit (F7). `budget > 0` guards max_tokens == 1 (the prefill
+        // already finished the stream) and the all-lanes-done-at-prefill
+        // case, which keeps close-after-drain instead.
+        if budget > 0 && submitted == budget {
+            pipe.finish();
         }
         while in_flight > 0 && done.iter().any(|d| !d) {
             let step: Vec<i32> = out
@@ -305,14 +309,13 @@ async fn main(input: Input) -> Result<String> {
                 }
             }
             if submitted < budget && done.iter().any(|d| !d) {
-                let r = if submitted + 1 == budget {
-                    fwd.submit_final(&pipe)
-                } else {
-                    fwd.submit(&pipe)
-                };
-                r.map_err(|e| format!("decode submit: {e}"))?;
+                fwd.submit(&pipe)
+                    .map_err(|e| format!("decode submit: {e}"))?;
                 submitted += 1;
                 in_flight += 1;
+                if submitted == budget {
+                    pipe.finish();
+                }
             }
         }
         while in_flight > 0 {
@@ -323,8 +326,8 @@ async fn main(input: Input) -> Result<String> {
             in_flight -= 1;
         }
         // Fully drained above, so this cancels nothing (R4-1); it ends the
-        // stream on the early all-lanes-done path where no submit carried the
-        // final marker.
+        // stream on the early all-lanes-done path where finish() was never
+        // called.
         pipe.close();
     }
 

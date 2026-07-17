@@ -25,10 +25,6 @@ const PAGE_T: u32 = 16;
 const NUM_LAYERS: u32 = 28;
 const BOS: i32 = 1;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 #[inferlet::main]
 async fn main(_input: String) -> Result<String> {
     let vocab = wit_model::output_vocab_size();
@@ -40,15 +36,15 @@ async fn main(_input: String) -> Result<String> {
     );
 
     // gmask: host-fed per-position grammar mask [K+1, V] bool (host-writer).
-    let gmask = bx(Channel::new([kp1, v], dtype::bool).named("gmask"));
+    let gmask = Channel::new([kp1, v], dtype::bool).named("gmask");
     // toks: the K+1 verify-window input tokens (seeded per instance).
-    let toks = bx(Channel::from(vec![BOS; kp1 as usize]).named("toks"));
+    let toks = Channel::from(vec![BOS; kp1 as usize]).named("toks");
     // out: the committed accept-prefix (host-reader).
-    let out = bx(Channel::new([kp1], dtype::i32).named("out"));
+    let out = Channel::new([kp1], dtype::i32).named("out");
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
+    let fwd = ForwardPass::new();
     let lanes = Tensor::constant((0u32..=kp1).collect::<Vec<_>>()); // one token per window row
-    fwd.embed(toks, lanes);
+    fwd.embed(&toks, lanes);
     fwd.epilogue(move || {
         // Grammar mask FIRST, then the target argmax → grammar-legal picks.
         let masked = mask_apply(intrinsics::logits(), gmask.take()); // [K+1, V]

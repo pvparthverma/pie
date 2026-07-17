@@ -45,7 +45,7 @@ async fn main(_input: Input) -> Result<String> {
     let fwd = ForwardPass::new();
     fwd.embed(&toks, Tensor::constant(vec![0u32, n]));
     fwd.attn_working_set(&ws, 0, max_pages);
-    fwd.epilogue(|| {
+    fwd.epilogue(move || {
         let logits = intrinsics::logits();
         let logprobs = log_softmax(&logits);
         let probabilities = exp(&logprobs);

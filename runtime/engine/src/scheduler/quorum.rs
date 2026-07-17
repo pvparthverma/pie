@@ -379,13 +379,38 @@ impl WaitAllPolicy {
     }
 
     /// A tracked fire was admitted to the scheduler queue (or re-admitted by
-    /// a driver RETRY re-arm, `end_of_stream == false` there). CONTRACT:
-    /// callers stamp-guard — the pid must be the request's CURRENT
-    /// `quorum_pid`. Books only; never creates a wait-set row (no-early-join).
-    pub fn on_fire_admitted(&mut self, pid: ProcessId, end_of_stream: bool) {
-        let books = self.streams.entry(pid).or_default();
-        books.undispatched += 1;
-        books.end_seen |= end_of_stream;
+    /// a driver RETRY re-arm). CONTRACT: callers stamp-guard — the pid must
+    /// be the request's CURRENT `quorum_pid`. Books only; never creates a
+    /// wait-set row (no-early-join).
+    pub fn on_fire_admitted(&mut self, pid: ProcessId) {
+        self.streams.entry(pid).or_default().undispatched += 1;
+    }
+
+    /// `pipeline.finish` receipt (F7): the stream ended gracefully. FIFO
+    /// receipt order guarantees every prior fire was admitted first, so
+    /// this is exactly the old final-submit marker's information, carried
+    /// by the stream instead of a fire. Returns `true` when the stream is
+    /// already complete (nothing undispatched) — the caller then invokes
+    /// [`Self::complete_stream`]. A pid with no books here has no fires on
+    /// this scheduler: nothing to end, nothing to leave.
+    #[must_use]
+    pub fn on_stream_finished(&mut self, pid: ProcessId) -> bool {
+        let Some(books) = self.streams.get_mut(&pid) else {
+            return false;
+        };
+        books.end_seen = true;
+        books.undispatched == 0
+    }
+
+    /// R4-3 retry corner: a non-cancelled fire re-admitted with a STALE
+    /// stamp can only be a fire whose row already left — the finished
+    /// stream's last fire hit a driver RETRY after its dispatch completed
+    /// the stream (or a Suspend-stranded sibling, whose pipeline is in its
+    /// flagged rough state anyway). Restore `end_seen` so the re-armed row
+    /// leaves again cleanly at this fire's dispatch — untracked stays 0
+    /// through the whole corner.
+    pub fn on_stream_end_restored(&mut self, pid: ProcessId) {
+        self.streams.entry(pid).or_default().end_seen = true;
     }
 
     /// A tracked fire terminally left the undispatched set — consumed by a
@@ -872,8 +897,8 @@ mod tests {
         let admitted_generation = policy.generation_of(process);
         // F_{n-1}: admitted and credited before the close; F_n admitted,
         // still preparing (no credit yet).
-        policy.on_fire_admitted(process, false);
-        policy.on_fire_admitted(process, false);
+        policy.on_fire_admitted(process);
+        policy.on_fire_admitted(process);
         policy.on_pipeline_request(Some(process), now);
         // pipeline.close(): the worker rejects the queued fire first
         // (credit returned, book resolved — no marker, so no completion),
@@ -895,30 +920,33 @@ mod tests {
             "a leave must bump the identity generation"
         );
         // A successor pipeline of the SAME process is tracked again.
-        policy.on_fire_admitted(process, false);
+        policy.on_fire_admitted(process);
         policy.on_pipeline_request(Some(process), now);
         assert_eq!(policy.active_pipelines(), 1);
         assert_eq!(policy.untracked_ready_count(), 0);
     }
 
-    /// R4-3: a stream that marks its final submit leaves the wait-set at
-    /// its last fire's wave dispatch — not before (an undispatched fire
-    /// keeps the row awaited, marker or not) and with nothing riding
-    /// untracked on the way out.
+    /// R4-3/F7: a finished stream leaves the wait-set at its last fire's
+    /// wave dispatch — not before (an undispatched fire keeps the row
+    /// awaited, finish or not) and with nothing riding untracked on the
+    /// way out. `finish` arrives on the same FIFO after both admissions.
     #[test]
-    fn marker_stream_leaves_at_last_dispatch() {
+    fn finished_stream_leaves_at_last_dispatch() {
         let mut policy = WaitAllPolicy::new(64, None);
         let process = pid();
         let now = Instant::now();
         let admitted_generation = policy.generation_of(process);
-        // F_1 plain, F_2 carries the final-submit marker; both credited.
-        policy.on_fire_admitted(process, false);
-        policy.on_fire_admitted(process, true);
+        // Two fires admitted, then the pipeline finishes; both credited.
+        policy.on_fire_admitted(process);
+        policy.on_fire_admitted(process);
+        assert!(
+            !policy.on_stream_finished(process),
+            "two fires still undispatched: finish must not complete"
+        );
         policy.on_pipeline_join(Some(process));
         policy.on_pipeline_request(Some(process), now);
         policy.on_pipeline_request(Some(process), now);
-        // F_1 dispatches: marker already seen, but F_2 is undispatched —
-        // the row must stay.
+        // F_1 dispatches: end seen, but F_2 is undispatched — the row stays.
         let epochs_1 = policy.on_wave_dispatched(&[Some(process)], now);
         assert!(!policy.on_fire_resolved(process));
         assert_eq!(policy.active_pipelines(), 1);
@@ -936,6 +964,47 @@ mod tests {
         assert_eq!(policy.untracked_ready_count(), 0);
     }
 
+    /// The retry-after-final-dispatch corner (operator follow-up to R4):
+    /// the final fire dispatches → the row auto-leaves (generation bumps)
+    /// → the driver says RETRY → the worker re-stamps to the current
+    /// generation, re-admits the book, and restores `end_seen`. The row
+    /// must re-arm, be awaited again, and leave again cleanly at the
+    /// re-dispatch — untracked stays 0 through the whole corner.
+    #[test]
+    fn retry_after_final_dispatch_rearms_and_leaves_again() {
+        let mut policy = WaitAllPolicy::new(64, None);
+        let process = pid();
+        let now = Instant::now();
+        // One-fire stream, finished, dispatched → auto-leave.
+        policy.on_fire_admitted(process);
+        assert!(!policy.on_stream_finished(process));
+        policy.on_pipeline_join(Some(process));
+        policy.on_pipeline_request(Some(process), now);
+        let epochs = policy.on_wave_dispatched(&[Some(process)], now);
+        assert!(policy.on_fire_resolved(process));
+        policy.complete_stream(process);
+        let left_generation = policy.generation_of(process);
+        assert_eq!(policy.active_pipelines(), 0);
+        // Driver RETRY: the worker's re-arm (stale stamp detected → re-join
+        // current generation, restore end_seen, republish the credit).
+        policy.on_fire_admitted(process);
+        policy.on_stream_end_restored(process);
+        policy.on_pipeline_join(Some(process));
+        policy.on_pipeline_request(Some(process), now);
+        assert_eq!(policy.active_pipelines(), 1, "the row must re-arm");
+        assert_eq!(policy.untracked_ready_count(), 0);
+        // Re-dispatch: the stream completes AGAIN, cleanly.
+        let epochs_retry = policy.on_wave_dispatched(&[Some(process)], now);
+        assert!(policy.on_fire_resolved(process));
+        policy.complete_stream(process);
+        assert_eq!(policy.active_pipelines(), 0);
+        assert_eq!(policy.untracked_ready_count(), 0);
+        assert_ne!(policy.generation_of(process), left_generation);
+        policy.on_wave_retired(&epochs);
+        policy.on_wave_retired(&epochs_retry);
+        assert_eq!(policy.untracked_ready_count(), 0);
+    }
+
     /// W1 consequence regression: once the books drain, the gather clock
     /// re-arms. A fresh fleet starting long after the drained wave must
     /// get a full window before any narrow fire — with the leak
@@ -949,7 +1018,7 @@ mod tests {
         let start = Instant::now();
         // A full close=cancel cycle, fully drained: the queued fire's
         // credit returns at the reject, then the leave (R4-1 order).
-        policy.on_fire_admitted(closer, false);
+        policy.on_fire_admitted(closer);
         policy.on_pipeline_request(Some(closer), start);
         policy.on_request_dropped(Some(closer));
         let _ = policy.on_fire_resolved(closer);

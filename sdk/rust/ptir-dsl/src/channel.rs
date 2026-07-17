@@ -68,6 +68,13 @@ impl Channel {
         ch
     }
 
+    /// Resolve a channel handle from its global id (the registry is
+    /// thread-local, like the trace session). A guest-facing Copy token
+    /// (F9) stores only the gid; every op resolves through here.
+    pub fn by_gid(gid: u64) -> Option<Channel> {
+        context::channel_state_by_gid(gid).map(|state| Channel { state })
+    }
+
     fn build(shape: Shape, dtype: DType, capacity: u32, seed: Option<ConstData>) -> Channel {
         let gid = NEXT_GID.fetch_add(1, Ordering::Relaxed);
         let seeded = seed.is_some();
@@ -79,7 +86,6 @@ impl Channel {
             capacity,
             seed,
             seeded,
-            chained: false,
             prog_puts: Vec::new(),
             prog_takes: Vec::new(),
             prog_reads: Vec::new(),
@@ -89,6 +95,7 @@ impl Channel {
             desc_takes: Vec::new(),
             desc_reads: Vec::new(),
         }));
+        context::register_channel_state(gid, state.clone());
         Channel { state }
     }
 
@@ -101,18 +108,6 @@ impl Channel {
     /// Give the channel a name (improves trace-error messages).
     pub fn named(self, name: &str) -> Channel {
         self.state.borrow_mut().name = String::from(name);
-        self
-    }
-
-    /// Declare a cross-pass device handoff (R4-4 single-pipeline streams): a
-    /// LATER pass on the same pipeline consumes this channel's puts on the
-    /// device (e.g. a prefill epilogue seeding a decode loop's `tok_in`).
-    /// The producing pass traces before the consumer's ops exist, so without
-    /// this hint the terminal-output inference would declare the channel
-    /// host-read — and a host-visible channel may attach to only one pass.
-    /// Chained channels must stay device-only: no host role, no seed.
-    pub fn chained(self) -> Channel {
-        self.state.borrow_mut().chained = true;
         self
     }
 
@@ -139,6 +134,25 @@ impl Channel {
     #[track_caller]
     pub fn note_host_put(&self) {
         self.state.borrow_mut().host_puts.push(Span::here());
+    }
+
+    /// Record a descriptor endpoint claim (take vs read per the port's
+    /// consumption discipline) WITHOUT binding a port. The `inferlet` bridge
+    /// claims EAGERLY at pass construction (F8): with claims on the shared
+    /// state before any pass's build, a channel consumed by a
+    /// later-constructed sibling pass never misinfers as a terminal output —
+    /// cross-pass handoffs need construction order, not an annotation. The
+    /// bridge's build then binds with [`Builder::bind_port_recorded`]
+    /// (crate::builder) so the claim is not double-counted.
+    #[track_caller]
+    pub fn note_desc_claim(&self, consumes: bool) {
+        let span = Span::here();
+        let mut st = self.state.borrow_mut();
+        if consumes {
+            st.desc_takes.push(span);
+        } else {
+            st.desc_reads.push(span);
+        }
     }
 
     /// `take()` — full ⇒ value + empty; empty ⇒ block. In-program: returns the

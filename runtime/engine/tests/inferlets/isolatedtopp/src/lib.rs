@@ -25,10 +25,6 @@ const TEMPERATURE: f32 = 0.8;
 const TOP_P: f32 = 0.9;
 const MAX_TOKENS: usize = 4;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// TopP mask + Gumbel-max sample over `logits` (already temperature-scaled):
 /// keep = pivot_threshold(softmax(logits), cummass_le(p)); sample =
 /// argmax(select(keep, logits, -inf) + gumbel(r)). `r` is the taken `[2]` u32
@@ -45,7 +41,7 @@ fn topp_sample(logits: Tensor, vocab: u32, r: impl AsTensor) -> Tensor {
 #[inferlet::main]
 async fn main(_input: String) -> Result<String> {
     let vocab = wit_model::output_vocab_size();
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     model::configure(vocab, ws.page_size(), 1);
 
     let prompt = wit_model::encode("hello world");
@@ -57,13 +53,13 @@ async fn main(_input: String) -> Result<String> {
 
     // ───────────────────────── 1. PREFILL FIRE (N-wide) ─────────────────────
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
-    let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
+    let toks_p = Channel::from(prompt_i32).named("toks_p");
+    let rng_p = Channel::from(vec![0x9e37_u32, 0]).named("rng_p");
+    let g0_ch = Channel::new([1], dtype::i32).named("g0");
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, 0, max_pages);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, Tensor::constant(vec![0u32, n]));
+    fwd_p.attn_working_set(&ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
         let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -74,8 +70,8 @@ async fn main(_input: String) -> Result<String> {
     });
 
     // ONE pipeline for the whole prefill→decode stream (R4-4): the decode
-    // fires below are submitted on this same pipeline (MAX_TOKENS > 1, so the
-    // prefill submit is never the final one).
+    // fires below are submitted on this same pipeline (MAX_TOKENS > 1, so
+    // finish() (F7) lands after the last decode submit, not here).
     let pipe = Pipeline::new();
     fwd_p
         .submit(&pipe)
@@ -91,16 +87,16 @@ async fn main(_input: String) -> Result<String> {
 
     // ───────────────────────── 2. DECODE LOOP (1-wide) ──────────────────────
     if got.len() < MAX_TOKENS {
-        let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let rng = bx(Channel::from(vec![0x51ed_u32, 0]).named("rng"));
-        let out = bx(Channel::new([1], dtype::i32).named("out"));
+        let tok_in = Channel::from(vec![g0; 1]).named("tok_in");
+        let rng = Channel::from(vec![0x51ed_u32, 0]).named("rng");
+        let out = Channel::new([1], dtype::i32).named("out");
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, lane1);
+        let fwd = ForwardPass::new();
+        fwd.embed(&tok_in, lane1);
         // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
         // embeds from position n; the generated prologue advances it 1/fire.
-        fwd.attn_working_set(ws, n, max_pages);
+        fwd.attn_working_set(&ws, n, max_pages);
         fwd.epilogue(move || {
             let r = rng.take(); // [2] u32 rng state
             let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -114,14 +110,14 @@ async fn main(_input: String) -> Result<String> {
         });
 
         for step in 1..MAX_TOKENS {
-            // Fixed budget: the last submit is knowable at submit time → mark
-            // it final (end of stream; no close needed after the drain).
-            let r = if step + 1 == MAX_TOKENS {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit @{step}: {e}"))?;
+            // Fixed budget: the last submit is knowable at submit time →
+            // finish() right after it (F7: end of stream; no close needed
+            // after the drain).
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit @{step}: {e}"))?;
+            if step + 1 == MAX_TOKENS {
+                pipe.finish();
+            }
             let t = out
                 .take()
                 .get::<i32>()

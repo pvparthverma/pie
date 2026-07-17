@@ -91,13 +91,37 @@ fn dims_of(shape: Shape) -> Vec<u32> {
 // Channel
 // ---------------------------------------------------------------------------
 
+/// F8 eager descriptor claim: record the port's endpoint claim on the shared
+/// channel state AT PASS CONSTRUCTION (not at first-submit build), so a
+/// channel consumed by a later-constructed sibling pass is visible to every
+/// pass's host-role derivation. Cross-pass handoffs therefore need only
+/// construction order — build every pass sharing a channel before the first
+/// submit that touches it — and no annotation. `bound()` binds with
+/// `Builder::bind_port_recorded` so the claim is not double-counted.
+fn claim_port(port: Port, ch: &Channel) -> DslChannel {
+    let dsl = ch.dsl();
+    dsl.note_desc_claim(port.consumes());
+    dsl
+}
+
+
 /// A GPU-resident bounded queue (overview §1). Owns the `ptir-dsl` trace
 /// declaration and the WIT `channel` resource. In a stage closure `take`/`read`/
 /// `put` record IR ops; on the host `put` stages a value (seed / host-writer
 /// cell) and `Taken::get().await`/`Taken::bytes().await` materialize a committed value.
+/// A registry-backed COPY TOKEN (F9): the channel's shared state (DSL trace
+/// state + WIT handle) lives in thread-local registries keyed by gid, and
+/// this token holds only the gid plus immutable metadata. Stage closures
+/// capture tokens by value, so closures are `'static`, [`ForwardPass`] has
+/// no lifetime parameter, and inferlets need no `Box::leak` to satisfy it.
+/// Handle lifetime is owned by the registries — which is what makes an
+/// explicit endpoint release at finish/close-settle possible later (the W2
+/// endpoint-release follow-up; flagged, not implemented).
+#[derive(Clone, Copy)]
 pub struct Channel {
-    dsl: DslChannel,
-    wit: Rc<wit::Channel>,
+    gid: u64,
+    shape: Shape,
+    dtype: DType,
 }
 
 /// Default number of decode fires kept submitted ahead of host consumption.
@@ -154,34 +178,36 @@ impl Channel {
     /// run-ahead and receive the value later.
     pub fn writer(shape: impl IntoShape, dtype: DType) -> Channel {
         let channel = Channel::build(shape.into_shape(), dtype, 1, false);
-        channel.dsl.note_host_put();
+        channel.dsl().note_host_put();
         channel
+    }
+
+    /// The registry-resolved DSL trace state (panics on an unregistered
+    /// token — construction always registers, so that is a frontend bug).
+    fn dsl(&self) -> DslChannel {
+        DslChannel::by_gid(self.gid).expect("channel token resolves in the DSL registry")
+    }
+
+    /// The registry-resolved WIT handle.
+    fn wit(&self) -> Rc<wit::Channel> {
+        lookup_channel(self.gid).expect("channel token resolves in the WIT registry")
     }
 
     /// Widen the ring to `n` cells (deeper run-ahead).
     pub fn capacity(self, n: u32) -> Channel {
-        let shape = self.dsl.shape();
-        let dtype = self.dsl.dtype();
-        let dsl = self.dsl.capacity(n);
-        let wit = Rc::new(wit::Channel::new(&dims_of(shape), to_wit_dtype(dtype), n));
-        register_channel(dsl.gid(), wit.clone());
-        Channel { dsl, wit }
-    }
-
-    /// Name the channel (improves trace-error messages).
-    pub fn named(mut self, name: &str) -> Channel {
-        self.dsl = self.dsl.named(name);
+        let dsl = self.dsl().capacity(n);
+        let wit = Rc::new(wit::Channel::new(
+            &dims_of(self.shape),
+            to_wit_dtype(self.dtype),
+            n,
+        ));
+        register_channel(dsl.gid(), wit);
         self
     }
 
-    /// Declare a cross-pass device handoff (R4-4 single-pipeline streams):
-    /// a LATER pass on the same pipeline consumes this channel's puts on
-    /// the device — e.g. a prefill epilogue seeding the decode loop's
-    /// `tok_in`, so decode fires can be submitted run-ahead of the prefill
-    /// with no host round-trip. Chained channels are device-only: no host
-    /// role, no seed; host copies ride separate per-pass channels.
-    pub fn chained(mut self) -> Channel {
-        self.dsl = self.dsl.chained();
+    /// Name the channel (improves trace-error messages).
+    pub fn named(self, name: &str) -> Channel {
+        let _ = self.dsl().named(name);
         self
     }
 
@@ -191,7 +217,7 @@ impl Channel {
     pub fn from(v: impl IntoConst) -> Channel {
         let data: ConstData = v.into_const();
         let ch = Channel::build(data.shape, data.dtype, 1, true);
-        ch.wit
+        ch.wit()
             .put(&data.bytes)
             .expect("stage seed on a fresh channel");
         ch
@@ -217,7 +243,7 @@ impl Channel {
             "from_shaped: element count mismatch"
         );
         let ch = Channel::build(shape, data.dtype, 1, true);
-        ch.wit
+        ch.wit()
             .put(&data.bytes)
             .expect("stage seed on a fresh channel");
         ch
@@ -239,15 +265,16 @@ impl Channel {
             to_wit_dtype(dtype),
             capacity,
         ));
-        register_channel(dsl.gid(), wit.clone());
-        Channel { dsl, wit }
+        let gid = dsl.gid();
+        register_channel(gid, wit);
+        Channel { gid, shape, dtype }
     }
 
     pub fn dtype(&self) -> DType {
-        self.dsl.dtype()
+        self.dtype
     }
     pub fn shape(&self) -> Shape {
-        self.dsl.shape()
+        self.shape
     }
 
     /// `take()` — consume a cell. In a stage closure: records a `ChanTake` and
@@ -255,23 +282,21 @@ impl Channel {
     /// awaits the committed value (awaits until a fire fills it; poison ⇒
     /// `Err`).
     pub fn take(&self) -> Taken {
-        let dsl = self.dsl.take();
         Taken {
-            dsl,
-            wit: self.wit.clone(),
+            dsl: self.dsl().take(),
+            wit: self.wit(),
             mode: TakenMode::Take,
-            dtype: self.dsl.dtype(),
+            dtype: self.dtype,
         }
     }
 
     /// `read()` — peek a cell (leaves it full). Same dual as [`take`](Self::take).
     pub fn read(&self) -> Taken {
-        let dsl = self.dsl.read();
         Taken {
-            dsl,
-            wit: self.wit.clone(),
+            dsl: self.dsl().read(),
+            wit: self.wit(),
             mode: TakenMode::Read,
-            dtype: self.dsl.dtype(),
+            dtype: self.dtype,
         }
     }
 
@@ -284,11 +309,11 @@ impl Channel {
     pub fn put(&self, v: impl IntoPut) {
         match v.into_put() {
             PutValue::Tensor(t) => {
-                self.dsl.put(t);
+                self.dsl().put(t);
             }
             PutValue::Data(data) => {
-                self.dsl.note_host_put();
-                let _ = self.wit.put(&data.bytes);
+                self.dsl().note_host_put();
+                let _ = self.wit().put(&data.bytes);
             }
         }
     }
@@ -560,19 +585,19 @@ enum PortSpec {
     Const(Port, Tensor),
 }
 
-type StageClosure<'a> = Box<dyn Fn() + 'a>;
+type StageClosure = Box<dyn Fn()>;
 
 /// The forward pass (overview §5). Attach descriptor ports + stage closures,
 /// submit through a [`Pipeline`]. On first submit the bridge drives the builder,
 /// lowers to the container, and calls `forward-pass.new`; the bound WIT resource
 /// is memoized. The lifetime lets stage closures borrow the channels they touch.
-pub struct ForwardPass<'a> {
-    inner: RefCell<ForwardInner<'a>>,
+pub struct ForwardPass {
+    inner: RefCell<ForwardInner>,
 }
 
-struct ForwardInner<'a> {
+struct ForwardInner {
     ports: Vec<PortSpec>,
-    stages: Vec<(Stage, StageClosure<'a>)>,
+    stages: Vec<(Stage, StageClosure)>,
     auto_geometry: Option<AutoGeometry>,
     pending_geometry: Option<PendingGeometry>,
     working_sets: Vec<Rc<KvWorkingSet>>,
@@ -668,7 +693,7 @@ impl AutoGeometry {
     }
 }
 
-impl ForwardInner<'_> {
+impl ForwardInner {
     fn materialize_geometry(&mut self) {
         let Some(pending) = self.pending_geometry.take() else {
             return;
@@ -762,27 +787,27 @@ impl ForwardInner<'_> {
             Tensor::constant((0..=token_count).collect::<Vec<_>>()),
         ));
         self.ports
-            .push(PortSpec::Channel(Port::Positions, positions.dsl.clone()));
+            .push(PortSpec::Channel(Port::Positions, claim_port(Port::Positions, &positions)));
         self.ports
-            .push(PortSpec::Channel(Port::Pages, pages.dsl.clone()));
+            .push(PortSpec::Channel(Port::Pages, claim_port(Port::Pages, &pages)));
         self.ports
-            .push(PortSpec::Channel(Port::PageIndptr, page_indptr.dsl.clone()));
+            .push(PortSpec::Channel(Port::PageIndptr, claim_port(Port::PageIndptr, &page_indptr)));
         self.ports
-            .push(PortSpec::Channel(Port::KvLen, kv_len.dsl.clone()));
+            .push(PortSpec::Channel(Port::KvLen, claim_port(Port::KvLen, &kv_len)));
         self.ports
-            .push(PortSpec::Channel(Port::WSlot, w_slot.dsl.clone()));
+            .push(PortSpec::Channel(Port::WSlot, claim_port(Port::WSlot, &w_slot)));
         self.ports
-            .push(PortSpec::Channel(Port::WOff, w_off.dsl.clone()));
+            .push(PortSpec::Channel(Port::WOff, claim_port(Port::WOff, &w_off)));
         self.auto_geometry = Some(AutoGeometry {
             tokens,
             len,
             owned_cursor,
-            positions: positions.dsl,
-            pages: pages.dsl,
-            page_indptr: page_indptr.dsl,
-            kv_len: kv_len.dsl,
-            w_slot: w_slot.dsl,
-            w_off: w_off.dsl,
+            positions: positions.dsl(),
+            pages: pages.dsl(),
+            page_indptr: page_indptr.dsl(),
+            kv_len: kv_len.dsl(),
+            w_slot: w_slot.dsl(),
+            w_off: w_off.dsl(),
             token_count,
             page_count,
             page_size,
@@ -791,8 +816,8 @@ impl ForwardInner<'_> {
     }
 }
 
-impl<'a> ForwardPass<'a> {
-    pub fn new() -> ForwardPass<'a> {
+impl ForwardPass {
+    pub fn new() -> ForwardPass {
         ForwardPass {
             inner: RefCell::new(ForwardInner {
                 ports: Vec::new(),
@@ -817,7 +842,7 @@ impl<'a> ForwardPass<'a> {
             let mut inner = self.inner.borrow_mut();
             inner
                 .ports
-                .push(PortSpec::Channel(Port::EmbedTokens, toks.dsl.clone()));
+                .push(PortSpec::Channel(Port::EmbedTokens, claim_port(Port::EmbedTokens, toks)));
             match indptr.resolve() {
                 IndptrSpec::Const(t) => inner.ports.push(PortSpec::Const(Port::EmbedIndptr, t)),
                 IndptrSpec::Channel(c) => inner.ports.push(PortSpec::Channel(Port::EmbedIndptr, c)),
@@ -831,7 +856,7 @@ impl<'a> ForwardPass<'a> {
         self.inner
             .borrow_mut()
             .ports
-            .push(PortSpec::Channel(Port::Positions, pos.dsl.clone()));
+            .push(PortSpec::Channel(Port::Positions, claim_port(Port::Positions, pos)));
         self.invalidate();
     }
 
@@ -857,7 +882,7 @@ impl<'a> ForwardPass<'a> {
     ///   row is read out; override it when the tail can be a `-1` slot.
     pub fn attn_working_set(&self, ws: &WorkingSet, start_len: u32, max_pages: u32) {
         let len = Channel::from(vec![start_len]).named("__geometry_len");
-        self.pending_attn_geometry(ws, len.dsl, true, max_pages);
+        self.pending_attn_geometry(ws, len.dsl(), true, max_pages);
     }
 
     /// `attn_working_set_cursor(&ws, &len, max_pages)` — like
@@ -868,7 +893,7 @@ impl<'a> ForwardPass<'a> {
     /// whose commit count is decided in-stage, e.g. speculative decoding
     /// rolling the cursor back over rejected drafts.
     pub fn attn_working_set_cursor(&self, ws: &WorkingSet, len: &Channel, max_pages: u32) {
-        self.pending_attn_geometry(ws, len.dsl.clone(), false, max_pages);
+        self.pending_attn_geometry(ws, len.dsl(), false, max_pages);
     }
 
     /// `attn_working_set_explicit(&ws, &kv_len)` — the author binds the FULL
@@ -881,7 +906,7 @@ impl<'a> ForwardPass<'a> {
             let mut inner = self.inner.borrow_mut();
             inner
                 .ports
-                .push(PortSpec::Channel(Port::KvLen, kv_len.dsl.clone()));
+                .push(PortSpec::Channel(Port::KvLen, claim_port(Port::KvLen, &kv_len)));
             inner.working_sets.push(ws.kv.clone());
         }
         self.invalidate();
@@ -950,7 +975,7 @@ impl<'a> ForwardPass<'a> {
         self.inner
             .borrow_mut()
             .ports
-            .push(PortSpec::Channel(Port::AttnMask, m.dsl.clone()));
+            .push(PortSpec::Channel(Port::AttnMask, claim_port(Port::AttnMask, m)));
         self.invalidate();
     }
 
@@ -963,7 +988,7 @@ impl<'a> ForwardPass<'a> {
         self.inner
             .borrow_mut()
             .ports
-            .push(PortSpec::Channel(port, ch.dsl.clone()));
+            .push(PortSpec::Channel(port, claim_port(port, ch)));
         self.invalidate();
     }
 
@@ -985,23 +1010,23 @@ impl<'a> ForwardPass<'a> {
     }
 
     /// Attach the `prologue` stage (overview §5.3).
-    pub fn prologue(&self, body: impl Fn() + 'a) {
+    pub fn prologue(&self, body: impl Fn() + 'static) {
         self.set_stage(Stage::Prologue, body);
     }
     /// Attach the `on_attn_proj` stage (per layer, before attention).
-    pub fn on_attn_proj(&self, body: impl Fn() + 'a) {
+    pub fn on_attn_proj(&self, body: impl Fn() + 'static) {
         self.set_stage(Stage::OnAttnProj, body);
     }
     /// Attach the `on_attn` stage (per layer, after attention).
-    pub fn on_attn(&self, body: impl Fn() + 'a) {
+    pub fn on_attn(&self, body: impl Fn() + 'static) {
         self.set_stage(Stage::OnAttn, body);
     }
     /// Attach the `epilogue` stage (sampling programs; after the forward).
-    pub fn epilogue(&self, body: impl Fn() + 'a) {
+    pub fn epilogue(&self, body: impl Fn() + 'static) {
         self.set_stage(Stage::Epilogue, body);
     }
 
-    fn set_stage(&self, stage: Stage, body: impl Fn() + 'a) {
+    fn set_stage(&self, stage: Stage, body: impl Fn() + 'static) {
         {
             let mut inner = self.inner.borrow_mut();
             if let Some(slot) = inner.stages.iter_mut().find(|(s, _)| *s == stage) {
@@ -1022,17 +1047,6 @@ impl<'a> ForwardPass<'a> {
         bound.submit(&on.wit)
     }
 
-    /// `submit_final(&pipeline)` — `submit` carrying the FINAL-SUBMIT
-    /// marker: this is the last submission of `on`'s ordered stream. Call
-    /// it the moment you know a submit is your last (`submitted == budget`)
-    /// — the engine stops awaiting the pipeline at this fire's dispatch, so
-    /// the drain tail never holds the wave barrier. Later submits on `on`
-    /// error; `close()` stays legal and CANCELS whatever is still
-    /// unexecuted (the early-stop path).
-    pub fn submit_final(&self, on: &Pipeline) -> Result<(), String> {
-        let bound = self.bound()?;
-        bound.submit_final(&on.wit)
-    }
 
     /// Lower + bind, memoized. Traces the stage closures once into the canonical
     /// container, orders the WIT channel handles by the builder↔bridge contract,
@@ -1050,7 +1064,7 @@ impl<'a> ForwardPass<'a> {
             for spec in &inner.ports {
                 match spec {
                     PortSpec::Channel(port, ch) => {
-                        builder.bind_port(*port, PortInput::Channel(ch.clone()))
+                        builder.bind_port_recorded(*port, PortInput::Channel(ch.clone()))
                     }
                     PortSpec::Const(port, t) => {
                         builder.bind_port(*port, PortInput::Const(t.clone()))
@@ -1102,7 +1116,7 @@ impl<'a> ForwardPass<'a> {
     }
 }
 
-impl<'a> Default for ForwardPass<'a> {
+impl Default for ForwardPass {
     fn default() -> Self {
         ForwardPass::new()
     }
@@ -1123,13 +1137,13 @@ impl<'a> Default for ForwardPass<'a> {
 /// A `Pipeline` is an ordering domain, not a program: heterogeneous passes
 /// (an N-wide prefill, then a loop-carried decode) are ONE sequential
 /// stream and belong on ONE pipeline — never split phases of the same
-/// stream across pipelines. Mark the last submission with
-/// [`ForwardPass::submit_final`]; on an early stop (stop token), call
-/// [`Pipeline::close`], which CANCELS everything still unexecuted — takes
-/// of cancelled fires error, so a drain loop must tolerate that. Separate
-/// pipelines are for genuinely CONCURRENT streams only (draft vs target
-/// model in speculative decoding, parallel beam branches, independent
-/// requests) — each such stream still ends with its own `submit_final`.
+/// stream across pipelines. Call [`Pipeline::finish`] right after the last
+/// submit; on an early stop (stop token), call [`Pipeline::close`], which
+/// CANCELS everything still unexecuted — takes of cancelled fires error,
+/// so a drain loop must tolerate that. Separate pipelines are for
+/// genuinely CONCURRENT streams only (draft vs target model in speculative
+/// decoding, parallel beam branches, independent requests) — each such
+/// stream still ends with its own `finish()`.
 pub struct Pipeline {
     wit: wit_pipeline::Pipeline,
 }
@@ -1141,11 +1155,21 @@ impl Pipeline {
         }
     }
 
+    /// `finish()` — graceful END OF STREAM: no further submissions; queued
+    /// fires drain normally. Sequenced with the submissions (same FIFO),
+    /// so calling it right after the last submit is exact — the engine
+    /// stops awaiting the pipeline the moment its last fire dispatches,
+    /// and the drain tail never holds the wave barrier. Later submits
+    /// error; `close()` stays legal afterwards.
+    pub fn finish(&self) {
+        self.wit.finish();
+    }
+
     /// `close()` — CANCEL the pipeline (implied by drop; close and drop
     /// mean the same thing): queued/preparing fires are cancelled and
     /// discarded, already-dispatched fires run to settlement. This is the
     /// early-stop/abort path — the normal end of a stream is
-    /// [`ForwardPass::submit_final`] on its last submission.
+    /// [`Pipeline::finish`] after its last submission.
     pub fn close(&self) {
         self.wit.close();
     }
@@ -1178,7 +1202,7 @@ impl Indptr for Tensor {
 }
 impl Indptr for &Channel {
     fn resolve(self) -> IndptrSpec {
-        IndptrSpec::Channel(self.dsl.clone())
+        IndptrSpec::Channel(self.dsl())
     }
 }
 

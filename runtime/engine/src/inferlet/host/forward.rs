@@ -739,21 +739,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
     ) -> Anyhow<Result<(), String>> {
         crate::inferlet::process::ensure_execution_admitted(self).await;
         crate::inferlet::process::preemption::contention_gate(self).await?;
-        crate::pipeline::fire::submit_pass(self, on, this, false).await
-    }
-
-    /// `submit` carrying the final-submit marker (R4-2): this is the
-    /// pipeline's last submission — end-of-stream rides the ordered
-    /// submission stream with the fire itself, and the scheduler removes
-    /// the pipeline from the wave wait-set the moment this fire dispatches
-    /// (leave-at-last-dispatch, R4-3).
-    async fn submit_final(
-        &mut self,
-        this: Resource<ForwardPass>,
-        on: Resource<crate::pipeline::Pipeline>,
-    ) -> Anyhow<Result<(), String>> {
-        crate::inferlet::process::ensure_execution_admitted(self).await;
-        crate::inferlet::process::preemption::contention_gate(self).await?;
-        crate::pipeline::fire::submit_pass(self, on, this, true).await
+        crate::pipeline::fire::submit_pass(self, on, this).await
     }
 }

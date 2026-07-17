@@ -46,17 +46,16 @@ async fn append_tokens(
     // SDK-owned cursor: `start` tokens are committed before this fire; the
     // generated geometry derives positions `start..total` from it.
     fwd.attn_working_set(ws, start, max_pages);
-    fwd.epilogue(|| {
+    fwd.epilogue(move || {
         next_token.put(reshape(reduce_argmax(intrinsics::logits()), [1]));
     });
+    fwd.submit(pipeline)
+        .map_err(|e| format!("append shared prefix: {e}"))?;
     // `last` marks the build stream's knowably-final submission (the tree
-    // shape is fixed), carrying the final-submit marker (R4-2).
-    let r = if last {
-        fwd.submit_final(pipeline)
-    } else {
-        fwd.submit(pipeline)
-    };
-    r.map_err(|e| format!("append shared prefix: {e}"))?;
+    // shape is fixed) — finish() right after it ends the stream (F7).
+    if last {
+        pipeline.finish();
+    }
     Ok(next_token
         .take()
         .get::<i32>()
@@ -103,7 +102,7 @@ async fn generate(
     // SDK-owned cursor: `seq_len` tokens are committed before the first fire;
     // the generated prologue advances the cursor by 1 per fire.
     fwd.attn_working_set(ws, seq_len, max_pages);
-    fwd.epilogue(|| {
+    fwd.epilogue(move || {
         let token = reshape(reduce_argmax(intrinsics::logits()), [1]);
 
         token_in.put(&token);
@@ -115,16 +114,16 @@ async fn generate(
     let mut submitted = 0usize;
     let mut in_flight = 0usize;
     while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-        // The budget-th submit is knowably this leaf stream's last (R4-2);
-        // a stop-token exit keeps close-after-drain instead.
-        let r = if submitted + 1 == budget {
-            fwd.submit_final(&pipeline)
-        } else {
-            fwd.submit(&pipeline)
-        };
-        r.map_err(|e| format!("generate leaf: {e}"))?;
+        fwd.submit(&pipeline)
+            .map_err(|e| format!("generate leaf: {e}"))?;
         submitted += 1;
         in_flight += 1;
+    }
+    // The budget-th submit is knowably this leaf stream's last — finish()
+    // right after it (F7); a stop-token exit keeps close-after-drain
+    // instead.
+    if submitted == budget {
+        pipeline.finish();
     }
     while in_flight > 0 {
         let token = token_out
@@ -138,14 +137,13 @@ async fn generate(
         }
         generated.push(token);
         if submitted < budget {
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipeline)
-            } else {
-                fwd.submit(&pipeline)
-            };
-            r.map_err(|e| format!("generate leaf: {e}"))?;
+            fwd.submit(&pipeline)
+                .map_err(|e| format!("generate leaf: {e}"))?;
             submitted += 1;
             in_flight += 1;
+            if submitted == budget {
+                pipeline.finish();
+            }
         }
     }
     while in_flight > 0 {

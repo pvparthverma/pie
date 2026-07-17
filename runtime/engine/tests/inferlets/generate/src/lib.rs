@@ -30,10 +30,6 @@ const DEFAULT_MAX_TOKENS: usize = 5;
 /// carried in-graph — see the module docs).
 const ECHO_TOKEN: i32 = 42;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 #[inferlet::main]
 async fn main(input: String) -> Result<String> {
     // guru's discriminator: NAME the launch-input encoding (rules out stale-wasm /
@@ -43,7 +39,7 @@ async fn main(input: String) -> Result<String> {
     let max_tokens: usize = input.trim().parse().unwrap_or(DEFAULT_MAX_TOKENS);
 
     let vocab = wit_model::output_vocab_size();
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     model::configure(vocab, ws.page_size(), 1);
 
     if max_tokens == 0 {
@@ -66,14 +62,14 @@ async fn main(input: String) -> Result<String> {
     // row N-1. No device-geometry ports: the sugar arity lets the host derive +
     // project the KV pages (`ptir_kv`), which is the surface the harness probes.
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p")); // [N] i32 (seeded)
+    let toks_p = Channel::from(prompt_i32).named("toks_p"); // [N] i32 (seeded)
     let embed_indptr_p = Tensor::constant(vec![0u32, n]); // [2] qo_indptr
-    let echo_p = bx(Channel::from(vec![ECHO_TOKEN; 1]).named("echo_p")); // [1] i32 seed
-    let g0_ch = bx(Channel::new([1], dtype::i32).named("g0")); // host-read first gen token
+    let echo_p = Channel::from(vec![ECHO_TOKEN; 1]).named("echo_p"); // [1] i32 seed
+    let g0_ch = Channel::new([1], dtype::i32).named("g0"); // host-read first gen token
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, embed_indptr_p);
-    fwd_p.attn_working_set(ws, 0, max_pages);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, embed_indptr_p);
+    fwd_p.attn_working_set(&ws, 0, max_pages);
     fwd_p.epilogue(move || {
         // The fire's "sampled" token = the loop-carried echo constant.
         let t = echo_p.take().tensor(); // [1] i32
@@ -81,17 +77,15 @@ async fn main(input: String) -> Result<String> {
     });
 
     // ONE pipeline for the whole prefill→decode stream (R4-4): the decode
-    // fires below are submitted on this same pipeline. The prefill submit is
-    // final only in the degenerate case where zero decode fires follow.
+    // fires below are submitted on this same pipeline. The stream is finished
+    // (F7) right after the prefill submit only in the degenerate case where
+    // zero decode fires follow.
     let pipe = Pipeline::new();
+    fwd_p
+        .submit(&pipe)
+        .map_err(|e| format!("prefill submit: {e}"))?;
     if max_tokens == 1 {
-        fwd_p
-            .submit_final(&pipe)
-            .map_err(|e| format!("prefill submit: {e}"))?;
-    } else {
-        fwd_p
-            .submit(&pipe)
-            .map_err(|e| format!("prefill submit: {e}"))?;
+        pipe.finish();
     }
     let g0 = g0_ch
         .take()
@@ -109,16 +103,16 @@ async fn main(input: String) -> Result<String> {
     // the runtime resolves EmbedTokens from the device channel value; a
     // host-fed embed leaves `token_ids` empty and KV-prepare rejects it.
     if generated.len() < max_tokens {
-        let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let echo = bx(Channel::from(vec![ECHO_TOKEN; 1]).named("echo"));
-        let out = bx(Channel::new([1], dtype::i32).named("out"));
+        let tok_in = Channel::from(vec![g0; 1]).named("tok_in");
+        let echo = Channel::from(vec![ECHO_TOKEN; 1]).named("echo");
+        let out = Channel::new([1], dtype::i32).named("out");
         let lane1 = Tensor::constant(vec![0u32, 1u32]); // embed indptr [0,1]
 
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, lane1);
+        let fwd = ForwardPass::new();
+        fwd.embed(&tok_in, lane1);
         // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
         // embeds from position n; the generated prologue advances it 1/fire.
-        fwd.attn_working_set(ws, n, max_pages);
+        fwd.attn_working_set(&ws, n, max_pages);
         fwd.epilogue(move || {
             let t = echo.take().tensor(); // [1] i32 — the echo token
             tok_in.put(&t);
@@ -127,14 +121,14 @@ async fn main(input: String) -> Result<String> {
         });
 
         for step in 1..max_tokens {
-            // Fixed budget: the last submit is knowable at submit time → mark
-            // it final (end of stream; no close needed after the drain).
-            let r = if step + 1 == max_tokens {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit @{step}: {e}"))?;
+            // Fixed budget: the last submit is knowable at submit time →
+            // finish() right after it (F7: end of stream; no close needed
+            // after the drain).
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit @{step}: {e}"))?;
+            if step + 1 == max_tokens {
+                pipe.finish();
+            }
             let t = out
                 .take()
                 .get::<i32>()

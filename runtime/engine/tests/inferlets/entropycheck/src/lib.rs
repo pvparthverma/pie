@@ -12,14 +12,10 @@
 use inferlet::ptir::prelude::*;
 use inferlet::{Result, model as wit_model};
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 #[inferlet::main]
 async fn main(_input: String) -> Result<String> {
     let vocab = wit_model::output_vocab_size();
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     model::configure(vocab, ws.page_size(), 1);
 
     let mut prompt = wit_model::encode("hello world");
@@ -32,12 +28,12 @@ async fn main(_input: String) -> Result<String> {
         .map_err(|e| format!("ws.reserve: {e}"))?;
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
 
-    let toks = bx(Channel::from(prompt_i32).named("toks"));
-    let entropy_out = bx(Channel::new([1], dtype::f32).named("entropy_out"));
+    let toks = Channel::from(prompt_i32).named("toks");
+    let entropy_out = Channel::new([1], dtype::f32).named("entropy_out");
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, 0, max_pages);
+    let fwd = ForwardPass::new();
+    fwd.embed(&toks, Tensor::constant(vec![0u32, n]));
+    fwd.attn_working_set(&ws, 0, max_pages);
     fwd.epilogue(move || {
         // Shannon entropy H = -Σ p·log p of the softmax over the vocab.
         let logits = intrinsics::logits(); // [vocab] f32 (single read-out row)

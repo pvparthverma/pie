@@ -44,10 +44,6 @@ use inferlet::{Result, model as wit_model, serde_json};
 const PAGE_T: u32 = 16; // tokens per KV page (mock env page size)
 const NUM_LAYERS: u32 = 1;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// Host recompute of the spec-verify DAG (the golden accept-prefix): accept
 /// `draft[r]` while every row `0..=r` matched `target`, `-1` from the first
 /// mismatch on — including all rows PAST it (the cross-row cumprod zeroes the
@@ -78,24 +74,24 @@ async fn verify_window(prompt: &[u32], k: u32, draft: &[i32]) -> Result<(Vec<i32
         .chain(std::iter::repeat(0).take((k - 1) as usize))
         .collect();
 
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     let max_pages = n.div_ceil(PAGE_T);
     ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
     // Seeded inputs (single fire: the host geometry prefill reads seeds) +
     // terminal [k]-Token reader outputs.
-    let toks = bx(Channel::from(input_toks).named("toks"));
-    let draft_ch = bx(Channel::from(draft.to_vec()).named("draft"));
-    let target_out = bx(Channel::new([k], dtype::i32).named("target_out"));
-    let verify_out = bx(Channel::new([k], dtype::i32).named("verify_out"));
+    let toks = Channel::from(input_toks).named("toks");
+    let draft_ch = Channel::from(draft.to_vec()).named("draft");
+    let target_out = Channel::new([k], dtype::i32).named("target_out");
+    let verify_out = Channel::new([k], dtype::i32).named("verify_out");
 
     // k read-out rows ⇒ intrinsics::logits() declares [k, vocab].
     let readout: Vec<u32> = (0..k).map(|i| l - 1 + i).collect();
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-    fwd.attn_working_set(ws, 0, max_pages);
+    let fwd = ForwardPass::new();
+    fwd.embed(&toks, Tensor::constant(vec![0u32, n]));
+    fwd.attn_working_set(&ws, 0, max_pages);
     fwd.readout(&Tensor::constant(readout));
     fwd.epilogue(move || {
         // Takes + compute first, PUTS last (value-id discipline).

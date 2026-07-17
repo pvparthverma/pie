@@ -35,10 +35,6 @@ enum Floor {
     Plain,
 }
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 fn json_f32(v: &serde_json::Value, key: &str, default: f32) -> f32 {
     v.get(key)
         .and_then(|x| x.as_f64())
@@ -108,7 +104,7 @@ async fn main(input: String) -> Result<String> {
     };
 
     let vocab = wit_model::output_vocab_size();
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     model::configure(vocab, ws.page_size(), 1);
 
     let mu0_default = (vocab as f32).ln() + 1.0;
@@ -128,15 +124,15 @@ async fn main(input: String) -> Result<String> {
 
     // ── PREFILL FIRE (N-wide) — first mirostat step over the prompt. ──
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let mu_p = bx(Channel::new([1], dtype::f32).named("mu_p"));
-    let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
-    let tok_out_p = bx(Channel::new([1], dtype::i32).named("tok_out_p"));
-    let s_out_p = bx(Channel::new([1], dtype::f32).named("s_out_p"));
+    let toks_p = Channel::from(prompt_i32).named("toks_p");
+    let mu_p = Channel::new([1], dtype::f32).named("mu_p");
+    let rng_p = Channel::from(vec![0x9e37_u32, 0]).named("rng_p");
+    let tok_out_p = Channel::new([1], dtype::i32).named("tok_out_p");
+    let s_out_p = Channel::new([1], dtype::f32).named("s_out_p");
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, 0, max_pages);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, Tensor::constant(vec![0u32, n]));
+    fwd_p.attn_working_set(&ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let mu_v = mu_p.take().tensor();
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
@@ -150,17 +146,15 @@ async fn main(input: String) -> Result<String> {
 
     mu_p.put(vec![mu]);
     // ONE pipeline for the whole prefill→decode stream (R4-4): the decode
-    // fires below are submitted on this same pipeline. The prefill submit is
-    // final only in the degenerate case where zero decode fires follow.
+    // fires below are submitted on this same pipeline. The stream is finished
+    // (F7) right after the prefill submit only in the degenerate case where
+    // zero decode fires follow.
     let pipe = Pipeline::new();
+    fwd_p
+        .submit(&pipe)
+        .map_err(|e| format!("prefill submit: {e}"))?;
     if max_tokens <= 1 {
-        fwd_p
-            .submit_final(&pipe)
-            .map_err(|e| format!("prefill submit: {e}"))?;
-    } else {
-        fwd_p
-            .submit(&pipe)
-            .map_err(|e| format!("prefill submit: {e}"))?;
+        pipe.finish();
     }
     let g0 = tok_out_p
         .take()
@@ -179,18 +173,18 @@ async fn main(input: String) -> Result<String> {
 
     // ── DECODE LOOP (1-wide) ──
     if generated.len() < max_tokens {
-        let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let mu_ch = bx(Channel::new([1], dtype::f32).named("mu_ch"));
-        let rng = bx(Channel::from(vec![0x51ed_u32, 0]).named("rng"));
-        let tok_out = bx(Channel::new([1], dtype::i32).named("tok_out"));
-        let s_out = bx(Channel::new([1], dtype::f32).named("s_out"));
+        let tok_in = Channel::from(vec![g0; 1]).named("tok_in");
+        let mu_ch = Channel::new([1], dtype::f32).named("mu_ch");
+        let rng = Channel::from(vec![0x51ed_u32, 0]).named("rng");
+        let tok_out = Channel::new([1], dtype::i32).named("tok_out");
+        let s_out = Channel::new([1], dtype::f32).named("s_out");
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, lane1);
+        let fwd = ForwardPass::new();
+        fwd.embed(&tok_in, lane1);
         // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
         // embeds from position n; the generated prologue advances it 1/fire.
-        fwd.attn_working_set(ws, n, max_pages);
+        fwd.attn_working_set(&ws, n, max_pages);
         fwd.epilogue(move || {
             // Takes + compute first, PUTS last (value-id discipline).
             let mu_v = mu_ch.take().tensor(); // [1] f32, host-updated each step
@@ -209,14 +203,14 @@ async fn main(input: String) -> Result<String> {
         for step in 1..max_tokens {
             mu_ch.put(vec![mu]);
             // Fixed budget (the host-updated mu changes the VALUES, not the
-            // fire count): the last submit is knowable at submit time → mark
-            // it final (end of stream; no close needed after the drain).
-            let r = if step + 1 == max_tokens {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit @{step}: {e}"))?;
+            // fire count): the last submit is knowable at submit time →
+            // finish() right after it (F7: end of stream; no close needed
+            // after the drain).
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit @{step}: {e}"))?;
+            if step + 1 == max_tokens {
+                pipe.finish();
+            }
             let t = tok_out
                 .take()
                 .get::<i32>()

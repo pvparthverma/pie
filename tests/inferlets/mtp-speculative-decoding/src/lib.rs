@@ -99,7 +99,7 @@ async fn main(input: Input) -> Result<String> {
     let prefill = ForwardPass::new();
     prefill.embed(&prompt_tokens, Tensor::constant(vec![0u32, n]));
     prefill.attn_working_set(&ws, 0, max_pages);
-    prefill.epilogue(|| {
+    prefill.epilogue(move || {
         seed_out.put(reshape(reduce_argmax(intrinsics::logits()), [1]));
         drafts_out.put(reduce_argmax(intrinsics::mtp_logits(k)));
     });
@@ -137,7 +137,8 @@ async fn main(input: Input) -> Result<String> {
     // the cursor back over rejected drafts — the SDK-owned form cannot know.
     fwd.attn_working_set_cursor(&ws, &len, max_pages);
     fwd.readout(&Tensor::constant((0..w).collect::<Vec<u32>>()));
-    fwd.epilogue(|| {
+    let stage_stop_tokens = stop_tokens.clone();
+    fwd.epilogue(move || {
         let win = window.take().tensor();
         let base = len.take().tensor();
         let stop_prev = stopped.take().tensor();
@@ -161,7 +162,7 @@ async fn main(input: Input) -> Result<String> {
         // Stop once any committed token is a stop token: later fires carry
         // all-`-1` windows and the frozen length below.
         let mut eos_hit = broadcast(Tensor::constant(false), [w]);
-        for &stop in &stop_tokens {
+        for &stop in &stage_stop_tokens {
             eos_hit = or(&eos_hit, eq(&committed, Tensor::constant(stop as i32)));
         }
         let eos_any = ne(

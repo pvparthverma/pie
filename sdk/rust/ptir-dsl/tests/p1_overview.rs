@@ -222,8 +222,9 @@ fn lint_sink_misplacement_in_epilogue() {
 // overview §6.2 — beam search (the second P1 exit gate): reorder = gathers,
 // divergence = freeze. Exercises the full op set (top_k, log_softmax, gather,
 // scatter_set, reshape, iota, broadcast, div/rem/mul/sub, lt/and/eq, cast).
-// Verbatim: the tracer auto-drains pure-derivative device channels (klen/kvm)
-// that are put-without-take (overview elides the drain; the tracer injects it).
+// F8: no auto-drain synthesis — the loop-carried peek-port channels
+// (klen/kvm) drain EXPLICITLY (`take()` directly before the re-put), which
+// reproduces the previously-synthesized ops verbatim (same golden hash).
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -294,11 +295,15 @@ fn s6_2_beam_epilogue_binds() {
         let off1 = add(&off, 1u32);
         let pl2 = reshape(scatter_set(reshape(pl, [B * P]), &tcol, &off1), [B, P]);
         lens.put(&pl2);
-        klen.put(add(mul(sub(&n2, 1u32), PAGE_T), &off1));
+        let klen_next = add(mul(sub(&n2, 1u32), PAGE_T), &off1);
+        klen.take();
+        klen.put(klen_next);
         let io = reshape(iota(PAGE_T), [1, 1, PAGE_T]);
         let iob = broadcast(io, [B, P, PAGE_T]);
         let lb = broadcast(reshape(&pl2, [B, P, 1]), [B, P, PAGE_T]);
-        kvm.put(reshape(lt(iob, lb), [B, P * PAGE_T]));
+        let kvm_next = reshape(lt(iob, lb), [B, P * PAGE_T]);
+        kvm.take();
+        kvm.put(kvm_next);
         pos.put(add(pos.take(), 1u32));
         np.put(&n2);
         tslot.put(&slot);

@@ -37,7 +37,7 @@ pub(crate) enum LeaveKind {
     /// (Terminate additionally clears frozen state and marks departed). The
     /// next submission of the process rejoins implicitly. End-of-stream is
     /// NOT this event's job — the final-submit marker carries it
-    /// (`PendingRequest::end_of_stream`, R4-2/R4-3).
+    /// (`pipeline.finish` → stream books, F7/R4-3).
     Close,
 }
 
@@ -54,6 +54,17 @@ pub(crate) fn notify_pipeline_leave(pid: ProcessId, _kind: LeaveKind) {
     let handles = super::handle_registry().read().unwrap();
     for handle in handles.iter().flatten() {
         let _ = handle.send(SchedulerItem::PipelineLeave(pid, _kind));
+    }
+}
+
+/// `pipeline.finish` (F7): graceful end of stream. Broadcast on the SAME
+/// FIFO channels the pipeline's Launch items rode, so each scheduler
+/// receives it after every prior fire's admission — the marker needs no
+/// per-fire stamp. Fire-and-forget like the leave.
+pub(crate) fn notify_pipeline_finish(pid: ProcessId) {
+    let handles = super::handle_registry().read().unwrap();
+    for handle in handles.iter().flatten() {
+        let _ = handle.send(SchedulerItem::PipelineFinish(pid));
     }
 }
 /// No-op: quorum rejoin is implicit on the pipeline's next scheduler
@@ -144,12 +155,6 @@ pub(crate) struct PendingRequest {
     /// +1 permanent `untracked_ready` per close, wave_started resets
     /// starved, instant narrow fires after any >window lull (W1, 2026-07-17).
     pub(crate) quorum_generation: u64,
-    /// Final-submit marker (R4-2): this fire is the last submission of its
-    /// pipeline's ordered stream (`forward-pass.submit-final`). Rides the
-    /// ordered submission queue with the fire itself — no out-of-band race
-    /// with in-flight submits. Feeds the R4-3 leave-at-last-dispatch books
-    /// (`WaitAllPolicy::on_fire_admitted`).
-    pub(crate) end_of_stream: bool,
     pub(super) timing: Option<FireTimingState>,
 }
 
@@ -233,8 +238,6 @@ impl PendingRequest {
             // (SchedulerItem::Launch arm) — constructed requests outside the
             // worker cannot see the policy; 0 matches a never-left pipeline.
             quorum_generation: 0,
-            // Set by the submit fns that accept the final-submit marker.
-            end_of_stream: false,
             timing: super::fire_timing_enabled().then(FireTimingState::new),
         }
     }
@@ -482,6 +485,11 @@ enum SchedulerItem {
     /// driver submission completion publishes. Carries no work; it only unblocks the
     /// scheduler's wait so the retire pass runs immediately.
     Nudge,
+    /// A pipeline's stream ended gracefully ([`notify_pipeline_finish`],
+    /// F7): set the stream books' `end_seen`; the row auto-leaves at the
+    /// last fire's dispatch (R4-3), or immediately when nothing is
+    /// undispatched.
+    PipelineFinish(ProcessId),
     /// A pipeline left the fleet ([`notify_pipeline_leave`]'s broadcast).
     /// Handled immediately on dequeue (like [`SchedulerItem::Nudge`]): it
     /// only mutates the run-loop's local `WaitAllPolicy`, never touching
@@ -1420,23 +1428,22 @@ impl SchedulerHandle {
         pipeline_id: ProcessId,
         prelaunch_copy: Option<crate::driver::KvCopyPlan>,
         prelaunch_state_copy: Option<StateCopyPlan>,
-        end_of_stream: bool,
     ) -> Result<()> {
-        let mut pending = PendingRequest::direct(
-            request,
-            instance_id,
-            completion,
-            last_page_len,
-            Some(pipeline_id),
-            None,
-            true,
-            prelaunch_copy,
-            prelaunch_state_copy,
-            None,
-            None,
-        );
-        pending.end_of_stream = end_of_stream;
-        self.send(SchedulerItem::Launch { pending })
+        self.send(SchedulerItem::Launch {
+            pending: PendingRequest::direct(
+                request,
+                instance_id,
+                completion,
+                last_page_len,
+                Some(pipeline_id),
+                None,
+                true,
+                prelaunch_copy,
+                prelaunch_state_copy,
+                None,
+                None,
+            ),
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1450,23 +1457,22 @@ impl SchedulerHandle {
         prelaunch_state_copy: Option<StateCopyPlan>,
         preparation: LaunchPreparation,
         retry_classifier: Option<RetryClassifier>,
-        end_of_stream: bool,
     ) -> Result<()> {
-        let mut pending = PendingRequest::direct(
-            request,
-            instance_id,
-            completion,
-            0,
-            pipeline_id,
-            preparation_order_key,
-            false,
-            None,
-            prelaunch_state_copy,
-            Some(preparation),
-            retry_classifier,
-        );
-        pending.end_of_stream = end_of_stream;
-        self.send(SchedulerItem::Launch { pending })
+        self.send(SchedulerItem::Launch {
+            pending: PendingRequest::direct(
+                request,
+                instance_id,
+                completion,
+                0,
+                pipeline_id,
+                preparation_order_key,
+                false,
+                None,
+                prelaunch_state_copy,
+                Some(preparation),
+                retry_classifier,
+            ),
+        })
     }
 
     pub(crate) fn nudge(&self) -> Result<()> {
@@ -2240,6 +2246,15 @@ impl BatchScheduler {
                 frozen_pipelines.remove(&pid);
                 pending.extend(blocked_preparations.drain(..).map(QueuedItem::Prepare));
             }
+            // Immediate: books only, never `pending`/`instances`. FIFO
+            // receipt order guarantees every prior fire of the pipeline was
+            // admitted first, so end_seen lands after the whole stream's
+            // books entries (F7).
+            SchedulerItem::PipelineFinish(pid) => {
+                if policy.on_stream_finished(pid) {
+                    policy.complete_stream(pid);
+                }
+            }
             // Immediate, not queued — and ordered reject-BEFORE-leave:
             // rejected fires settle their credits and stream books against
             // the still-live row (exact accounting, no untracked transfer —
@@ -2323,13 +2338,13 @@ impl BatchScheduler {
                     // assigned above is current by construction. Books, not
                     // a wait-set row: joining stays at first credit.
                     if let Some(pid) = launch.pipeline_id {
-                        policy.on_fire_admitted(pid, launch.end_of_stream);
+                        policy.on_fire_admitted(pid);
                     }
                     blocked_preparations.push_back(launch);
                 } else if launch.preparation.is_some() {
                     if let Some(pid) = launch.pipeline_id {
                         departed_pipelines.remove(&pid);
-                        policy.on_fire_admitted(pid, launch.end_of_stream);
+                        policy.on_fire_admitted(pid);
                     }
                     pending.push_back(QueuedItem::Prepare(launch));
                 } else {
@@ -2339,7 +2354,7 @@ impl BatchScheduler {
                     // `pending` behind an in-flight-depth or quorum hold.
                     if let Some(pid) = launch.pipeline_id {
                         departed_pipelines.remove(&pid);
-                        policy.on_fire_admitted(pid, launch.end_of_stream);
+                        policy.on_fire_admitted(pid);
                     }
                     // No early join: a pipeline is not awaited until its
                     // first pass is launch-ready (the readiness credit below
@@ -3952,33 +3967,37 @@ impl BatchScheduler {
                                     }
                                     // A requeued RETRY re-enters the
                                     // undispatched set (its dispatch was
-                                    // consumed at post) — re-admit the
-                                    // stream book, no marker change. A
-                                    // retried FINAL fire whose stream
-                                    // already completed at dispatch is
-                                    // stale-stamped by the auto-leave's
-                                    // generation bump and rides untracked
-                                    // instead (rare, bounded by the retry
-                                    // budget).
-                                    if let Some(qpid) = Self::quorum_pid(
-                                        policy,
-                                        request.pipeline_id,
-                                        request.quorum_generation,
-                                    ) {
-                                        policy.on_fire_admitted(qpid, false);
+                                    // consumed at post). A STALE stamp on a
+                                    // NON-cancelled retry can only be the
+                                    // finished-stream corner — the last
+                                    // fire dispatched, the row auto-left
+                                    // (generation bumped), then the driver
+                                    // said RETRY — or a Suspend-stranded
+                                    // sibling (flagged rough state either
+                                    // way). RE-JOIN under the current
+                                    // generation and restore `end_seen`:
+                                    // the row re-arms and leaves again
+                                    // cleanly at this fire's dispatch;
+                                    // untracked stays 0 through the corner.
+                                    // (Close/Terminate stale fires never
+                                    // reach here: their cancel flags route
+                                    // to rejection above.)
+                                    if let Some(pid) = request.pipeline_id {
+                                        let stale = policy.generation_of(pid)
+                                            != request.quorum_generation;
+                                        request.quorum_generation = policy.generation_of(pid);
+                                        policy.on_fire_admitted(pid);
+                                        if stale {
+                                            policy.on_stream_end_restored(pid);
+                                        }
                                     }
                                     if !Self::request_needs_prelaunch(&request) {
-                                        // A RETRY of a left pipeline's fire
-                                        // must not re-arm the barrier on a
-                                        // ghost — the generation route
-                                        // publishes untracked (W1; covers
-                                        // Close, which the departed-set
-                                        // guard never did).
                                         let qpid = Self::quorum_pid(
                                             policy,
                                             request.pipeline_id,
                                             request.quorum_generation,
                                         );
+                                        policy.on_pipeline_join(qpid);
                                         policy.on_pipeline_request(qpid, Instant::now());
                                         request.credit_published = true;
                                         if let Some(timing) = request.timing.as_mut() {

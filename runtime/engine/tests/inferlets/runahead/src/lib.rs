@@ -65,17 +65,13 @@ fn anchor_ok(tokens: &[u32]) -> bool {
     }
 }
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// One decode context: its own working-set pool + host cursor. The cursor is
 /// the host MIRROR of the device-carried `fill` position (advanced on SUBMIT,
 /// exactly like the classic probe advanced `seq_len` on submit) — it prices
 /// the pool, places continuation prefills, and rolls back on a deep-stop.
 struct Decoder {
-    ws: &'static WorkingSet,
-    pool_ids: &'static Vec<u32>,
+    ws: WorkingSet,
+    pool_ids: Vec<u32>,
     pool_pages: u32,
     pool: u32, // pool token positions
     seq: u32,  // committed cursor (host mirror)
@@ -84,11 +80,11 @@ struct Decoder {
 impl Decoder {
     fn new(capacity_tokens: u32) -> Result<Decoder> {
         let pool_pages = capacity_tokens.div_ceil(PAGE_T).max(1);
-        let ws: &'static WorkingSet = bx(WorkingSet::new());
+        let ws = WorkingSet::new();
         let grant = ws
             .reserve(pool_pages)
             .map_err(|e| format!("ws.reserve: {e}"))?;
-        let pool_ids: &'static Vec<u32> = bx(grant.ids().to_vec());
+        let pool_ids = grant.ids().to_vec();
         Ok(Decoder {
             ws,
             pool_ids,
@@ -112,36 +108,36 @@ impl Decoder {
         }
 
         let toks_v: Vec<i32> = tokens.iter().map(|&t| t as i32).collect();
-        let toks = bx(Channel::from(toks_v).named("toks_p")); // [N] i32 (seeded)
+        let toks = Channel::from(toks_v).named("toks_p"); // [N] i32 (seeded)
         let pos_v: Vec<u32> = (base..base + n).collect();
-        let pos = bx(Channel::from(pos_v).named("pos_p"));
+        let pos = Channel::from(pos_v).named("pos_p");
         // Explicit N-cell write descriptor: cell c → pool_ids[c/PAGE_T] @ c%PAGE_T.
         let w_slot_v: Vec<u32> = (base..base + n)
             .map(|c| self.pool_ids[(c / PAGE_T) as usize])
             .collect();
         let w_off_v: Vec<u32> = (base..base + n).map(|c| c % PAGE_T).collect();
-        let w_slot = bx(Channel::from(w_slot_v).named("w_slot_p"));
-        let w_off = bx(Channel::from(w_off_v).named("w_off_p"));
-        let klen = bx(Channel::from(vec![base + n; 1]).named("klen_p"));
-        let pages = bx(Channel::from(self.pool_ids.clone()).named("pages_p"));
+        let w_slot = Channel::from(w_slot_v).named("w_slot_p");
+        let w_off = Channel::from(w_off_v).named("w_off_p");
+        let klen = Channel::from(vec![base + n; 1]).named("klen_p");
+        let pages = Channel::from(self.pool_ids.clone()).named("pages_p");
         let page_indptr =
-            bx(Channel::from_shaped([2], vec![0u32, self.pool_pages]).named("pidx_p"));
+            Channel::from_shaped([2], vec![0u32, self.pool_pages]).named("pidx_p");
         // Causal mask [N, POOL]: query row i (abs pos base+i) attends j <= base+i.
         let mask_v: Vec<bool> = (0..n)
             .flat_map(|i| (0..self.pool).map(move |j| j <= base + i))
             .collect();
-        let mask = bx(Channel::from_shaped([n, self.pool], mask_v).named("mask_p"));
-        let g_ch = bx(Channel::new([1], dtype::i32).named("g0"));
+        let mask = Channel::from_shaped([n, self.pool], mask_v).named("mask_p");
+        let g_ch = Channel::new([1], dtype::i32).named("g0");
 
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(toks, Tensor::constant(vec![0u32, n]));
-        fwd.positions(pos);
-        fwd.attn_working_set_explicit(self.ws, klen);
-        fwd.port_channel(Port::Pages, pages);
-        fwd.port_channel(Port::PageIndptr, page_indptr);
-        fwd.port_channel(Port::WSlot, w_slot);
-        fwd.port_channel(Port::WOff, w_off);
-        fwd.attn_mask(mask);
+        let fwd = ForwardPass::new();
+        fwd.embed(&toks, Tensor::constant(vec![0u32, n]));
+        fwd.positions(&pos);
+        fwd.attn_working_set_explicit(&self.ws, &klen);
+        fwd.port_channel(Port::Pages, &pages);
+        fwd.port_channel(Port::PageIndptr, &page_indptr);
+        fwd.port_channel(Port::WSlot, &w_slot);
+        fwd.port_channel(Port::WOff, &w_off);
+        fwd.attn_mask(&mask);
         fwd.epilogue(move || {
             let tok = reshape(reduce_argmax(intrinsics::logits()), [1]); // [1] i32
             g_ch.put(&tok);
@@ -168,32 +164,32 @@ impl Decoder {
         let pool_pages = self.pool_pages;
         let phys_n = self.pool_ids[(n / PAGE_T) as usize];
 
-        let tok_in = bx(Channel::from(vec![g0 as i32; 1]).named("tok_in"));
-        let pos = bx(Channel::from(vec![n; 1]).named("pos"));
-        let fill = bx(Channel::from(vec![n + 1; 1]).named("fill"));
-        let klen = bx(Channel::from(vec![n + 1; 1]).named("klen"));
-        let w_slot = bx(Channel::from(vec![phys_n; 1]).named("w_slot"));
-        let w_off = bx(Channel::from(vec![n % PAGE_T; 1]).named("w_off"));
+        let tok_in = Channel::from(vec![g0 as i32; 1]).named("tok_in");
+        let pos = Channel::from(vec![n; 1]).named("pos");
+        let fill = Channel::from(vec![n + 1; 1]).named("fill");
+        let klen = Channel::from(vec![n + 1; 1]).named("klen");
+        let w_slot = Channel::from(vec![phys_n; 1]).named("w_slot");
+        let w_off = Channel::from(vec![n % PAGE_T; 1]).named("w_off");
         let seed_mask: Vec<bool> = (0..pool).map(|j| j <= n).collect();
-        let mask = bx(Channel::from_shaped([1, pool], seed_mask).named("mask"));
-        let pages = bx(Channel::from(self.pool_ids.clone()).named("pages"));
+        let mask = Channel::from_shaped([1, pool], seed_mask).named("mask");
+        let pages = Channel::from(self.pool_ids.clone()).named("pages");
         let page_indptr =
-            bx(Channel::from_shaped([2], vec![0u32, pool_pages]).named("page_indptr"));
-        let pool_ids_ch = bx(Channel::new([pool_pages], dtype::u32)
+            Channel::from_shaped([2], vec![0u32, pool_pages]).named("page_indptr");
+        let pool_ids_ch = Channel::new([pool_pages], dtype::u32)
             .capacity(RING)
-            .named("pool_ids"));
-        let out = bx(Channel::new([1], dtype::i32).capacity(RING).named("out"));
+            .named("pool_ids");
+        let out = Channel::new([1], dtype::i32).capacity(RING).named("out");
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, lane1);
-        fwd.positions(pos);
-        fwd.attn_working_set_explicit(self.ws, klen);
-        fwd.port_channel(Port::Pages, pages);
-        fwd.port_channel(Port::PageIndptr, page_indptr);
-        fwd.port_channel(Port::WSlot, w_slot);
-        fwd.port_channel(Port::WOff, w_off);
-        fwd.attn_mask(mask);
+        let fwd = ForwardPass::new();
+        fwd.embed(&tok_in, lane1);
+        fwd.positions(&pos);
+        fwd.attn_working_set_explicit(&self.ws, &klen);
+        fwd.port_channel(Port::Pages, &pages);
+        fwd.port_channel(Port::PageIndptr, &page_indptr);
+        fwd.port_channel(Port::WSlot, &w_slot);
+        fwd.port_channel(Port::WOff, &w_off);
+        fwd.attn_mask(&mask);
         fwd.epilogue(move || {
             // Takes + compute first, puts last (value-id discipline).
             let base = fill.take().tensor(); // [1] u32 — position this next fire writes
@@ -216,13 +212,17 @@ impl Decoder {
 
             tok_in.put(&tok);
             out.put(&tok);
+            mask.take();
             mask.put(&new_mask);
             w_slot.put(&w_slot_v);
             w_off.put(&w_off_v);
+            klen.take();
             klen.put(&klen_v);
             pos.put(&base);
             fill.put(&next_free);
+            pages.take();
             pages.put(&pages_v);
+            page_indptr.take();
             page_indptr.put(&pidx_v);
         });
 
@@ -237,9 +237,9 @@ impl Decoder {
 
 /// A live decode chain: submit-ahead fires + FIFO drain over the `out` ring.
 struct DecodeLoop {
-    fwd: &'static ForwardPass<'static>,
-    out: &'static Channel,
-    pool_ids_ch: &'static Channel,
+    fwd: ForwardPass,
+    out: Channel,
+    pool_ids_ch: Channel,
     pipeline: Pipeline,
 }
 
@@ -247,7 +247,7 @@ impl DecodeLoop {
     /// Submit one fire run-ahead (never blocks on the fire's result). Advances
     /// the decoder cursor on SUBMIT, like the classic probe.
     fn submit(&self, d: &mut Decoder) -> Result<()> {
-        d.pool_ids_ch_put(self.pool_ids_ch);
+        d.pool_ids_ch_put(&self.pool_ids_ch);
         self.fwd
             .submit(&self.pipeline)
             .map_err(|e| format!("decode submit: {e}"))?;

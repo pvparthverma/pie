@@ -34,10 +34,6 @@ const BEAM_WIDTH: usize = 2;
 /// Default decode steps; override via `{"max_tokens":N}`.
 const MAX_TOKENS: usize = 12;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// The top-`k` `(log_softmax, token)` children of one beam's raw logits.
 /// `log_softmax(x)[v] = x[v] - (m + ln Σ exp(x-m))` (max-shift stable).
 fn top_k_children(logits: &[f32], k: usize) -> Vec<(f32, u32)> {
@@ -83,11 +79,11 @@ async fn forward_logits(
 ) -> Result<Vec<f32>> {
     let n = tokens.len() as u32;
     let toks_i32: Vec<i32> = tokens.iter().map(|&t| t as i32).collect();
-    let toks = bx(Channel::from(toks_i32).named("toks"));
-    let logits_out = bx(Channel::new([vocab], dtype::f32).named("logits_out"));
+    let toks = Channel::from(toks_i32).named("toks");
+    let logits_out = Channel::new([vocab], dtype::f32).named("logits_out");
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd.embed(toks, Tensor::constant(vec![0u32, n]));
+    let fwd = ForwardPass::new();
+    fwd.embed(&toks, Tensor::constant(vec![0u32, n]));
     // SDK-owned cursor: this pass fires once, embedding n tokens at `start`.
     fwd.attn_working_set(ws, start, max_pages);
     fwd.epilogue(move || {

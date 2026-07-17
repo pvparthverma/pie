@@ -60,10 +60,6 @@ const USER: &str = "Say hello.";
 const PAGE_T: u32 = 16; // tokens per KV pool page (mock and Qwen3 page size)
 const NUM_LAYERS: u32 = 28; // Qwen3-0.6B (inert for epilogue-only passes)
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// How the decode fires are driven. All three run the SAME device-carried
 /// pass; they differ only in submission discipline (the point of this
 /// inferlet: pipelining is explicit host-side code, not a helper).
@@ -86,10 +82,10 @@ enum Mode {
 /// cursor now lives in the seeded geometry channels the epilogue advances.
 struct Stream {
     pipeline: Pipeline,
-    decode: &'static ForwardPass<'static>,
-    out: &'static Channel,
-    pool_ids_ch: &'static Channel,
-    pool_ids: &'static Vec<u32>,
+    decode: ForwardPass,
+    out: Channel,
+    pool_ids_ch: Channel,
+    pool_ids: Vec<u32>,
 }
 
 impl Stream {
@@ -126,39 +122,39 @@ async fn start_stream(prompt: &[u32], budget: usize) -> Result<(u32, Stream)> {
     let pool_pages = (n + budget as u32 + 2).div_ceil(PAGE_T);
     let pool = pool_pages * PAGE_T;
 
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     let grant = ws
         .reserve(pool_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
-    let pool_ids: &'static Vec<u32> = bx(grant.ids().to_vec());
+    let pool_ids = grant.ids().to_vec();
 
     // ── 1. PREFILL FIRE (N-wide): causal [N, POOL] mask, N-cell KV write,
     //       read-out row N−1, greedy argmax → g0. ──
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
+    let toks_p = Channel::from(prompt_i32).named("toks_p");
     let embed_indptr_p = Tensor::constant(vec![0u32, n]);
 
     let w_slot_pv: Vec<u32> = (0..n).map(|c| pool_ids[(c / PAGE_T) as usize]).collect();
     let w_off_pv: Vec<u32> = (0..n).map(|c| c % PAGE_T).collect();
-    let w_slot_p = bx(Channel::from(w_slot_pv).named("w_slot_p"));
-    let w_off_p = bx(Channel::from(w_off_pv).named("w_off_p"));
-    let klen_p = bx(Channel::from(vec![n; 1]).named("klen_p"));
-    let pages_p = bx(Channel::from(pool_ids.clone()).named("pages_p"));
-    let page_indptr_p = bx(Channel::from_shaped([2], vec![0u32, pool_pages]).named("pidx_p"));
+    let w_slot_p = Channel::from(w_slot_pv).named("w_slot_p");
+    let w_off_p = Channel::from(w_off_pv).named("w_off_p");
+    let klen_p = Channel::from(vec![n; 1]).named("klen_p");
+    let pages_p = Channel::from(pool_ids.clone()).named("pages_p");
+    let page_indptr_p = Channel::from_shaped([2], vec![0u32, pool_pages]).named("pidx_p");
     let mask_pv: Vec<bool> = (0..n)
         .flat_map(|i| (0..pool).map(move |j| j <= i))
         .collect();
-    let mask_p = bx(Channel::from_shaped([n, pool], mask_pv).named("mask_p"));
-    let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
+    let mask_p = Channel::from_shaped([n, pool], mask_pv).named("mask_p");
+    let g0_ch = Channel::new([1], dtype::i32).named("g0");
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, embed_indptr_p);
-    fwd_p.attn_working_set_explicit(ws, klen_p);
-    fwd_p.port_channel(Port::Pages, pages_p);
-    fwd_p.port_channel(Port::PageIndptr, page_indptr_p);
-    fwd_p.port_channel(Port::WSlot, w_slot_p);
-    fwd_p.port_channel(Port::WOff, w_off_p);
-    fwd_p.attn_mask(mask_p);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, embed_indptr_p);
+    fwd_p.attn_working_set_explicit(&ws, &klen_p);
+    fwd_p.port_channel(Port::Pages, &pages_p);
+    fwd_p.port_channel(Port::PageIndptr, &page_indptr_p);
+    fwd_p.port_channel(Port::WSlot, &w_slot_p);
+    fwd_p.port_channel(Port::WOff, &w_off_p);
+    fwd_p.attn_mask(&mask_p);
     fwd_p.epilogue(move || {
         let tok = reduce_argmax(intrinsics::logits()); // greedy over row N−1
         g0_ch.put(&tok);
@@ -182,31 +178,31 @@ async fn start_stream(prompt: &[u32], budget: usize) -> Result<(u32, Stream)> {
     //       the sampled token into the next fire's embed (the run-ahead
     //       carrier) and advances geometry + mask in-graph. ──
     let phys_n = pool_ids[(n / PAGE_T) as usize];
-    let tok_in = bx(Channel::from(vec![g0 as i32; 1]).named("tok_in"));
-    let pos = bx(Channel::from(vec![n; 1]).named("pos"));
-    let fill = bx(Channel::from(vec![n + 1; 1]).named("fill"));
-    let klen = bx(Channel::from(vec![n + 1; 1]).named("klen"));
-    let w_slot = bx(Channel::from(vec![phys_n; 1]).named("w_slot"));
-    let w_off = bx(Channel::from(vec![n % PAGE_T; 1]).named("w_off"));
+    let tok_in = Channel::from(vec![g0 as i32; 1]).named("tok_in");
+    let pos = Channel::from(vec![n; 1]).named("pos");
+    let fill = Channel::from(vec![n + 1; 1]).named("fill");
+    let klen = Channel::from(vec![n + 1; 1]).named("klen");
+    let w_slot = Channel::from(vec![phys_n; 1]).named("w_slot");
+    let w_off = Channel::from(vec![n % PAGE_T; 1]).named("w_off");
     let seed_mask: Vec<bool> = (0..pool).map(|j| j <= n).collect();
-    let mask = bx(Channel::from_shaped([1, pool], seed_mask).named("mask"));
-    let pages = bx(Channel::from(pool_ids.clone()).named("pages"));
-    let page_indptr = bx(Channel::from_shaped([2], vec![0u32, pool_pages]).named("page_indptr"));
-    let pool_ids_ch = bx(Channel::new([pool_pages], dtype::u32).named("pool_ids"));
-    let out = bx(Channel::new([1], dtype::i32)
+    let mask = Channel::from_shaped([1, pool], seed_mask).named("mask");
+    let pages = Channel::from(pool_ids.clone()).named("pages");
+    let page_indptr = Channel::from_shaped([2], vec![0u32, pool_pages]).named("page_indptr");
+    let pool_ids_ch = Channel::new([pool_pages], dtype::u32).named("pool_ids");
+    let out = Channel::new([1], dtype::i32)
         .capacity(budget as u32 + 1)
-        .named("out"));
+        .named("out");
     let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd.embed(tok_in, lane1);
-    fwd.positions(pos);
-    fwd.attn_working_set_explicit(ws, klen);
-    fwd.port_channel(Port::Pages, pages);
-    fwd.port_channel(Port::PageIndptr, page_indptr);
-    fwd.port_channel(Port::WSlot, w_slot);
-    fwd.port_channel(Port::WOff, w_off);
-    fwd.attn_mask(mask);
+    let fwd = ForwardPass::new();
+    fwd.embed(&tok_in, lane1);
+    fwd.positions(&pos);
+    fwd.attn_working_set_explicit(&ws, &klen);
+    fwd.port_channel(Port::Pages, &pages);
+    fwd.port_channel(Port::PageIndptr, &page_indptr);
+    fwd.port_channel(Port::WSlot, &w_slot);
+    fwd.port_channel(Port::WOff, &w_off);
+    fwd.attn_mask(&mask);
     fwd.epilogue(move || {
         // Takes + compute first, puts last (value-id discipline).
         let base = fill.take().tensor(); // [1] u32: position this fire writes
@@ -229,13 +225,17 @@ async fn start_stream(prompt: &[u32], budget: usize) -> Result<(u32, Stream)> {
 
         tok_in.put(&tok); // the device carrier: next fire embeds this token
         out.put(&tok);
+        mask.take();
         mask.put(&new_mask);
         w_slot.put(&w_slot_v);
         w_off.put(&w_off_v);
+        klen.take();
         klen.put(&klen_v);
         pos.put(&base);
         fill.put(&next_free);
+        pages.take();
         pages.put(&pages_v);
+        page_indptr.take();
         page_indptr.put(&pidx_v);
     });
 

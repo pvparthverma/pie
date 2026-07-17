@@ -102,7 +102,7 @@ async fn main(input: Input) -> Result<String> {
     let prefill = ForwardPass::new();
     prefill.embed(&prompt_tokens, Tensor::constant(vec![0u32, n]));
     prefill.attn_working_set(&ws, 0, max_pages);
-    prefill.epilogue(|| {
+    prefill.epilogue(move || {
         let green = prefill_green.take();
         let rng = prefill_rng.take();
         let token = watermarked_sample(intrinsics::logits(), &green, &rng, delta, vocab);
@@ -115,14 +115,14 @@ async fn main(input: Input) -> Result<String> {
     // sequential stream. The host round-trip on `first` stays — it seeds the
     // decode channels and the first green mask below.
     let pipeline = Pipeline::new();
-    // max_tokens == 1: the prefill spends the whole budget, so it is
-    // knowably the stream's last submit — mark it final.
-    let r = if input.max_tokens == 1 {
-        prefill.submit_final(&pipeline)
-    } else {
-        prefill.submit(&pipeline)
-    };
-    r.map_err(|e| format!("watermark prefill: {e}"))?;
+    prefill
+        .submit(&pipeline)
+        .map_err(|e| format!("watermark prefill: {e}"))?;
+    // max_tokens == 1: the prefill spends the whole budget, so it was the
+    // stream's last submit — finish() right after it (F7).
+    if input.max_tokens == 1 {
+        pipeline.finish();
+    }
     let first = first_out
         .take()
         .get::<i32>()
@@ -147,7 +147,7 @@ async fn main(input: Input) -> Result<String> {
         // SDK-owned cursor: the prefill committed n tokens; the generated
         // prologue advances the cursor by 1 per fire.
         decode.attn_working_set(&ws, n, max_pages);
-        decode.epilogue(|| {
+        decode.epilogue(move || {
             let green_value = green.take();
             let rng_value = rng.take();
             let token =
@@ -164,26 +164,24 @@ async fn main(input: Input) -> Result<String> {
         let mut supplied = 0usize;
         let mut in_flight = 0usize;
 
-        // The budget-determined last submit carries the final-submit marker.
         green.put(green_mask(vocab, previous, input.gamma));
         supplied += 1;
-        let r = if submitted + 1 == budget {
-            decode.submit_final(&pipeline)
-        } else {
-            decode.submit(&pipeline)
-        };
-        r.map_err(|e| format!("watermark decode: {e}"))?;
+        decode
+            .submit(&pipeline)
+            .map_err(|e| format!("watermark decode: {e}"))?;
         submitted += 1;
         in_flight += 1;
         while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-            let r = if submitted + 1 == budget {
-                decode.submit_final(&pipeline)
-            } else {
-                decode.submit(&pipeline)
-            };
-            r.map_err(|e| format!("watermark decode: {e}"))?;
+            decode
+                .submit(&pipeline)
+                .map_err(|e| format!("watermark decode: {e}"))?;
             submitted += 1;
             in_flight += 1;
+        }
+        // Budget spent inside the burst: the last submit ends the stream —
+        // finish() right after it (F7).
+        if submitted == budget {
+            pipeline.finish();
         }
 
         let mut stopped = false;
@@ -208,14 +206,14 @@ async fn main(input: Input) -> Result<String> {
                 supplied += 1;
             }
             if submitted < budget {
-                let r = if submitted + 1 == budget {
-                    decode.submit_final(&pipeline)
-                } else {
-                    decode.submit(&pipeline)
-                };
-                r.map_err(|e| format!("watermark decode: {e}"))?;
+                decode
+                    .submit(&pipeline)
+                    .map_err(|e| format!("watermark decode: {e}"))?;
                 submitted += 1;
                 in_flight += 1;
+                if submitted == budget {
+                    pipeline.finish();
+                }
             }
         }
 
@@ -233,8 +231,7 @@ async fn main(input: Input) -> Result<String> {
             in_flight -= 1;
         }
         // Every submitted fire was drained above, so this cancels nothing;
-        // it ends stop-path streams that never reached the final-submit
-        // marker.
+        // it ends stop-path streams that never reached finish() (F7).
         pipeline.close();
     }
 

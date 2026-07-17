@@ -99,7 +99,7 @@ async fn main(input: Input) -> Result<String> {
     prefill.port_channel(Port::WSlot, &prefill_slots);
     prefill.port_channel(Port::WOff, &prefill_offsets);
     prefill.attn_mask(&causal);
-    prefill.epilogue(|| {
+    prefill.epilogue(move || {
         first_out.put(reshape(reduce_argmax(intrinsics::logits()), [1]));
     });
 
@@ -107,14 +107,14 @@ async fn main(input: Input) -> Result<String> {
     // sequential stream. The host round-trip on `first` stays — its take
     // seeds the decode channels below.
     let pipeline = Pipeline::new();
-    // max_tokens == 1: the prefill spends the whole budget, so it is
-    // knowably the stream's last submit — mark it final.
-    let r = if input.max_tokens == 1 {
-        prefill.submit_final(&pipeline)
-    } else {
-        prefill.submit(&pipeline)
-    };
-    r.map_err(|e| format!("attention-sink prefill: {e}"))?;
+    prefill
+        .submit(&pipeline)
+        .map_err(|e| format!("attention-sink prefill: {e}"))?;
+    // max_tokens == 1: the prefill spends the whole budget, so it was the
+    // stream's last submit — finish() right after it (F7).
+    if input.max_tokens == 1 {
+        pipeline.finish();
+    }
     let first = first_out
         .take()
         .get::<i32>()
@@ -157,7 +157,7 @@ async fn main(input: Input) -> Result<String> {
     decode.port_channel(Port::WSlot, &write_slot);
     decode.port_channel(Port::WOff, &write_offset);
     decode.attn_mask(&mask);
-    decode.epilogue(|| {
+    decode.epilogue(move || {
         let base = fill.take().tensor();
         let ids = pool_ids_input.take().tensor();
         let token = reshape(reduce_argmax(intrinsics::logits()), [1]);
@@ -172,11 +172,15 @@ async fn main(input: Input) -> Result<String> {
         token_out.put(&token);
         position.put(&base);
         fill.put(&next);
+        klen.take();
         klen.put(&next);
         write_slot.put(gather(&ids, &logical_slot));
         write_offset.put(rem(&base, PAGE_T));
+        mask.take();
         mask.put(&next_mask);
+        pages.take();
         pages.put(reshape(&ids, [pool_pages]));
+        page_indptr.take();
         page_indptr.put(mul(iota(2), pool_pages));
         pool_ids_input.put(&ids);
     });
@@ -185,15 +189,16 @@ async fn main(input: Input) -> Result<String> {
     let mut submitted = 0usize;
     let mut in_flight = 0usize;
     while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-        // The budget-determined last submit carries the final-submit marker.
-        let r = if submitted + 1 == budget {
-            decode.submit_final(&pipeline)
-        } else {
-            decode.submit(&pipeline)
-        };
-        r.map_err(|e| format!("attention-sink decode: {e}"))?;
+        decode
+            .submit(&pipeline)
+            .map_err(|e| format!("attention-sink decode: {e}"))?;
         submitted += 1;
         in_flight += 1;
+    }
+    // Budget spent inside the burst: the last submit ends the stream —
+    // finish() right after it (F7).
+    if submitted == budget {
+        pipeline.finish();
     }
     while in_flight > 0 {
         let token = token_out
@@ -207,14 +212,14 @@ async fn main(input: Input) -> Result<String> {
         }
         generated.push(token);
         if submitted < budget {
-            let r = if submitted + 1 == budget {
-                decode.submit_final(&pipeline)
-            } else {
-                decode.submit(&pipeline)
-            };
-            r.map_err(|e| format!("attention-sink decode: {e}"))?;
+            decode
+                .submit(&pipeline)
+                .map_err(|e| format!("attention-sink decode: {e}"))?;
             submitted += 1;
             in_flight += 1;
+            if submitted == budget {
+                pipeline.finish();
+            }
         }
     }
     while in_flight > 0 {
@@ -226,7 +231,7 @@ async fn main(input: Input) -> Result<String> {
         in_flight -= 1;
     }
     // Every submitted fire was drained above, so this cancels nothing; it
-    // ends stop-path streams that never reached the final-submit marker.
+    // ends stop-path streams that never reached finish() (F7).
     pipeline.close();
     wit_model::decode(&generated)
 }

@@ -1,19 +1,15 @@
 use inferlet::ptir::prelude::*;
 use inferlet::{Result, model as wit_model};
 
-fn bx<T>(value: T) -> &'static T {
-    Box::leak(Box::new(value))
-}
-
 /// One-page working set + a single seeded token; the attention cursor is
 /// SDK-owned (`attn_working_set(ws, 0, MAX_PAGES)`).
 const MAX_PAGES: u32 = 1;
 
-fn geometry() -> Result<(&'static WorkingSet, &'static Channel)> {
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+fn geometry() -> Result<(WorkingSet, Channel)> {
+    let ws = WorkingSet::new();
     ws.reserve(MAX_PAGES)
         .map_err(|error| format!("ws.reserve: {error}"))?;
-    Ok((ws, bx(Channel::from(vec![1i32]).named("token"))))
+    Ok((ws, Channel::from(vec![1i32]).named("token")))
 }
 
 #[inferlet::main]
@@ -21,26 +17,26 @@ async fn main(_input: String) -> Result<String> {
     model::configure(wit_model::output_vocab_size(), 16, 1);
 
     let (ws, token) = geometry()?;
-    let mixed_token = bx(Channel::new([1], dtype::u32).named("mixed_token"));
-    let mixed_scalar = bx(Channel::new([1], dtype::f32).named("mixed_scalar"));
-    let vector = bx(Channel::new([4], dtype::u32).named("vector"));
-    let prefix_len = bx(Channel::new([1], dtype::u32).named("prefix_len"));
-    let sampler_a = bx(Channel::new([1], dtype::u32).named("sampler_a"));
-    let sampler_b = bx(Channel::new([1], dtype::u32).named("sampler_b"));
-    let sampler_c = bx(Channel::new([1], dtype::u32).named("sampler_c"));
-    let sampler_d = bx(Channel::new([1], dtype::u32).named("sampler_d"));
-    let mixed_token_source = bx(Channel::from(vec![7u32]).named("mixed_token_source"));
-    let mixed_scalar_source = bx(Channel::from(vec![1.25f32]).named("mixed_scalar_source"));
-    let vector_source = bx(Channel::from(vec![3u32, 5, 8, 13]).named("vector_source"));
-    let prefix_source = bx(Channel::from(vec![0u32]).named("prefix_source"));
-    let sampler_a_source = bx(Channel::from(vec![11u32]).named("sampler_a_source"));
-    let sampler_b_source = bx(Channel::from(vec![12u32]).named("sampler_b_source"));
-    let sampler_c_source = bx(Channel::from(vec![13u32]).named("sampler_c_source"));
-    let sampler_d_source = bx(Channel::from(vec![14u32]).named("sampler_d_source"));
+    let mixed_token = Channel::new([1], dtype::u32).named("mixed_token");
+    let mixed_scalar = Channel::new([1], dtype::f32).named("mixed_scalar");
+    let vector = Channel::new([4], dtype::u32).named("vector");
+    let prefix_len = Channel::new([1], dtype::u32).named("prefix_len");
+    let sampler_a = Channel::new([1], dtype::u32).named("sampler_a");
+    let sampler_b = Channel::new([1], dtype::u32).named("sampler_b");
+    let sampler_c = Channel::new([1], dtype::u32).named("sampler_c");
+    let sampler_d = Channel::new([1], dtype::u32).named("sampler_d");
+    let mixed_token_source = Channel::from(vec![7u32]).named("mixed_token_source");
+    let mixed_scalar_source = Channel::from(vec![1.25f32]).named("mixed_scalar_source");
+    let vector_source = Channel::from(vec![3u32, 5, 8, 13]).named("vector_source");
+    let prefix_source = Channel::from(vec![0u32]).named("prefix_source");
+    let sampler_a_source = Channel::from(vec![11u32]).named("sampler_a_source");
+    let sampler_b_source = Channel::from(vec![12u32]).named("sampler_b_source");
+    let sampler_c_source = Channel::from(vec![13u32]).named("sampler_c_source");
+    let sampler_d_source = Channel::from(vec![14u32]).named("sampler_d_source");
 
-    let mixed: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    mixed.embed(token, Tensor::constant(vec![0u32, 1]));
-    mixed.attn_working_set(ws, 0, MAX_PAGES);
+    let mixed = ForwardPass::new();
+    mixed.embed(&token, Tensor::constant(vec![0u32, 1]));
+    mixed.attn_working_set(&ws, 0, MAX_PAGES);
     mixed.epilogue(move || {
         let mixed_token_value = mixed_token_source.take().tensor();
         let mixed_scalar_value = mixed_scalar_source.take().tensor();
@@ -119,11 +115,11 @@ async fn main(_input: String) -> Result<String> {
     pipeline.close();
 
     let (entropy_ws, entropy_token) = geometry()?;
-    let entropy = bx(Channel::new([1], dtype::f32).named("entropy"));
-    let entropy_source = bx(Channel::from(vec![0.5f32]).named("entropy_source"));
-    let entropy_pass: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    entropy_pass.embed(entropy_token, Tensor::constant(vec![0u32, 1]));
-    entropy_pass.attn_working_set(entropy_ws, 0, MAX_PAGES);
+    let entropy = Channel::new([1], dtype::f32).named("entropy");
+    let entropy_source = Channel::from(vec![0.5f32]).named("entropy_source");
+    let entropy_pass = ForwardPass::new();
+    entropy_pass.embed(&entropy_token, Tensor::constant(vec![0u32, 1]));
+    entropy_pass.attn_working_set(&entropy_ws, 0, MAX_PAGES);
     entropy_pass.epilogue(move || {
         let entropy_value = entropy_source.take().tensor();
         entropy_source.put(&entropy_value);

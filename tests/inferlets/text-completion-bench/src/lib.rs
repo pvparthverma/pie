@@ -20,8 +20,8 @@
 //! the decode pass on-device (`tok_in`, a device-only channel attached to
 //! both passes) and mirrors it to the host on `g0`, so decode fires are
 //! submitted immediately after the prefill submit — the g0 host round-trip
-//! runs in parallel, off the critical path. The last submit carries the
-//! final-submit marker (`submit_final`), which is what ends the stream;
+//! runs in parallel, off the critical path. `pipe.finish()` right after the
+//! last submit is what ends the stream (F7, sequenced with the submits);
 //! `close()` is only the early-stop cancel.
 
 use inferlet::ptir::prelude::*;
@@ -120,10 +120,6 @@ struct Output {
     prologue_us: Vec<u64>,
 }
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// In-graph sample from `logits`: argmax at `temperature <= 0`, otherwise
 /// temperature-scaled TopP Gumbel-max (`keep = pivot_threshold(softmax(l/T),
 /// cummass_le(p)); argmax(select(keep, l/T, -inf) + gumbel(r))`).
@@ -132,7 +128,7 @@ fn sample(
     vocab: u32,
     temperature: f32,
     top_p: f32,
-    rng: Option<&'static Channel>,
+    rng: Option<Channel>,
 ) -> Tensor {
     match rng {
         None => reduce_argmax(logits),
@@ -205,13 +201,13 @@ async fn run_one(
 
     let vocab = wit_model::output_vocab_size();
     let sampled_rng = (input.temperature > 0.0)
-        .then(|| bx(Channel::from(vec![rng_seed, 0u32]).named("rng")));
+        .then(|| Channel::from(vec![rng_seed, 0u32]).named("rng"));
     let prefill_rng = (input.temperature > 0.0)
-        .then(|| bx(Channel::from(vec![rng_seed ^ 0x9e37_79b9, 0u32]).named("rng_p")));
+        .then(|| Channel::from(vec![rng_seed ^ 0x9e37_79b9, 0u32]).named("rng_p"));
     let temperature = input.temperature;
     let top_p = input.top_p;
 
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     let n = prompt_vec.len() as u32;
     let max_pages = (n + input.max_tokens as u32 + 1).div_ceil(ws.page_size());
     step(&mut prologue_us, input.report_timing); // [2] setup (vocab/rng/ws)
@@ -225,7 +221,7 @@ async fn run_one(
     // fires ride the queue immediately behind the prefill — the host drain
     // runs in parallel off the critical path.
     let prompt_i32: Vec<i32> = prompt_vec.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
+    let toks_p = Channel::from(prompt_i32).named("toks_p");
     let depth = DEFAULT_RUNAHEAD_DEPTH;
     // Decode fires: the prefill sample already spends one of the
     // `max_tokens` sampler activations.
@@ -234,18 +230,19 @@ async fn run_one(
     // passes — the prefill's epilogue put is what fills it (full/empty bits
     // order the first decode read behind it). A host-visible channel cannot
     // attach to two passes, so the host copies ride separate per-pass
-    // channels: `g0` (prefill) and `out` (decode).
-    let tok_in = bx(Channel::new([1], dtype::i32).chained().named("tok_in"));
-    let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
-    let out = bx(
-        Channel::new([1], dtype::i32)
-            .capacity(depth as u32)
-            .named("out"),
-    );
+    // channels: `g0` (prefill) and `out` (decode). No annotation (F8): the
+    // decode pass is CONSTRUCTED before the prefill submits, so its eager
+    // embed claim on `tok_in` is visible to the prefill's build and the
+    // channel derives device-only naturally.
+    let tok_in = Channel::new([1], dtype::i32).named("tok_in");
+    let g0_ch = Channel::new([1], dtype::i32).named("g0");
+    let out = Channel::new([1], dtype::i32)
+        .capacity(depth as u32)
+        .named("out");
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, 0, max_pages);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, Tensor::constant(vec![0u32, n]));
+    fwd_p.attn_working_set(&ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let t = reshape(
             sample(intrinsics::logits(), vocab, temperature, top_p, prefill_rng),
@@ -255,28 +252,17 @@ async fn run_one(
         g0_ch.put(&t);
     });
 
-    let pipe = Pipeline::new();
-    if budget == 0 {
-        // The prompt spends the whole budget: the prefill IS the stream.
-        fwd_p
-            .submit_final(&pipe)
-            .map_err(|e| format!("prefill submit: {e}"))?;
-    } else {
-        fwd_p
-            .submit(&pipe)
-            .map_err(|e| format!("prefill submit: {e}"))?;
-    }
-
-    // Decode pass (1-wide, device loop-carried), submitted run-ahead before
-    // the prefill has executed — its geometry needs only the cursor (from
-    // n, +1/fire), not the prefill's VALUE, which flows through `tok_in`.
-    let mut submitted = 0usize;
-    let fwd_d: Option<&'static ForwardPass<'static>> = (budget > 0).then(|| {
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, Tensor::constant(vec![0u32, 1u32]));
+    // Decode pass (1-wide, device loop-carried), built BEFORE the prefill
+    // submits (its eager `tok_in` claim must precede the prefill's build)
+    // and submitted run-ahead before the prefill has executed — its
+    // geometry needs only the cursor (from n, +1/fire), not the prefill's
+    // VALUE, which flows through `tok_in`.
+    let fwd_d: Option<ForwardPass> = (budget > 0).then(|| {
+        let fwd = ForwardPass::new();
+        fwd.embed(&tok_in, Tensor::constant(vec![0u32, 1u32]));
         // SDK-owned cursor: the prefill committed n tokens; this pass embeds
         // from position n and the generated prologue advances it 1/fire.
-        fwd.attn_working_set(ws, n, max_pages);
+        fwd.attn_working_set(&ws, n, max_pages);
         fwd.epilogue(move || {
             let t = reshape(
                 sample(intrinsics::logits(), vocab, temperature, top_p, sampled_rng),
@@ -287,19 +273,30 @@ async fn run_one(
         });
         fwd
     });
-    if let Some(fwd) = fwd_d {
+
+    let pipe = Pipeline::new();
+    fwd_p
+        .submit(&pipe)
+        .map_err(|e| format!("prefill submit: {e}"))?;
+    if budget == 0 {
+        // The prompt spends the whole budget: the prefill was the stream's
+        // only submission (F7: finish is sequenced right behind it).
+        pipe.finish();
+    }
+
+    let mut submitted = 0usize;
+    if let Some(fwd) = &fwd_d {
         while submitted < depth.min(budget) {
-            // The final-submit marker ends the stream (R4-2) — the engine
-            // stops awaiting this pipeline at that fire's dispatch, so the
-            // drain tail never holds the wave barrier (iteration 62's win,
-            // carried by the marker instead of close).
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit: {e}"))?;
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit: {e}"))?;
             submitted += 1;
+        }
+        // Budget spent inside the burst: finish() right after the last
+        // submit (F7) — the engine stops awaiting this pipeline at that
+        // fire's dispatch, so the drain tail never holds the wave barrier
+        // (iteration 62's win, carried by finish instead of close).
+        if submitted == budget {
+            pipe.finish();
         }
     }
     step(&mut prologue_us, input.report_timing); // [4] build_submit (both passes)
@@ -376,14 +373,13 @@ async fn run_one(
             std::thread::sleep(wasm_delay);
         }
         if submitted < budget {
-            let fwd = fwd_d.expect("decode pass exists while budget > 0");
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit: {e}"))?;
+            let fwd = fwd_d.as_ref().expect("decode pass exists while budget > 0");
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit: {e}"))?;
             submitted += 1;
+            if submitted == budget {
+                pipe.finish();
+            }
         }
     }
 

@@ -37,10 +37,6 @@ const MAX_TOKENS: u32 = 16;
 const PAGE_T: u32 = 16;
 const NUM_LAYERS: u32 = 28;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// Decode a `[k]`/`[k+1]` i32 host vector.
 async fn get_i32(t: inferlet::ptir::Taken) -> Result<Vec<i32>> {
     t.get::<i32>()
@@ -58,8 +54,8 @@ fn committed_len(tail: &[i32]) -> usize {
 /// argmax at the prompt's REAL last position) + the first REAL `[k]` drafts
 /// (native MTP argmax) for window 1. No verify (nothing to verify yet).
 async fn bootstrap(
-    ws: &'static WorkingSet,
-    rs: &'static RsWorkingSet,
+    ws: &WorkingSet,
+    rs: &RsWorkingSet,
     pipeline: &Pipeline,
     prompt: &[u32],
     k: u32,
@@ -70,16 +66,16 @@ async fn bootstrap(
     window.extend(std::iter::repeat(0i32).take((k - 1) as usize));
     let n = l + k - 1;
 
-    let toks = bx(Channel::from(window).named("b_toks"));
-    let seed_out = bx(Channel::new([1], dtype::i32).named("b_seed"));
-    let drafts_out = bx(Channel::new([k], dtype::i32).named("b_drafts"));
+    let toks = Channel::from(window).named("b_toks");
+    let seed_out = Channel::new([1], dtype::i32).named("b_seed");
+    let drafts_out = Channel::new([k], dtype::i32).named("b_drafts");
 
     // k read-out rows (the last k positions) ⇒ intrinsics::logits() AND
     // intrinsics::mtp_logits(k) both declare [k, vocab] — real k-row data.
     let readout: Vec<u32> = (0..k).map(|i| l - 1 + i).collect();
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd.embed(toks, Tensor::constant(vec![0u32, n]));
+    let fwd = ForwardPass::new();
+    fwd.embed(&toks, Tensor::constant(vec![0u32, n]));
     fwd.attn_working_set(ws, 0, max_pages);
     fwd.rs_working_set(rs);
     fwd.readout(&Tensor::constant(readout));
@@ -110,8 +106,8 @@ async fn bootstrap(
 /// and draft the NEXT window natively off `mtp_logits`. Returns `(commit
 /// [k+1], next_drafts [k])`.
 async fn verify_window(
-    ws: &'static WorkingSet,
-    rs: &'static RsWorkingSet,
+    ws: &WorkingSet,
+    rs: &RsWorkingSet,
     pipeline: &Pipeline,
     k: u32,
     seed: i32,
@@ -123,13 +119,13 @@ async fn verify_window(
     let mut window: Vec<i32> = vec![seed];
     window.extend_from_slice(draft);
 
-    let toks = bx(Channel::from(window).named("v_toks"));
-    let commit_out = bx(Channel::new([kp1], dtype::i32).named("v_commit"));
-    let drafts_out = bx(Channel::new([k], dtype::i32).named("v_drafts"));
+    let toks = Channel::from(window).named("v_toks");
+    let commit_out = Channel::new([kp1], dtype::i32).named("v_commit");
+    let drafts_out = Channel::new([k], dtype::i32).named("v_drafts");
 
     let lanes: Vec<u32> = (0..=kp1).collect(); // one token per window row
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd.embed(toks, Tensor::constant(lanes));
+    let fwd = ForwardPass::new();
+    fwd.embed(&toks, Tensor::constant(lanes));
     // Fresh single-fire pass per window: the pre-envelope cursor is the
     // host-known `seq_len`, so the SDK-owned form seeds it directly.
     fwd.attn_working_set(ws, seq_len, max_pages);
@@ -168,8 +164,8 @@ async fn verify_window(
 async fn main(input: String) -> Result<String> {
     let k: u32 = input.trim().parse().unwrap_or(4).max(2);
     let vocab = wit_model::output_vocab_size();
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
-    let rs: &'static RsWorkingSet = bx(RsWorkingSet::new());
+    let ws = WorkingSet::new();
+    let rs = RsWorkingSet::new();
     model::configure(vocab, PAGE_T, NUM_LAYERS);
     model::configure_gates(
         /* has_mtp_logits */ true, /* has_value_head */ false,
@@ -191,7 +187,7 @@ async fn main(input: String) -> Result<String> {
     let pipeline = Pipeline::new();
 
     // Bootstrap: real seed + real first drafts off the prompt's REAL last position.
-    let (seed0, draft0) = bootstrap(ws, rs, &pipeline, &prompt, k, max_pages).await?;
+    let (seed0, draft0) = bootstrap(&ws, &rs, &pipeline, &prompt, k, max_pages).await?;
     let mut seq_len: u32 = prompt.len() as u32 + k - 1;
 
     let mut committed: Vec<u32> = prompt.clone();
@@ -206,7 +202,7 @@ async fn main(input: String) -> Result<String> {
     // native-MTP drafts as the NEXT window's proposals → repeat.
     while generated < MAX_TOKENS {
         let (commit, drafts) =
-            verify_window(ws, rs, &pipeline, k, seed, &draft, seq_len, max_pages).await?;
+            verify_window(&ws, &rs, &pipeline, k, seed, &draft, seq_len, max_pages).await?;
         let clen = committed_len(&commit); // n_acc accepted + 1 bonus (≥ 1)
         seq_len += clen as u32;
         let n_acc = clen.saturating_sub(1);

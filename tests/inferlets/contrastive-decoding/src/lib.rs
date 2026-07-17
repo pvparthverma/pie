@@ -137,18 +137,19 @@ async fn main(input: Input) -> Result<String> {
     amateur_prefill.port_channel(Port::WSlot, &amateur_prefill_slots);
     amateur_prefill.port_channel(Port::WOff, &amateur_prefill_offsets);
     amateur_prefill.attn_mask(&amateur_prefill_mask);
-    amateur_prefill.epilogue(|| {
+    amateur_prefill.epilogue(move || {
         amateur_prefill_out.put(intrinsics::logits());
     });
 
     // The amateur and expert are genuinely concurrent streams (R4-4), so each
     // prefill keeps its own pipeline. This single fire is knowably the
-    // stream's only submission — the final-submit marker ends the stream, and
-    // the drained pipeline just drops (no close needed).
+    // stream's only submission — finish() right after it ends the stream
+    // (F7), and the drained pipeline just drops (no close needed).
     let amateur_prefill_pipeline = Pipeline::new();
     amateur_prefill
-        .submit_final(&amateur_prefill_pipeline)
+        .submit(&amateur_prefill_pipeline)
         .map_err(|error| format!("amateur prefill: {error}"))?;
+    amateur_prefill_pipeline.finish();
     let first_amateur_logits = amateur_prefill_out
         .take()
         .get::<f32>()
@@ -170,7 +171,7 @@ async fn main(input: Input) -> Result<String> {
     let expert_prefill = ForwardPass::new();
     expert_prefill.embed(&expert_prompt, Tensor::constant(vec![0u32, n]));
     expert_prefill.attn_working_set(&expert_ws, 0, pool_pages);
-    expert_prefill.epilogue(|| {
+    expert_prefill.epilogue(move || {
         let token = contrastive_pick(expert_prefill_amateur.take(), lambda, alpha, vocab);
         first_out.put(token);
     });
@@ -179,8 +180,9 @@ async fn main(input: Input) -> Result<String> {
     expert_prefill_amateur.put(first_amateur_logits);
     let expert_prefill_pipeline = Pipeline::new();
     expert_prefill
-        .submit_final(&expert_prefill_pipeline)
+        .submit(&expert_prefill_pipeline)
         .map_err(|error| format!("expert prefill: {error}"))?;
+    expert_prefill_pipeline.finish();
     let first = read_expert_token(&first_out).await?;
 
     let mut generated = Vec::with_capacity(input.max_tokens);
@@ -219,7 +221,7 @@ async fn main(input: Input) -> Result<String> {
     amateur_decode.port_channel(Port::WSlot, &amateur_write_slot);
     amateur_decode.port_channel(Port::WOff, &amateur_write_offset);
     amateur_decode.attn_mask(&amateur_mask);
-    amateur_decode.epilogue(|| {
+    amateur_decode.epilogue(move || {
         let base = amateur_fill.take().tensor();
         let ids = amateur_ids_input.take().tensor();
         let columns = iota(pool_len);
@@ -236,11 +238,15 @@ async fn main(input: Input) -> Result<String> {
         amateur_logits_out.put(intrinsics::logits());
         amateur_position.put(&base);
         amateur_fill.put(&next);
+        amateur_klen.take();
         amateur_klen.put(&next);
         amateur_write_slot.put(gather(&ids, div(&base, PAGE_T)));
         amateur_write_offset.put(rem(&base, PAGE_T));
+        amateur_mask.take();
         amateur_mask.put(next_mask);
+        amateur_pages.take();
         amateur_pages.put(reshape(&ids, [pool_pages]));
+        amateur_page_indptr.take();
         amateur_page_indptr.put(mul(iota(2), pool_pages));
         amateur_ids_input.put(&ids);
     });
@@ -256,7 +262,7 @@ async fn main(input: Input) -> Result<String> {
     // SDK-owned cursor: the prefill committed n tokens; the generated
     // prologue advances the cursor by 1 per decode fire.
     expert_decode.attn_working_set(&expert_ws, n, pool_pages);
-    expert_decode.epilogue(|| {
+    expert_decode.epilogue(move || {
         let token = contrastive_pick(expert_amateur.take(), lambda, alpha, vocab);
 
         expert_token.put(&token);
@@ -311,9 +317,9 @@ async fn main(input: Input) -> Result<String> {
             }
         }
     }
-    // Stop-driven loop: the last submit is not knowable when made, so no
-    // final-submit marker — every fire (including the run-ahead amateur) was
-    // drained above, so this close cancels nothing (R4-1).
+    // Stop-driven loop: the last submit is not knowable when made, so
+    // finish() is never called (F7) — every fire (including the run-ahead
+    // amateur) was drained above, so this close cancels nothing (R4-1).
     pipeline.close();
 
     wit_model::decode(&generated)

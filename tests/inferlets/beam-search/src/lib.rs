@@ -143,7 +143,7 @@ async fn main(input: Input) -> Result<String> {
     fwd.port_channel(Port::WSlot, &w_slot);
     fwd.port_channel(Port::WOff, &w_off);
     fwd.attn_mask(&mask);
-    fwd.epilogue(|| {
+    fwd.epilogue(move || {
         // 1. top-B over the flattened [B,V] cand block.
         let cand = add(
             broadcast(reshape(scores.take(), [B, 1]), [B, v]),
@@ -177,6 +177,7 @@ async fn main(input: Input) -> Result<String> {
 
         // KV span after this step's appends (the mask restricts attention).
         let filled = add(&base, B); // [1]
+        klen.take();
         klen.put(broadcast(reshape(&filled, [1]), [B]));
 
         pos.put(add(pos.take(), 1u32));
@@ -190,9 +191,11 @@ async fn main(input: Input) -> Result<String> {
             broadcast(reshape(&pids, [1, POOL_PAGES]), [B, POOL_PAGES]),
             [B * POOL_PAGES],
         );
+        pages.take();
         pages.put(&pages_ig);
         // Re-emit the constant page_indptr each fire (channel-bound; peeked ports
         // still want a fresh value each pass). [0, POOL_PAGES, 2*POOL_PAGES].
+        page_indptr.take();
         page_indptr.put(Tensor::constant(
             (0..=B).map(|b| b * POOL_PAGES).collect::<Vec<_>>(),
         ));

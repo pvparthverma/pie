@@ -83,7 +83,7 @@ async fn verify(committed: &[u32], draft: &[u32], page_size: u32) -> Result<Vec<
     fwd.embed(&tokens, Tensor::constant(vec![0u32, total]));
     fwd.attn_working_set(&ws, 0, max_pages);
     fwd.readout(&Tensor::constant(readout));
-    fwd.epilogue(|| {
+    fwd.epilogue(move || {
         target_out.put(reduce_argmax(intrinsics::logits()));
     });
 

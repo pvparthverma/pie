@@ -22,10 +22,6 @@ const MAX_TOKENS: usize = 4;
 /// is drained. Also the host-read `out` ring capacity.
 const DEPTH: usize = 2;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// TopP mask + Gumbel-max sample over `logits` (already temperature-scaled):
 /// keep = pivot_threshold(softmax(logits), cummass_le(p)); sample =
 /// argmax(select(keep, logits, -inf) + gumbel(r)). `r` is the taken `[2]` u32
@@ -42,7 +38,7 @@ fn topp_sample(logits: Tensor, vocab: u32, r: impl AsTensor) -> Tensor {
 #[inferlet::main]
 async fn main(_input: String) -> Result<String> {
     let vocab = wit_model::output_vocab_size();
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     model::configure(vocab, ws.page_size(), 1);
 
     let prompt = wit_model::encode("hello world");
@@ -55,13 +51,13 @@ async fn main(_input: String) -> Result<String> {
     // ──────────────── 1. PREFILL FIRE (N-wide, awaited) ─────────────────────
     // Identical to `isolatedtopp`: the prefill→decode handoff rides the host.
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let rng_p = bx(Channel::from(vec![0x9e37_u32, 0]).named("rng_p"));
-    let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
+    let toks_p = Channel::from(prompt_i32).named("toks_p");
+    let rng_p = Channel::from(vec![0x9e37_u32, 0]).named("rng_p");
+    let g0_ch = Channel::new([1], dtype::i32).named("g0");
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, 0, max_pages);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, Tensor::constant(vec![0u32, n]));
+    fwd_p.attn_working_set(&ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
         let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -73,7 +69,7 @@ async fn main(_input: String) -> Result<String> {
 
     // ONE pipeline for the whole prefill→decode stream (R4-4): the run-ahead
     // decode fires below are submitted on this same pipeline (MAX_TOKENS > 1,
-    // so the prefill submit is never the final one).
+    // so finish() (F7) lands after the last decode submit, not here).
     let pipe = Pipeline::new();
     fwd_p
         .submit(&pipe)
@@ -89,19 +85,19 @@ async fn main(_input: String) -> Result<String> {
 
     // ──────────────── 2. PIPELINED DECODE (1-wide, depth-DEPTH) ─────────────
     if got.len() < MAX_TOKENS {
-        let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let rng = bx(Channel::from(vec![0x51ed_u32, 0]).named("rng"));
+        let tok_in = Channel::from(vec![g0; 1]).named("tok_in");
+        let rng = Channel::from(vec![0x51ed_u32, 0]).named("rng");
         // Host-read ring widened to the submit-ahead window.
-        let out = bx(Channel::new([1], dtype::i32)
+        let out = Channel::new([1], dtype::i32)
             .capacity(DEPTH as u32)
-            .named("out"));
+            .named("out");
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, lane1);
+        let fwd = ForwardPass::new();
+        fwd.embed(&tok_in, lane1);
         // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
         // embeds from position n; the generated prologue advances it 1/fire.
-        fwd.attn_working_set(ws, n, max_pages);
+        fwd.attn_working_set(&ws, n, max_pages);
         fwd.epilogue(move || {
             let r = rng.take(); // [2] u32 rng state
             let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -115,21 +111,20 @@ async fn main(_input: String) -> Result<String> {
         });
 
         // Prime + fill: launch up to DEPTH chain-linked fires upfront (none
-        // awaited), the LAST budget fire marked final (the budget is fixed,
-        // so the last submit is knowable at submit time); then FIFO drain +
-        // refill one fire per drained token.
+        // awaited); finish() right after the last budget submit (F7 — the
+        // budget is fixed, so the last submit is knowable at submit time);
+        // then FIFO drain + refill one fire per drained token.
         let budget = MAX_TOKENS - 1;
         let mut submitted = 0usize;
         let mut inflight = 0usize;
         while inflight < DEPTH && submitted < budget {
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit @{submitted}: {e}"))?;
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit @{submitted}: {e}"))?;
             submitted += 1;
             inflight += 1;
+        }
+        if submitted == budget {
+            pipe.finish();
         }
         while inflight > 0 {
             let t = out
@@ -143,14 +138,13 @@ async fn main(_input: String) -> Result<String> {
             };
             got.push(t0 as u32);
             if submitted < budget {
-                let r = if submitted + 1 == budget {
-                    fwd.submit_final(&pipe)
-                } else {
-                    fwd.submit(&pipe)
-                };
-                r.map_err(|e| format!("decode submit @{submitted}: {e}"))?;
+                fwd.submit(&pipe)
+                    .map_err(|e| format!("decode submit @{submitted}: {e}"))?;
                 submitted += 1;
                 inflight += 1;
+                if submitted == budget {
+                    pipe.finish();
+                }
             }
         }
     }

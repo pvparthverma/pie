@@ -54,10 +54,6 @@ impl NoRepeatMatcher {
     }
 }
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 #[inferlet::main]
 async fn main(input: String) -> Result<String> {
     let params: serde_json::Value = serde_json::from_str(&input).unwrap_or(serde_json::Value::Null);
@@ -86,7 +82,7 @@ async fn main(input: String) -> Result<String> {
     }
     let seed_tok = *prompt.last().unwrap() as i32;
 
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
     let max_pages = (max_tokens as u32 + 1).div_ceil(PAGE_T).max(1);
     ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
@@ -99,13 +95,13 @@ async fn main(input: String) -> Result<String> {
     // host-writer allowed mask. tok_out: the SOLE host-reader output (no
     // raw-logits reader — mirrors the old single-`[Token]` M-batch-eligible
     // shape).
-    let tok_in = bx(Channel::from(vec![seed_tok]).named("tok_in"));
-    let gmask = bx(Channel::new([vocab], dtype::bool).named("gmask"));
-    let tok_out = bx(Channel::new([1], dtype::i32).named("tok_out"));
+    let tok_in = Channel::from(vec![seed_tok]).named("tok_in");
+    let gmask = Channel::new([vocab], dtype::bool).named("gmask");
+    let tok_out = Channel::new([1], dtype::i32).named("tok_out");
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd.embed(tok_in, Tensor::constant(vec![0u32, 1]));
-    fwd.attn_working_set(ws, 0, max_pages);
+    let fwd = ForwardPass::new();
+    fwd.embed(&tok_in, Tensor::constant(vec![0u32, 1]));
+    fwd.attn_working_set(&ws, 0, max_pages);
     fwd.epilogue(move || {
         // Takes + compute first, PUTS last (value-id discipline).
         let m = gmask.take(); // [V] bool, host-fed per step

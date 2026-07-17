@@ -99,6 +99,13 @@ impl<'a> Builder<'a> {
         self.ports.push((port, source));
     }
 
+    /// Like [`bind_port`](Builder::bind_port), but WITHOUT recording the
+    /// endpoint claim — for callers that already claimed eagerly at pass
+    /// construction (`Channel::note_desc_claim`, F8).
+    pub fn bind_port_recorded(&mut self, port: Port, source: impl Into<PortInput>) {
+        self.ports.push((port, source.into()));
+    }
+
     /// Attach a stage closure (traced once at [`build`](Builder::build)). A
     /// stage may be attached at most once; a second attach replaces the first.
     pub fn stage(&mut self, stage: Stage, body: impl Fn() + 'a) {
@@ -200,13 +207,7 @@ impl<'a> Builder<'a> {
                     && !has_host_put
                     && !st.seeded
                     && st.seed.is_none();
-                let host_role = if st.chained {
-                    // Author-asserted cross-pass consumer (`Channel::chained`):
-                    // the producing pass traces before the consumer's ops
-                    // exist, so the terminal-output inference below would
-                    // misread the put-only producer trace as host-read.
-                    HostRole::None
-                } else if has_host_put && !has_prog_put {
+                let host_role = if has_host_put && !has_prog_put {
                     HostRole::Writer
                 } else if host_consumes && (!st.prog_takes.is_empty() || has_prog_put) {
                     // A host-consumed, pass-produced/loop-carried channel.
@@ -216,7 +217,7 @@ impl<'a> Builder<'a> {
                 } else {
                     HostRole::None
                 };
-                let seeded = st.seeded || (!st.chained && has_host_put && has_prog_put);
+                let seeded = st.seeded || (has_host_put && has_prog_put);
                 ChannelDecl {
                     shape: st.shape,
                     dtype: ChanDType::Concrete(st.dtype),
@@ -224,39 +225,6 @@ impl<'a> Builder<'a> {
                     host_role,
                     seeded,
                 }
-            })
-            .collect();
-
-        // A host-Reader is the SPSC sole consumer (host-drained). The tracer's
-        // `record_channel_put` auto-drain emits a device `ChanTake` for a channel
-        // it sees as device-private at record time — but a terminal OUTPUT is
-        // host-read, so that drain must be dropped (else `validate::bind` flags it
-        // SecondConsumer: a stage consumes a host-Reader). ONLY the synthesized
-        // drains are dropped (their values are never exposed to the author); an
-        // author-written take/read on a host-Reader channel stays and surfaces
-        // as a validate error. SSA ids are positional, so dropping renumbers
-        // every later id in the stage — remap the survivors' operands.
-        // Chained channels get the same treatment: their consumer is a LATER
-        // pass on the pipeline, so the producing pass's synthesized drain
-        // must be dropped for the put to survive the fire.
-        let reader_ch: Vec<bool> = channel_decls
-            .iter()
-            .zip(channels.iter())
-            .map(|(d, c)| d.host_role == HostRole::Reader || c.borrow().chained)
-            .collect();
-        let stage_results: Vec<_> = stage_results
-            .into_iter()
-            .map(|mut r| {
-                let drop: Vec<usize> = r
-                    .drains
-                    .iter()
-                    .copied()
-                    .filter(|&p| matches!(r.ops[p], Op::ChanTake(c) if reader_ch[c as usize]))
-                    .collect();
-                if !drop.is_empty() {
-                    drop_ops_renumber(&mut r.ops, &drop);
-                }
-                r
             })
             .collect();
 
@@ -377,42 +345,6 @@ impl<'a> Builder<'a> {
 impl<'a> Default for Builder<'a> {
     fn default() -> Self {
         Builder::new()
-    }
-}
-
-/// Remove the ops at the given positions and renumber the stage's positional
-/// SSA space (module docs of [`pie_ptir::op`]): every surviving operand id is
-/// remapped past the removed ops' result ids. The removed ops' own results
-/// must be unreferenced — true by construction for synthesized drains, whose
-/// values never reach the author.
-fn drop_ops_renumber(ops: &mut Vec<Op>, drop: &[usize]) {
-    // old id -> new id; u32::MAX marks a dropped op's result.
-    let mut map: Vec<u32> = Vec::new();
-    let mut next_new = 0u32;
-    for (pos, op) in ops.iter().enumerate() {
-        let dropped = drop.contains(&pos);
-        for _ in 0..op.result_count() {
-            map.push(if dropped {
-                u32::MAX
-            } else {
-                let id = next_new;
-                next_new += 1;
-                id
-            });
-        }
-    }
-    let mut pos = 0usize;
-    ops.retain(|_| {
-        let keep = !drop.contains(&pos);
-        pos += 1;
-        keep
-    });
-    for op in ops.iter_mut() {
-        op.map_operands(|id| {
-            let new = map[id as usize];
-            debug_assert_ne!(new, u32::MAX, "operand references a dropped drain value");
-            new
-        });
     }
 }
 

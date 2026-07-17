@@ -178,7 +178,7 @@ async fn main(input: Input) -> Result<Output> {
     let fwd_p = ForwardPass::new();
     fwd_p.embed(&toks_p, Tensor::constant(vec![0u32, n]));
     fwd_p.attn_working_set(&ws, 0, max_pages);
-    fwd_p.epilogue(|| {
+    fwd_p.epilogue(move || {
         let mu_v = mu_p.take().tensor();
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
         let logits = intrinsics::logits(); // [vocab] f32 (single read-out row)
@@ -194,14 +194,14 @@ async fn main(input: Input) -> Result<Output> {
     // sequential stream. The host round-trip on g0/s0 stays — the host mu
     // update seeds the decode channels below.
     let pipe = Pipeline::new();
-    // max_tokens == 1: the prefill spends the whole budget, so it is
-    // knowably the stream's last submit — mark it final.
-    let r = if max_tokens == 1 {
-        fwd_p.submit_final(&pipe)
-    } else {
-        fwd_p.submit(&pipe)
-    };
-    r.map_err(|e| format!("prefill submit: {e}"))?;
+    fwd_p
+        .submit(&pipe)
+        .map_err(|e| format!("prefill submit: {e}"))?;
+    // max_tokens == 1: the prefill spends the whole budget, so it was the
+    // stream's last submit — finish() right after it (F7).
+    if max_tokens == 1 {
+        pipe.finish();
+    }
     let g0 = tok_out_p
         .take()
         .get::<i32>()
@@ -235,7 +235,7 @@ async fn main(input: Input) -> Result<Output> {
         // SDK-owned cursor: the prefill committed n tokens; the generated
         // prologue advances the cursor by 1 per fire.
         fwd.attn_working_set(&ws, n, max_pages);
-        fwd.epilogue(|| {
+        fwd.epilogue(move || {
             // Takes + compute first, PUTS last (value-id discipline).
             let mu_v = mu_state.take().tensor(); // [1] f32, device loop-carried
             let r = rng.take(); // [2] u32 rng state
@@ -256,16 +256,15 @@ async fn main(input: Input) -> Result<Output> {
         let mut submitted = 0usize;
         let mut in_flight = 0usize;
         while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-            // Fixed budget, no stop tokens: the budget-determined last
-            // submit is knowable and carries the final-submit marker.
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
+            fwd.submit(&pipe)
+                .map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
             submitted += 1;
             in_flight += 1;
+        }
+        // Fixed budget, no stop tokens: the budget-determined last submit
+        // is knowable — finish() right after it ends the stream (F7).
+        if submitted == budget {
+            pipe.finish();
         }
         while in_flight > 0 {
             let t = tok_out
@@ -283,18 +282,17 @@ async fn main(input: Input) -> Result<Output> {
             surprises.push(s);
             mu -= lr * (s - tau);
             if submitted < budget {
-                let r = if submitted + 1 == budget {
-                    fwd.submit_final(&pipe)
-                } else {
-                    fwd.submit(&pipe)
-                };
-                r.map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
+                fwd.submit(&pipe)
+                    .map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
                 submitted += 1;
                 in_flight += 1;
+                if submitted == budget {
+                    pipe.finish();
+                }
             }
         }
-        // The stream already ended via the final-submit marker and every
-        // fire was drained; this close cancels nothing.
+        // The stream already ended via finish() (F7) and every fire was
+        // drained; this close cancels nothing.
         pipe.close();
     }
 

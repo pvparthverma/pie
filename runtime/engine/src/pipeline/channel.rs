@@ -365,6 +365,15 @@ impl ChannelCell {
         None
     }
 
+    /// F8 deadlock decidability: a DEVICE-ONLY ring (no host role, unseeded)
+    /// with fewer than two pass attachments has no consumer for its puts —
+    /// after `pipeline.finish` a publish blocked on it can never commit
+    /// (the finish is what makes this decidable: before it, a consumer pass
+    /// could still attach).
+    pub fn is_consumerless_device_ring(&self) -> bool {
+        self.role == Some(HostRole::None) && !self.seeded && self.attachments.len() < 2
+    }
+
     pub fn reserve_device_ticket(&mut self, consume: bool, publish: bool) -> (u64, u64) {
         let expected_head = if consume {
             let expected = self.device_reserved_head;

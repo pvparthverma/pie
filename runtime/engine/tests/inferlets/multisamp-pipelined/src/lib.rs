@@ -33,10 +33,6 @@ enum Kind {
     TopKTopP { k: u32, p: f32 },
 }
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 /// This kind's keep-mask over `scaled` (temperature-scaled logits), `[vocab]`
 /// bool — identical to `multisamp`'s author-facing mask shapes.
 fn keep_mask(kind: Kind, scaled: &Tensor) -> Tensor {
@@ -74,7 +70,7 @@ fn sample(kind: Kind, scaled: Tensor, vocab: u32, r: impl AsTensor) -> Tensor {
 /// (awaited — the handoff rides the host), then a depth-`DEPTH` submit-ahead
 /// decode chain for the remaining `STEPS_PER_KIND - 1` tokens.
 async fn run_kind(name: &str, idx: usize, kind: Kind, vocab: u32) -> Result<Vec<u32>> {
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
 
     let prompt = wit_model::encode("hello world");
     let prompt: Vec<u32> = if prompt.is_empty() { vec![0] } else { prompt };
@@ -85,13 +81,13 @@ async fn run_kind(name: &str, idx: usize, kind: Kind, vocab: u32) -> Result<Vec<
 
     // ── PREFILL FIRE (N-wide, awaited) — this kind's first token. ──
     let prompt_i32: Vec<i32> = prompt.iter().map(|&t| t as i32).collect();
-    let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
-    let rng_p = bx(Channel::from(vec![0x9e37_u32 ^ (idx as u32), 0]).named("rng_p"));
-    let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
+    let toks_p = Channel::from(prompt_i32).named("toks_p");
+    let rng_p = Channel::from(vec![0x9e37_u32 ^ (idx as u32), 0]).named("rng_p");
+    let g0_ch = Channel::new([1], dtype::i32).named("g0");
 
-    let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
-    fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
-    fwd_p.attn_working_set(ws, 0, max_pages);
+    let fwd_p = ForwardPass::new();
+    fwd_p.embed(&toks_p, Tensor::constant(vec![0u32, n]));
+    fwd_p.attn_working_set(&ws, 0, max_pages);
     fwd_p.epilogue(move || {
         let r = rng_p.take(); // [2] u32 rng state (key, ctr)
         let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -118,19 +114,19 @@ async fn run_kind(name: &str, idx: usize, kind: Kind, vocab: u32) -> Result<Vec<
 
     // ── PIPELINED DECODE (1-wide, depth-DEPTH submit-ahead) ──
     if got.len() < STEPS_PER_KIND {
-        let tok_in = bx(Channel::from(vec![g0; 1]).named("tok_in"));
-        let rng = bx(Channel::from(vec![0x51ed_u32 ^ (idx as u32), 0]).named("rng"));
+        let tok_in = Channel::from(vec![g0; 1]).named("tok_in");
+        let rng = Channel::from(vec![0x51ed_u32 ^ (idx as u32), 0]).named("rng");
         // Host-read ring widened to the submit-ahead window.
-        let out = bx(Channel::new([1], dtype::i32)
+        let out = Channel::new([1], dtype::i32)
             .capacity(DEPTH as u32)
-            .named("out"));
+            .named("out");
         let lane1 = Tensor::constant(vec![0u32, 1u32]);
 
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, lane1);
+        let fwd = ForwardPass::new();
+        fwd.embed(&tok_in, lane1);
         // SDK-owned cursor: prefill committed n tokens plus the g0 this pass
         // embeds from position n; the generated prologue advances it 1/fire.
-        fwd.attn_working_set(ws, n, max_pages);
+        fwd.attn_working_set(&ws, n, max_pages);
         fwd.epilogue(move || {
             let r = rng.take(); // [2] u32 rng state
             let scaled = div(intrinsics::logits(), TEMPERATURE);
@@ -144,21 +140,20 @@ async fn run_kind(name: &str, idx: usize, kind: Kind, vocab: u32) -> Result<Vec<
         });
 
         // Prime + fill: launch up to DEPTH chain-linked fires upfront (none
-        // awaited), the LAST budget fire marked final (fixed budget, so the
-        // last submit is knowable at submit time); then FIFO drain + refill
-        // one fire per drained token.
+        // awaited); finish() right after the last budget submit (F7 — fixed
+        // budget, so the last submit is knowable at submit time); then FIFO
+        // drain + refill one fire per drained token.
         let budget = STEPS_PER_KIND - 1;
         let mut submitted = 0usize;
         let mut inflight = 0usize;
         while inflight < DEPTH && submitted < budget {
-            let r = if submitted + 1 == budget {
-                fwd.submit_final(&pipe)
-            } else {
-                fwd.submit(&pipe)
-            };
-            r.map_err(|e| format!("{name} decode submit @{submitted}: {e}"))?;
+            fwd.submit(&pipe)
+                .map_err(|e| format!("{name} decode submit @{submitted}: {e}"))?;
             submitted += 1;
             inflight += 1;
+        }
+        if submitted == budget {
+            pipe.finish();
         }
         while inflight > 0 {
             let t = out
@@ -172,14 +167,13 @@ async fn run_kind(name: &str, idx: usize, kind: Kind, vocab: u32) -> Result<Vec<
             };
             got.push(t0 as u32);
             if submitted < budget {
-                let r = if submitted + 1 == budget {
-                    fwd.submit_final(&pipe)
-                } else {
-                    fwd.submit(&pipe)
-                };
-                r.map_err(|e| format!("{name} decode submit @{submitted}: {e}"))?;
+                fwd.submit(&pipe)
+                    .map_err(|e| format!("{name} decode submit @{submitted}: {e}"))?;
                 submitted += 1;
                 inflight += 1;
+                if submitted == budget {
+                    pipe.finish();
+                }
             }
         }
     }

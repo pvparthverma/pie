@@ -34,10 +34,6 @@ const BOS: i32 = 1;
 /// Decode steps for the run (the pre-stage keeps it short).
 const MAX_STEPS: usize = 8;
 
-fn bx<T>(v: T) -> &'static T {
-    Box::leak(Box::new(v))
-}
-
 #[inferlet::main]
 async fn main(_input: String) -> Result<String> {
     let vocab = wit_model::output_vocab_size();
@@ -45,38 +41,38 @@ async fn main(_input: String) -> Result<String> {
     model::configure(vocab, PAGE_T, NUM_LAYERS);
 
     // 16 channels (overview §6.2 / echo's beam_trace). Per-instance geometry
-    // (pages/lens/kvm) is `seeded` (D2); constant initials are `from`. Leaked to
-    // `'static` so the epilogue closure and the host loop share them.
-    let pages = bx(Channel::seeded([B, P], dtype::u32).named("pages"));
-    let lens = bx(Channel::seeded([B, P], dtype::u32).named("lens"));
-    let klen = bx(Channel::from(vec![0u32; B as usize]).named("klen"));
-    let kvm = bx(Channel::seeded([B, P * PAGE_T], dtype::bool).named("kvm"));
-    let pos = bx(Channel::from(vec![0u32; B as usize]).named("pos"));
-    let np = bx(Channel::from(vec![1u32; B as usize]).named("np"));
-    let tslot = bx(Channel::from(vec![0u32; B as usize]).named("tslot"));
-    let tfill = bx(Channel::from(vec![0u32; B as usize]).named("tfill"));
-    let w_slot = bx(Channel::from(vec![0u32; B as usize]).named("w_slot"));
-    let w_off = bx(Channel::from(vec![0u32; B as usize]).named("w_off"));
-    let toks = bx(Channel::from(vec![BOS; B as usize]).named("toks"));
-    let scores = bx(Channel::from(vec![0.0f32; B as usize]).named("scores"));
-    let fresh = bx(Channel::new([B], dtype::u32).named("fresh"));
-    let out = bx(Channel::new([B], dtype::i32).named("out"));
-    let out_par = bx(Channel::new([B], dtype::u32).named("out_par"));
-    let out_scr = bx(Channel::new([B], dtype::f32).named("out_scr"));
+    // (pages/lens/kvm) is `seeded` (D2); constant initials are `from`. Channel
+    // tokens are Copy, so the epilogue closure and the host loop share them.
+    let pages = Channel::seeded([B, P], dtype::u32).named("pages");
+    let lens = Channel::seeded([B, P], dtype::u32).named("lens");
+    let klen = Channel::from(vec![0u32; B as usize]).named("klen");
+    let kvm = Channel::seeded([B, P * PAGE_T], dtype::bool).named("kvm");
+    let pos = Channel::from(vec![0u32; B as usize]).named("pos");
+    let np = Channel::from(vec![1u32; B as usize]).named("np");
+    let tslot = Channel::from(vec![0u32; B as usize]).named("tslot");
+    let tfill = Channel::from(vec![0u32; B as usize]).named("tfill");
+    let w_slot = Channel::from(vec![0u32; B as usize]).named("w_slot");
+    let w_off = Channel::from(vec![0u32; B as usize]).named("w_off");
+    let toks = Channel::from(vec![BOS; B as usize]).named("toks");
+    let scores = Channel::from(vec![0.0f32; B as usize]).named("scores");
+    let fresh = Channel::new([B], dtype::u32).named("fresh");
+    let out = Channel::new([B], dtype::i32).named("out");
+    let out_par = Channel::new([B], dtype::u32).named("out_par");
+    let out_scr = Channel::new([B], dtype::f32).named("out_scr");
 
-    let ws: &'static WorkingSet = bx(WorkingSet::new());
+    let ws = WorkingSet::new();
 
-    let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
+    let fwd = ForwardPass::new();
     let lanes_b = Tensor::constant((0u32..=B).collect::<Vec<_>>()); // indptr: one token per lane
     let page_rows = Tensor::constant((0u32..=B).map(|i| i * P).collect::<Vec<_>>()); // [0,P,2P]
-    fwd.embed(toks, lanes_b);
-    fwd.positions(pos);
-    fwd.attn_working_set_explicit(ws, klen);
-    fwd.port_channel(Port::Pages, pages);
+    fwd.embed(&toks, lanes_b);
+    fwd.positions(&pos);
+    fwd.attn_working_set_explicit(&ws, &klen);
+    fwd.port_channel(Port::Pages, &pages);
     fwd.port_const(Port::PageIndptr, &page_rows);
-    fwd.port_channel(Port::WSlot, w_slot);
-    fwd.port_channel(Port::WOff, w_off);
-    fwd.attn_mask(kvm);
+    fwd.port_channel(Port::WSlot, &w_slot);
+    fwd.port_channel(Port::WOff, &w_off);
+    fwd.attn_mask(&kvm);
     fwd.epilogue(move || {
         // cand = running scores ⊕ log_softmax(logits); (s, i) = top_k over [B*V].
         let cand = add(
@@ -107,10 +103,12 @@ async fn main(_input: String) -> Result<String> {
         let off1 = add(&off, 1u32);
         let pl2 = reshape(scatter_set(reshape(pl, [B * P]), &tcol, &off1), [B, P]);
         lens.put(&pl2); // the source; klen/kvm are its two derivatives (put-only, tracer drains)
+        klen.take();
         klen.put(add(mul(sub(&n2, 1u32), PAGE_T), &off1)); // physical span (frozen pages full)
         let io = reshape(iota(PAGE_T), [1, 1, PAGE_T]);
         let iob = broadcast(io, [B, P, PAGE_T]);
         let lb = broadcast(reshape(&pl2, [B, P, 1]), [B, P, PAGE_T]);
+        kvm.take();
         kvm.put(reshape(lt(iob, lb), [B, P * PAGE_T])); // valid iff in-page offset < lens entry
         pos.put(add(pos.take(), 1u32)); // logical length (ping-pong)
         np.put(&n2);
