@@ -1354,3 +1354,23 @@ submit-all + uniform max_tokens — real serving arrivals are
 staggered; NOTE for the operator: gate-1's shape makes the vacuum
 maximally punishing, and chunked-prefill (still open) is also the
 standard cure for refill smoothing.
+
+### Iteration 28 — join-control queue priority: REFUTED (revealing)
+
+Lever: join controls (registers/binds) insert ahead of queued
+launches at receipt — they never order against a queued launch and
+each waits ~3 ms behind a full wave's batch. Micro-verdict was a
+3× WIN (bind p50 5.3 → 1.7/2.5 ms, p95 12.2/10.1 → 6.6/8.9) — and
+tput REGRESSED both interleaved pairs (16,313/15,730 vs
+16,895/16,006; ITL p99 also slightly worse). Cause: every jumped
+control preempts the resident wave's launch dispatch by a pass
+cycle; at turnover 50 jumps stretch the cadence residents see.
+REVERTED. The refill avenue's conclusion: iteration 26's merge was
+the win; join latency below ~5 ms trades AGAINST wave cadence —
+per-slot refill is already overlapped, so the remaining vacuum cost
+is the ADMISSION-RELEASE SPREAD (the previous cohort's finish
+stagger), which no queue ordering can compress. That spread is
+intrinsic to the closed-cohort benchmark shape; the standard cure
+(chunked prefill / staggered admission smoothing) remains the open
+operator question. The echo of iteration 4's lesson is recorded:
+control-vs-launch priority is a knife's edge in both directions.
