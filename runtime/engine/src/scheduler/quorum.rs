@@ -141,10 +141,6 @@ struct PipelineWaveState {
     /// Requests this pipeline has contributed to the CURRENT wave.
     /// `> 0` ⇒ ready (its N+1 is in).
     wave_ready: usize,
-    /// This pipeline already rode a capacity partition of the current logical
-    /// wave. Its next run-ahead credit must wait until every eligible peer has
-    /// participated once.
-    wave_participated: bool,
     /// The barrier stopped awaiting this pipeline: it missed a full wave
     /// window while the fleet was ready. It still rides any wave it shows
     /// up for, and participation re-promotes it immediately.
@@ -246,9 +242,8 @@ impl WaitAllPolicy {
         for (pid, state) in &self.active {
             let _ = write!(
                 out,
-                "\n  pipeline {pid}: wave_ready={} participated={} demoted={} in_flight={} generation={}",
+                "\n  pipeline {pid}: wave_ready={} demoted={} in_flight={} generation={}",
                 state.wave_ready,
-                state.wave_participated,
                 state.demoted,
                 state.in_flight,
                 state.generation,
@@ -335,7 +330,6 @@ impl WaitAllPolicy {
             self.untracked_ready += state.wave_ready;
         }
         *self.generations.entry(pid).or_default() += 1;
-        self.finish_logical_wave_if_complete();
         if self.active.is_empty() {
             self.ever_fired = false;
             self.cold_hold_deadline = None;
@@ -373,11 +367,8 @@ impl WaitAllPolicy {
         let mut missing = 0;
         for (pid, state) in &self.active {
             // `at_depth` counts everyone the wave is not waiting on
-            // (participated / depth-capped / demoted stragglers).
-            if state.wave_participated
-                || state.demoted
-                || state.in_flight >= configured_max_in_flight()
-            {
+            // (depth-capped / demoted stragglers).
+            if state.demoted || state.in_flight >= configured_max_in_flight() {
                 at_depth += 1;
             } else if candidate_pipelines.contains(pid) {
                 present += 1;
@@ -386,12 +377,6 @@ impl WaitAllPolicy {
             }
         }
         (present, at_depth, missing)
-    }
-
-    pub fn participated_in_current_wave(&self, pid: ProcessId) -> bool {
-        self.active
-            .get(&pid)
-            .is_some_and(|state| state.wave_participated)
     }
 
     /// Whether `pid` is currently awaited (test accessor).
@@ -475,8 +460,7 @@ impl WaitAllPolicy {
             .active
             .iter()
             .filter(|(pid, state)| {
-                !state.wave_participated
-                    && !state.demoted
+                !state.demoted
                     // Deferred BY THE COMPOSER (capacity / wave token
                     // budget / same-instance dedup): scheduled for the next
                     // wave, not late — never awaited, never a straggler.
@@ -642,7 +626,15 @@ impl WaitAllPolicy {
                             "dispatched pipeline row has no readiness credit"
                         );
                         state.wave_ready = state.wave_ready.saturating_sub(1);
-                        state.wave_participated = true;
+                        // Participation re-promotes a demoted straggler and
+                        // ends any grace episode (the rotation that once
+                        // also lived here is DELETED — operator ruling R2,
+                        // 2026-07-17: the one-pass-per-pipeline-per-round
+                        // lockstep was a byproduct of budget splitting, and
+                        // after the W1 accounting fix it made the fleet
+                        // OSCILLATE — a thin wave barred its riders from
+                        // the next wave, alternating large/small waves
+                        // forever instead of re-gathering dense).
                         state.demoted = false;
                         state.straggler_grace = false;
                         state.in_flight += 1;
@@ -661,7 +653,6 @@ impl WaitAllPolicy {
                 }
             }
         }
-        self.finish_logical_wave_if_complete();
         if self.untracked_ready == 0 && self.active.values().all(|state| state.wave_ready == 0) {
             self.wave_started = None;
         } else {
@@ -692,22 +683,6 @@ impl WaitAllPolicy {
             {
                 state.in_flight = state.in_flight.saturating_sub(1);
                 state.last_activity = Some(now);
-            }
-        }
-    }
-
-    fn finish_logical_wave_if_complete(&mut self) {
-        // A demoted straggler counts as satisfied: it must not hold the
-        // fairness partition hostage any more than it holds the barrier.
-        if !self.active.is_empty()
-            && self.active.values().all(|state| {
-                state.wave_participated
-                    || state.demoted
-                    || state.in_flight >= configured_max_in_flight()
-            })
-        {
-            for state in self.active.values_mut() {
-                state.wave_participated = false;
             }
         }
     }

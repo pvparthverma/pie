@@ -2787,12 +2787,6 @@ impl BatchScheduler {
             if next.retry_after.is_some_and(|due| due > Instant::now()) {
                 continue;
             }
-            if next
-                .pipeline_id
-                .is_some_and(|pid| policy.participated_in_current_wave(pid))
-            {
-                continue;
-            }
             if Self::launch_has_earlier_instance_member(pending, next) {
                 continue;
             }
@@ -3496,13 +3490,6 @@ impl BatchScheduler {
             }
             if next.retry_after.is_some_and(|due| due > Instant::now()) {
                 deferred.push_back(pending.pop_front().expect("backoff launch front"));
-                continue;
-            }
-            if next
-                .pipeline_id
-                .is_some_and(|pid| policy.participated_in_current_wave(pid))
-            {
-                deferred.push_back(pending.pop_front().expect("next-wave launch front"));
                 continue;
             }
             if instances.get(&next.instance_id).is_none() {

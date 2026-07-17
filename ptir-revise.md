@@ -3050,6 +3050,40 @@ DELIBERATE mechanism instead of an accident. Options for the operator
 W3/W4 (ramp/exit) proceed regardless — they are phase levers, not
 steady-wave policy.
 
+### Iteration 67 — W3 + W5 landed; the rotation WAS the density regression
+
+W3 (concurrent instantiation, engine AS): the linker actor is a spawn
+point — instantiate queue-wait p50 131.9 → 11.5 ms (−91%; residual =
+2.6 ms real link work, the gate's criterion), entry gapped transitions
+71/211 → 42/171, prewarm conveyor (64) decoupled from execution
+admission. Whole-run wash at first — which exposed the real mechanism
+of iteration 66's regression:
+
+**The wave-size oscillation was the FAIRNESS ROTATION.** After a
+thin wave fires, its riders are `wave_participated` and barred from
+the next wave until every leftover rides — so one thin wave locks the
+fleet into permanent large/small alternation (bsz bimodal, p50 ~180).
+The leak's window-holds had kept every wave at 256, completing each
+rotation round invisibly; W1's honest books let the first thin wave
+start the oscillation. The density question flagged in iteration 66
+dissolves: the answer was already ruled (R2).
+
+W5 (rotation DELETED per R2, engine AT): `wave_participated`, the
+missing-filter clause, `finish_logical_wave_if_complete`, and both
+worker-side participated skips are gone; demotion re-promotion and
+grace survive; the FIFO starvation guard is structurally free (the
+builder's deferred-restore preserves queue order, so the oldest
+budget-deferred fire heads the next wave already). Suite 352/352.
+
+**Verdict: KEPT.** c1 bitwise-identical (`b3335f87`). Interleaved
+AT vs AQ ×3: **26,944 median vs 27,213 (−1%, within noise)** — the
+handoff stack (W1 correctness + W2 + W3 + W5) now matches the
+leak-era throughput WITH honest accounting (AR alone was −15%).
+Census: steady bsz p50 174 → 200, steady rate 29.6k → 32.3k
+(instrumented). Remaining ramp loss unchanged (whole/steady 0.72,
+last instantiation 40% of wall) — W4 (exit) and the bind-arena
+pairing are the next levers on it.
+
 **Operator ruled: depth 3 IS the default.** Flipped both constants
 (engine DEFAULT_MAX_IN_FLIGHT=3 with the measured rationale in the
 doc comment; SDK DEFAULT_RUNAHEAD_DEPTH=3), engine AQ built.
