@@ -1932,6 +1932,38 @@ site for a later lever if the worker-occupancy theme continues.
 
 Stragglers: std 0/0/0, mixed 0/0/0 (grace holding); prefix 22/1/25
 (one run hit a SINGLE demotion — the pause tail is now borderline).
+
+### Iteration 46 — the pause source: run-queue contention from synchronized wake bursts
+
+Chasing the 10–40 ms synchronized guest pauses (gate-5 p99, prefix
+demotion residual). Three eliminations and a conviction:
+
+- **Process isolation refuted** (new harness modes
+  `PIE_BENCH_SERVE_ONLY=1` host + `PIE_BENCH_SERVER_URL` client —
+  the python Server in its own process, vLLM's topology): pfx ITL
+  p99 ~16–17 ms in BOTH arms; demotions overlap the variance band
+  (sep 1/14 vs inp 38/9). The tail is NOT client-interpreter
+  interference — it is pie's own. (The `pie serve` subprocess route
+  is architecturally unavailable for this bench: the standalone's
+  client edge speaks a turn-based session API at /v1/ws
+  (gateway/src/ingress/ws.rs), not the full pie-client protocol —
+  config adapter written and discarded; finding logged.)
+- **CPU contention measured directly** (pidstat -t on the bench+
+  server process): 75 threads on 32 cores; steady-state decode
+  shows **3–4 core-seconds/second of aggregate run-queue wait**
+  with individual threads waiting 58–67 % of a second — while total
+  CPU is only ~11 cores. Not saturation: WAKE BURSTS. Every wave
+  retire makes ~64 guest tasks + workers runnable simultaneously;
+  the herd piles onto the run queues faster than it drains, and a
+  guest that loses enough consecutive races goes silent past the
+  quorum window. Fits every prior observation: synchronized cohorts,
+  no engine events during the pause, GC/process-layout independent.
+- Guests are async tasks (only component COMPILATION uses
+  spawn_blocking) — the thread count is the tokio pool (32 workers)
+  plus driver/client threads. The iteration-30 "worker-pool sizing"
+  null was judged on TPUT; the tail metric was never measured.
+  A/B in flight: worker_threads 32/16/8 on pfx, metric = ITL p99 +
+  demotions with tput as guard.
 The headline is the VARIANCE: gate 1's band collapsed from 86–93 %
 (ckpt3) to **90.1–90.5 %** — three runs within 0.8 % of each other,
 the campaign's tightest, and the highest median. Prefix improved

@@ -333,7 +333,27 @@ async def python_pie_client(args: argparse.Namespace):
 
     cfg, engine_config = build_config(args)
     engine_identity = embedded_engine_identity()
+    if url := os.environ.get("PIE_BENCH_SERVER_URL"):
+        # Connect to an externally hosted server (see PIE_BENCH_SERVE_ONLY):
+        # same embedded engine, its own process. vLLM is always benched with
+        # its server in a separate process; this gives pie the same topology
+        # so client-interpreter interference can be isolated and measured.
+        from pie_client import PieClient
+
+        client = PieClient(url)
+        await client.connect()
+        try:
+            yield client, {**engine_config, **engine_identity}
+        finally:
+            await client.close()
+        return
     async with Server(cfg) as server:
+        if os.environ.get("PIE_BENCH_SERVE_ONLY") == "1":
+            # Host-only mode: boot the server with this invocation's exact
+            # config, announce the URL, and park until killed. A second
+            # invocation with PIE_BENCH_SERVER_URL runs the workload.
+            print(f"PIE_BENCH_SERVER_URL={server.url}", flush=True)
+            await asyncio.Event().wait()
         yield await server.connect(), {**engine_config, **engine_identity}
 
 
