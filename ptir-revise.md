@@ -3400,3 +3400,34 @@ KEPT; BB installed as the bench default. The two verdicts close the
 operator's cheap verification bundle — next per their ordering: ramp
 overlap (instantiation span; bind arena/pooling), then #31 with the
 grow-vs-captured-graphs clause intact.
+
+### Operator ruling (2026-07-17, followup-3) — Suspend (TASK-B) = hold-and-resume
+
+Ratified, recorded here so no future lifecycle change re-litigates it:
+**Suspend cancels nothing.** Undispatched fires freeze in the queue;
+the row leaves the wait-set for the duration (the wave barrier must
+not wait on sleeping work); resume rejoins through the normal
+first-credit path. Symmetric with close=cancel (R4-1); needs no
+untracked ride. Implementation deferred until a production path
+exercises Suspend — the quorum.rs stranded-credits flag from the R4
+bundle points here.
+
+### Iteration 75 — N1: vLLM re-baseline confirms the ground (33,273 median, ±0.17%)
+
+Followup-3 N1: same box, same c0/256 hard-default shape, 3 interleaved
+pie/vLLM pairs in one batch (pie = engine BB + wasm BA, instrumented
+like the BB captures; vLLM command byte-identical to the iteration-63
+reference).
+
+| pair | pie (BB) | vLLM |
+|---|---|---|
+| 1 | 26,163 | 33,185 |
+| 2 | 26,884 | 33,273 |
+| 3 | 27,100 | 33,295 |
+
+vLLM median **33,273** (spread ±0.17%) — the standing 33.2k reference
+was real and current; no gate move. Re-anchored claims: pie in-family
+median 26,884 = **80.8%**; campaign-best peak 27,525 (iteration 74) =
+**82.7%**; pie steady-state 34.4–35.8k remains above vLLM's whole-run
+33.3k (pie's whole-run deficit is the ramp, whole/steady 0.74). The
+110% gate-1 bar stays ≈36.6k.
