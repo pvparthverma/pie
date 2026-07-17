@@ -345,8 +345,16 @@ enum SchedulerItem {
     /// turnover control convoy (V6 iteration 25 attribution).
     RegisterChannelsBind {
         plans: Vec<ChannelRegistrationPlan>,
+        /// Some on the program cache's first sight (the driver requires the
+        /// instance's channels registered BEFORE the program — status -5
+        /// otherwise — so registration must ride between channels and bind
+        /// inside the one dispatch); None when the hash is already
+        /// registered, with `bind.program_id` carrying the cached id.
+        program: Option<ProgramRegistration>,
         bind: InstanceBindingPlan,
-        response: crossbeam::channel::Sender<Result<(Vec<RegisteredChannel>, BoundInstance)>>,
+        response: crossbeam::channel::Sender<
+            Result<(Vec<RegisteredChannel>, u64, BoundInstance)>,
+        >,
     },
     CopyKv {
         plan: crate::driver::KvCopyPlan,
@@ -485,8 +493,16 @@ enum QueuedItem {
     /// turnover control convoy (V6 iteration 25 attribution).
     RegisterChannelsBind {
         plans: Vec<ChannelRegistrationPlan>,
+        /// Some on the program cache's first sight (the driver requires the
+        /// instance's channels registered BEFORE the program — status -5
+        /// otherwise — so registration must ride between channels and bind
+        /// inside the one dispatch); None when the hash is already
+        /// registered, with `bind.program_id` carrying the cached id.
+        program: Option<ProgramRegistration>,
         bind: InstanceBindingPlan,
-        response: crossbeam::channel::Sender<Result<(Vec<RegisteredChannel>, BoundInstance)>>,
+        response: crossbeam::channel::Sender<
+            Result<(Vec<RegisteredChannel>, u64, BoundInstance)>,
+        >,
     },
     CopyKv {
         plan: crate::driver::KvCopyPlan,
@@ -789,15 +805,50 @@ impl SchedulerHandle {
     pub fn register_channels_bind(
         &self,
         plans: Vec<ChannelRegistrationPlan>,
-        bind: InstanceBindingPlan,
+        program: ProgramRegistration,
+        mut bind: InstanceBindingPlan,
     ) -> Result<(Vec<RegisteredChannel>, BoundInstance)> {
+        let program_hash = program.program_hash;
+        let cached = {
+            let program_ids = self.inner.program_ids.lock().unwrap();
+            match program_ids.get(&program_hash) {
+                Some((program_id, canonical, sidecar)) => {
+                    if canonical != &program.canonical_bytes || sidecar != &program.sidecar_bytes {
+                        return Err(anyhow!("program hash collision for 0x{program_hash:016x}"));
+                    }
+                    Some(*program_id)
+                }
+                None => None,
+            }
+        };
+        let (program_field, cache_fill) = match cached {
+            Some(program_id) => {
+                bind.program_id = program_id;
+                (None, None)
+            }
+            None => (
+                Some(program.clone()),
+                Some((program.canonical_bytes, program.sidecar_bytes)),
+            ),
+        };
         let (tx, rx) = crossbeam::channel::bounded(1);
         self.send(SchedulerItem::RegisterChannelsBind {
             plans,
+            program: program_field,
             bind,
             response: tx,
         })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+        let (registered, program_id, bound) = rx
+            .recv()
+            .map_err(|_| anyhow!("scheduler channel closed"))??;
+        if let Some((canonical, sidecar)) = cache_fill {
+            self.inner
+                .program_ids
+                .lock()
+                .unwrap()
+                .insert(program_hash, (program_id, canonical, sidecar));
+        }
+        Ok((registered, bound))
     }
 
     pub fn copy_kv(&self, plan: crate::driver::KvCopyPlan) -> Result<SubmissionCompletion> {
@@ -1505,11 +1556,13 @@ impl BatchScheduler {
             }
             SchedulerItem::RegisterChannelsBind {
                 plans,
+                program,
                 bind,
                 response,
             } => {
                 pending.push_back(QueuedItem::RegisterChannelsBind {
                     plans,
+                    program,
                     bind,
                     response,
                 });
@@ -2515,7 +2568,8 @@ impl BatchScheduler {
             }
             QueuedItem::RegisterChannelsBind {
                 plans,
-                bind,
+                program,
+                mut bind,
                 response,
             } => {
                 // Registration then bind in ONE control dispatch (the pair
@@ -2570,6 +2624,15 @@ impl BatchScheduler {
                             bind.requested_instance_id
                         ));
                     }
+                    if let Some(plan) = &program {
+                        match driver.register_program(plan) {
+                            Ok(program_id) => bind.program_id = program_id,
+                            Err(error) => {
+                                rollback(driver, channels, registered_ids);
+                                return Err(error);
+                            }
+                        }
+                    }
                     let bound = match driver.bind_instance(&bind) {
                         Ok(bound) => bound,
                         Err(error) => {
@@ -2583,7 +2646,7 @@ impl BatchScheduler {
                         return Err(anyhow!("instance {} is already bound", bound.instance_id));
                     }
                     instances.insert(bound.instance_id, TrackedInstance::from_bound(&bound));
-                    Ok((registered, bound))
+                    Ok((registered, bind.program_id, bound))
                 })();
                 let _ = response.send(result);
             }

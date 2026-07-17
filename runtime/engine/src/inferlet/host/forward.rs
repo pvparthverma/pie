@@ -478,16 +478,10 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             // doubled the turnover convoy (V6 iteration 25).
             let channel_ids: Vec<u64> = cells.iter().map(|c| c.lock().unwrap().global_id).collect();
             let channel_reps: Vec<u32> = channels.iter().map(|c| c.rep()).collect();
-            let program_id = match crate::scheduler::register_program(
-                0,
-                crate::driver::ProgramRegistration {
-                    program_hash: prog.hash,
-                    canonical_bytes: prog.bytes.clone(),
-                    sidecar_bytes: prog.sidecar.clone(),
-                },
-            ) {
-                Ok(id) => id,
-                Err(e) => return Ok(Err(format!("pipeline: register program: {e:#}"))),
+            let program_registration = crate::driver::ProgramRegistration {
+                program_hash: prog.hash,
+                canonical_bytes: prog.bytes.clone(),
+                sidecar_bytes: prog.sidecar.clone(),
             };
             if bind_timing.is_some() {
                 bind_stages[2] = crate::scheduler::fire_timing_now_us();
@@ -522,7 +516,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 match crate::scheduler::register_channels_bind_classified(
                     0,
                     registration_plans,
-                    program_id,
+                    program_registration,
                     instance.instance_id,
                     channel_ids.clone(),
                     seed_values,

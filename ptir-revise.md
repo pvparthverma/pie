@@ -1263,3 +1263,23 @@ levers for the remaining gate-1 efficiency deficit (~13 %):
 
 Open operator questions (blocking their halves): prefill chunking;
 literal-zero demotions (composition conflicts + jitter remain).
+
+### Iteration 26 — one register+bind control per join (KEPT)
+
+Lever 1 from the iteration-25 queue. The two per-join controls
+merge into `RegisterChannelsBind` (registration → program → bind in
+ONE dispatch, all-or-nothing rollback). Discovery en route: the
+driver REQUIRES the instance's channels registered before the
+program (status −5 otherwise), so program registration rides inside
+the combined control on cache miss (`Option<ProgramRegistration>`;
+the handle keeps the hash cache and passes the cached id in the
+bind plan otherwise). Combined control classified lifecycle/
+pipe-concurrent everywhere the separates were — critically
+including the iteration-23 gather/preview skip sets.
+
+Verdict (interleaved pairs O vs N, fire timing on both): tput
++0.4 %/+1.7 %; bind p50 6.85/6.53 → 5.89/6.33 ms; **bind p95
+21.8/18.9 → 13.5/11.5 ms (−38 % — the turnover convoy tail, as
+attributed)**; straggler_fires 18/22 → 13/11; sha
+`239c2329d59e4645` unchanged; engine lib 308/308. Engine
+`engine-O-bindmerge.so`.

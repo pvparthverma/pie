@@ -114,7 +114,7 @@ pub(crate) fn register_channels(
 pub(crate) fn register_channels_bind_classified(
     driver_idx: DriverId,
     mut plans: Vec<crate::driver::ChannelRegistrationPlan>,
-    program_id: ProgramId,
+    program: ProgramRegistration,
     requested_instance_id: InstanceId,
     channel_ids: Vec<u64>,
     seed_values: Vec<ChannelValue>,
@@ -135,14 +135,14 @@ pub(crate) fn register_channels_bind_classified(
         .collect();
     let bind = InstanceBindingPlan {
         driver_id: driver_idx,
-        program_id,
+        program_id: 0,
         requested_instance_id,
         pacing_wait_id,
         channel_ids,
         seed_values,
         geometry_class,
     };
-    match handle.register_channels_bind(plans, bind) {
+    match handle.register_channels_bind(plans, program, bind) {
         Ok((channels, bound)) => {
             let closer_handle = handle.clone();
             let closer: crate::driver::ChannelCloser =
