@@ -1039,3 +1039,48 @@ Gate-3 remaining: the ITL p99 tail (15–20 ms — cohort churn +
 prefill floods, same causes as gate 5; chunked-prefill policy
 question still with the operator), and turning 2/3 into 3
 consecutive wins once the tail narrows.
+
+### Iterations 18–19 — close-leave demotion fix (KEPT) and gate 4 WON
+
+**Operator directive (2026-07-17)**: ordinary text-completion must
+see ZERO straggler demotions — inferlets submit passes upfront;
+demotions are self-inflicted engine behavior. This resolves the
+join-absorption design question in favor of "never await a pipeline
+that has nothing coming".
+
+**Iteration 18 — leave the quorum at close declaration** (`55ac1dca`,
+engine `engine-J-closeleave.so`). Attribution: single-cohort runs
+show 6–7 straggler fires vs rolling 29 ≈ 4 cohorts × 7 — demotions
+track request completion. After a request's last fire the process
+stayed in the wait-set through its drain/close/teardown tail
+(~3 runahead waves + guest epilogue), holding every wave to the 6 ms
+window. `pipeline_close`/`pipeline_drop` now broadcast a quorum-only
+`LeaveKind::Close` (nothing rejected, not marked departed; implicit
+rejoin on next submit). Verdict: straggler_fires 36/41 → **20/24**
+(~45 % down), solo sha identical (`239c2329d59e4645`), tput
+non-negative (17,429/17,252 vs 17,434/16,926 — standard shape now at
+the campaign's best, ~93 % of vLLM). KEPT. The residual ~20 is the
+JOIN-side window (first pass behind bind/prepare controls while the
+6 ms window runs) — next lever, same directive: do not await a
+pipeline until its first pass is dispatchable.
+
+**Gate 4 first official reading — WON 3/3** (mixed-phase preset,
+alternating 435-prompt/16-out and 34-prompt/128-out, prefix caching
+off both sides; vllm_bench import fix `9dc3b865`):
+
+| rep | pie tput | vLLM tput | pie ITL p50/p99 | vLLM ITL p50/p99 |
+|-----|----------|-----------|------------------|-------------------|
+| 1 | 11,065 | 10,667 | 3.67 / 18.6 ms | 3.71 / 11.5 ms |
+| 2 | 11,074 | 10,670 | 3.59 / 16.2 ms | 3.72 / 11.6 ms |
+| 3 | 11,025 | 10,669 | 3.68 / 14.8 ms | 3.71 / 11.5 ms |
+
+pie +3.4–3.8 % on every run with tight spread; ITL p50 won; the p99
+tail is ~1.4× worse (not a cliff, but the shared gate-3/4/5 tail).
+An earlier rep on engine I (6,749 with a 555 ms stall) did not
+reproduce on J across 3 runs — likely the close-window demotion
+cascade this iteration removed; noted, not further chased.
+
+Scoreboard after 19 iterations: gate 1 ~93 %, gate 2 ≈ gate 1 +
+45 ms cold-join, gate 3 WON (median 103.7 %), gate 4 WON (3/3,
++3.4–3.8 %), gate 5 p50 won / p99 ~1.4–2.5× behind. The p99 tail is
+now THE cross-cutting blocker for gates 3/4/5.
