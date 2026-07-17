@@ -127,129 +127,7 @@ pub(crate) struct PendingRequest {
     /// back through `on_request_dropped` ONLY when this is set — a fire
     /// cancelled before its copy retires never had one (RV-20).
     pub(crate) credit_published: bool,
-    /// Engine-side fire chain membership (iteration 57). `Some` marks this
-    /// request as one link of a `submit-chain(count)`: the dispatch that
-    /// posts it spawns the next link (same plan, fresh native completion),
-    /// and the shared state resolves the guest's completion when the last
-    /// link commits — or fails it when any link fails.
-    pub(crate) chain: Option<Arc<FireChain>>,
-    /// Whether this link already attempted its successor spawn — a RETRY
-    /// re-post must not spawn again (the chain's spawn budget caps the
-    /// total, but one spawn per link keeps the in-flight shape at the
-    /// scheduler's depth instead of ballooning on retries).
-    pub(super) chain_spawned: bool,
     pub(super) timing: Option<FireTimingState>,
-}
-
-/// Shared state of an engine-side fire chain (`forward-pass.submit-chain`).
-/// One guest submit materializes as `count` consecutive re-armed fires of
-/// the same launch plan — valid because the chain surface is restricted to
-/// device-loop-carried passes whose consecutive fires are structurally
-/// identical (device-side position cursor, channel-fed tokens, containment
-/// bounds already spanning the chain extent). Links pace themselves through
-/// device channel backpressure (the RETRY outcome), never the guest.
-pub(crate) struct FireChain {
-    /// Links not yet spawned. Decremented at each dispatch-time spawn; the
-    /// spawn happens when a link POSTS, so the successor is queued (and its
-    /// quorum credit published) while its predecessor executes — that is
-    /// what makes the pipelining structural instead of a host-chain race.
-    spawns_left: AtomicU64,
-    /// Whether the chain's end was already declared to the quorum (the
-    /// wait-set leave below fires exactly once per chain).
-    ended: AtomicBool,
-    /// Links that have not committed yet. The last commit resolves `guest`.
-    commits_left: AtomicU64,
-    /// The guest-facing completion from `forward-pass.submit-chain`. Its
-    /// terminal cell is never handed to the driver; it settles purely from
-    /// this bookkeeping (success at the last link commit, failure recorded
-    /// below or — for reject paths that only see the link — via `Drop`).
-    guest: WorkItemCompletion,
-    /// First recorded link failure, used as the guest-facing message.
-    failure: Mutex<Option<String>>,
-}
-
-impl FireChain {
-    fn new(count: u32, guest: WorkItemCompletion) -> Self {
-        Self {
-            spawns_left: AtomicU64::new(u64::from(count).saturating_sub(1)),
-            ended: AtomicBool::new(false),
-            commits_left: AtomicU64::new(u64::from(count)),
-            guest,
-            failure: Mutex::new(None),
-        }
-    }
-
-    /// First observer of "no successor will ever spawn" (last link posted,
-    /// or the chain died). Returns true exactly once.
-    fn declare_ended(&self) -> bool {
-        !self.ended.swap(true, Ordering::AcqRel)
-    }
-
-    /// Claim the right to spawn the next link. Stops early when the guest
-    /// requested cancellation (pipeline close/kill): in-flight links retire
-    /// normally, no new ones spawn, and `Drop` settles the guest.
-    fn claim_spawn(&self) -> bool {
-        if self.guest.cancel_requested() {
-            self.record_failure("fire chain cancelled");
-            return false;
-        }
-        self.spawns_left
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
-                left.checked_sub(1)
-            })
-            .is_ok()
-    }
-
-    fn cancel_requested(&self) -> bool {
-        self.guest.cancel_requested()
-    }
-
-    /// Record a link failure. Spawning stops (the chain is dead) and the
-    /// guest completion fails immediately — `take`/`read` surface it as the
-    /// pass poison exactly like a failed lone fire.
-    fn record_failure(&self, message: impl Into<String>) {
-        let message = message.into();
-        self.spawns_left.store(0, Ordering::Release);
-        let first = {
-            let mut slot = self.failure.lock().unwrap();
-            if slot.is_none() {
-                *slot = Some(message.clone());
-                true
-            } else {
-                false
-            }
-        };
-        if first {
-            self.guest.reject(format!("fire chain failed: {message}"));
-        }
-    }
-
-    /// A link committed. The last one resolves the guest completion.
-    fn record_commit(&self) {
-        if self.commits_left.fetch_sub(1, Ordering::AcqRel) == 1
-            && self.failure.lock().unwrap().is_none()
-        {
-            self.guest.resolve_unsubmitted();
-        }
-    }
-}
-
-impl Drop for FireChain {
-    fn drop(&mut self) {
-        // Backstop for reject paths that only touch the link's completion
-        // (queued-link rejection at dispatch, pipeline terminate, scheduler
-        // shutdown): when the last link's request drops without the chain
-        // having completed, the guest must not hang.
-        if self.commits_left.load(Ordering::Acquire) != 0 && !self.guest.is_settled() {
-            let message = self
-                .failure
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_else(|| "a chained fire was rejected before the chain completed".into());
-            self.guest.reject(format!("fire chain failed: {message}"));
-        }
-    }
 }
 
 type PreparationLane = (Option<ProcessId>, Option<u64>, u64);
@@ -328,8 +206,6 @@ impl PendingRequest {
             retry_classifier,
             preparation_retries: 0,
             credit_published: false,
-            chain: None,
-            chain_spawned: false,
             timing: super::fire_timing_enabled().then(FireTimingState::new),
         }
     }
@@ -1506,7 +1382,6 @@ impl SchedulerHandle {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub fn submit_deferred(
         &self,
         request: crate::driver::LaunchPlan,
@@ -1517,26 +1392,22 @@ impl SchedulerHandle {
         prelaunch_state_copy: Option<StateCopyPlan>,
         preparation: LaunchPreparation,
         retry_classifier: Option<RetryClassifier>,
-        chain: Option<(u32, WorkItemCompletion)>,
     ) -> Result<()> {
-        let mut pending = PendingRequest::direct(
-            request,
-            instance_id,
-            completion,
-            0,
-            pipeline_id,
-            preparation_order_key,
-            false,
-            None,
-            prelaunch_state_copy,
-            Some(preparation),
-            retry_classifier,
-        );
-        if let Some((count, guest)) = chain {
-            debug_assert!(count > 1, "chains of one are plain submits");
-            pending.chain = Some(Arc::new(FireChain::new(count, guest)));
-        }
-        self.send(SchedulerItem::Launch { pending })
+        self.send(SchedulerItem::Launch {
+            pending: PendingRequest::direct(
+                request,
+                instance_id,
+                completion,
+                0,
+                pipeline_id,
+                preparation_order_key,
+                false,
+                None,
+                prelaunch_state_copy,
+                Some(preparation),
+                retry_classifier,
+            ),
+        })
     }
 
     pub(crate) fn nudge(&self) -> Result<()> {
@@ -1900,7 +1771,6 @@ impl BatchScheduler {
                 &stats,
                 &mut policy,
                 stopping,
-                &departed_pipelines,
             );
             progress |= dispatched;
             if stopping
@@ -2944,7 +2814,6 @@ impl BatchScheduler {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_ready_items(
         driver_lane: &DriverLane,
         lane_inflight: &mut u64,
@@ -2962,7 +2831,6 @@ impl BatchScheduler {
         stats: &Arc<SchedulerStats>,
         policy: &mut quorum::WaitAllPolicy,
         stopping: bool,
-        departed_pipelines: &HashSet<ProcessId>,
     ) -> (bool, Option<Duration>) {
         let mut progress = false;
         let mut wait_hint = None;
@@ -3146,7 +3014,6 @@ impl BatchScheduler {
                             limits,
                             stats,
                             policy,
-                            departed_pipelines,
                         )
                     );
                     // Only a batch that actually reached `in_flight_launches`
@@ -3473,7 +3340,6 @@ impl BatchScheduler {
         driver_lane.post(LaneRequest::Control { token, item });
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_launch_batch(
         driver_lane: &DriverLane,
         lane_inflight: &mut u64,
@@ -3485,7 +3351,6 @@ impl BatchScheduler {
         limits: SchedulerLimits,
         stats: &Arc<SchedulerStats>,
         policy: &mut quorum::WaitAllPolicy,
-        departed_pipelines: &HashSet<ProcessId>,
     ) -> bool {
         let mut batch = BatchAccumulator::new(limits, page_size);
         let mut grouping = LaunchGrouping::default();
@@ -3695,100 +3560,6 @@ impl BatchScheduler {
             token,
             submission: LaneLaunch(submission),
         });
-
-        // Engine-side fire chains (iteration 57): a posted link spawns its
-        // successor NOW — queued and credited while the predecessor
-        // executes — so the next wave always has the chain's fire in hand
-        // (structural pipelining; the guest is off the per-fire path). The
-        // successor is an ordinary launch: same plan (the containment
-        // envelope and KV translation span the whole chain by
-        // construction), fresh native completion leased on the instance's
-        // wait slots, no preparation or pre-launch copies (link 1's
-        // dispatch preparation covered the chain extent).
-        let posted = in_flight_launches
-            .back_mut()
-            .expect("posted batch is present");
-        let mut successors = Vec::new();
-        for request in posted.requests.iter_mut() {
-            let Some(chain) = request.chain.as_ref() else {
-                continue;
-            };
-            if std::mem::replace(&mut request.chain_spawned, true) {
-                continue;
-            }
-            if !chain.claim_spawn() {
-                // No successor will ever spawn (last link just posted, or
-                // the chain died): this pipeline cannot publish another
-                // credit from this chain, so awaiting it would make every
-                // wave window-wait on a known-silent pipeline until the
-                // guest drains and closes (the measured prefix wave
-                // thinning). Declare the end with the Close-leave — the
-                // quorum-only leave with implicit rejoin on the pipeline's
-                // next submission.
-                if chain.declare_ended()
-                    && let Some(pid) = request.pipeline_id
-                {
-                    policy.on_pipeline_leave(pid);
-                }
-                continue;
-            }
-            let Some(instance) = instances.get(&request.instance_id) else {
-                chain.record_failure(format!(
-                    "instance {} closed mid-chain",
-                    request.instance_id
-                ));
-                continue;
-            };
-            let completion =
-                crate::driver::instance::BoundWaitSlots::reserve_completion(&instance.wait_slots);
-            let mut plan = request.request.clone();
-            // Channel tickets are monotonic per-fire sequence numbers, +1
-            // per consumed/published cell per fire; the submit reserved the
-            // whole chain's range on the host mirror, so the successor's
-            // expectations are exactly the predecessor's advanced by one.
-            for head in plan.channel_expected_head.iter_mut() {
-                if *head != crate::driver::command::CHANNEL_TICKET_NONE {
-                    *head += 1;
-                }
-            }
-            for tail in plan.channel_expected_tail.iter_mut() {
-                if *tail != crate::driver::command::CHANNEL_TICKET_NONE {
-                    *tail += 1;
-                }
-            }
-            let mut successor = PendingRequest::direct(
-                plan,
-                request.instance_id,
-                completion,
-                request.last_page_len,
-                request.pipeline_id,
-                request.preparation_order_key,
-                false,
-                None,
-                None,
-                None,
-                request.retry_classifier.clone(),
-            );
-            successor.chain = Some(Arc::clone(chain));
-            successors.push(successor);
-        }
-        for mut successor in successors {
-            // Same credit/ghost-guard pattern as the RETRY re-arm (RV-20).
-            policy.on_pipeline_request(successor.pipeline_id, Instant::now());
-            successor.credit_published = true;
-            if let Some(pid) = successor
-                .pipeline_id
-                .filter(|pid| departed_pipelines.contains(pid))
-            {
-                policy.on_pipeline_leave(pid);
-            }
-            if let Some(timing) = successor.timing.as_mut() {
-                let now = super::fire_timing_now_us();
-                timing.enqueued_us = Some(now);
-                timing.ready_us = Some(now);
-            }
-            Self::queue_attempt(pending, successor, QueueEnd::Back);
-        }
         true
     }
 
@@ -3851,9 +3622,6 @@ impl BatchScheduler {
                 }
                 let message = format!("direct launch rejected: {message}");
                 for request in &retired.requests {
-                    if let Some(chain) = request.chain.as_ref() {
-                        chain.record_failure(message.clone());
-                    }
                     request.completion.reject_unsubmitted(message.clone());
                 }
                 progress = true;
@@ -3871,17 +3639,9 @@ impl BatchScheduler {
                         match request.completion.resolve_from_terminal() {
                             Ok(WorkItemAttemptOutcome::Committed) => {
                                 outcomes.push("committed");
-                                if let Some(chain) = request.chain.as_ref() {
-                                    chain.record_commit();
-                                }
                             }
                             Ok(WorkItemAttemptOutcome::Failed) => {
                                 outcomes.push("failed");
-                                if let Some(chain) = request.chain.as_ref() {
-                                    chain.record_failure(
-                                        "a chained fire published a Failed terminal outcome",
-                                    );
-                                }
                             }
                             Ok(WorkItemAttemptOutcome::Retry) => {
                                 outcomes.push("retry");
@@ -3889,46 +3649,31 @@ impl BatchScheduler {
                                 if let Some(timing) = request.timing.as_mut() {
                                     timing.ready_us = None;
                                 }
-                                // A cancelled chain stops its retrying links
-                                // too: the guest completion is the cancel
-                                // surface (pipeline close/kill), the links
-                                // are engine-internal.
-                                let chain_cancelled = request
-                                    .chain
+                                if request.completion.cancel_requested() {
+                                    request
+                                        .completion
+                                        .reject("logical fire cancelled after native attempt");
+                                } else if stopping {
+                                    request
+                                        .completion
+                                        .reject("scheduler shutdown interrupted a retrying fire");
+                                } else if !request.retry_eligible() {
+                                    request.completion.reject(
+                                        "driver requested RETRY for an RS-carrying, retry-ineligible fire",
+                                    );
+                                } else if let Some(reason) = request
+                                    .retry_classifier
                                     .as_ref()
-                                    .is_some_and(|chain| chain.cancel_requested());
-                                let rejection =
-                                    if request.completion.cancel_requested() || chain_cancelled {
-                                        Some("logical fire cancelled after native attempt".to_string())
-                                    } else if stopping {
-                                        Some("scheduler shutdown interrupted a retrying fire"
-                                            .to_string())
-                                    } else if !request.retry_eligible() {
-                                        Some(
-                                            "driver requested RETRY for an RS-carrying, retry-ineligible fire"
-                                                .to_string(),
-                                        )
-                                    } else if let Some(reason) = request
-                                        .retry_classifier
-                                        .as_ref()
-                                        .and_then(|classify| classify())
-                                    {
-                                        Some(format!(
-                                            "driver requested RETRY for a permanent channel condition: {reason}"
-                                        ))
-                                    } else if request.retry_count > max_fire_retries() {
-                                        Some(format!(
-                                            "fire exceeded retry limit {}",
-                                            max_fire_retries()
-                                        ))
-                                    } else {
-                                        None
-                                    };
-                                if let Some(message) = rejection {
-                                    if let Some(chain) = request.chain.as_ref() {
-                                        chain.record_failure(message.clone());
-                                    }
-                                    request.completion.reject(message);
+                                    .and_then(|classify| classify())
+                                {
+                                    request.completion.reject(format!(
+                                        "driver requested RETRY for a permanent channel condition: {reason}"
+                                    ));
+                                } else if request.retry_count > max_fire_retries() {
+                                    request.completion.reject(format!(
+                                        "fire exceeded retry limit {}",
+                                        max_fire_retries()
+                                    ));
                                 } else {
                                     if request.retry_count == retry_warn_at() {
                                         tracing::warn!(
@@ -3968,11 +3713,6 @@ impl BatchScheduler {
                             }
                             Err(err) => {
                                 outcomes.push("settlement_error");
-                                if let Some(chain) = request.chain.as_ref() {
-                                    chain.record_failure(format!(
-                                        "chained fire terminal settlement failed: {err}"
-                                    ));
-                                }
                                 tracing::warn!(
                                     instance_id = request.instance_id,
                                     ?err,
@@ -4025,13 +3765,9 @@ impl BatchScheduler {
                     }
                     tracing::warn!(?err, "direct launch completion closed before callback");
                     for request in &retired.requests {
-                        let message = format!(
+                        request.completion.reject(format!(
                             "direct launch batch callback closed before terminal settlement: {err:#}"
-                        );
-                        if let Some(chain) = request.chain.as_ref() {
-                            chain.record_failure(message.clone());
-                        }
-                        request.completion.reject(message);
+                        ));
                         if let Some(instance) = instances.get(&request.instance_id) {
                             instance.wait_slots.close();
                         }
@@ -4593,7 +4329,6 @@ mod tests {
             &stats,
             &mut policy,
             false,
-            &HashSet::new(),
         )
         .0
     }
@@ -5277,7 +5012,7 @@ mod tests {
             })
         });
         let classifier: crate::scheduler::RetryClassifier =
-            Arc::new(|| Some("writer endpoint closed".to_string()));
+            Box::new(|| Some("writer endpoint closed".to_string()));
         let completion = bound.reserve_completion();
         crate::scheduler::submit_async_deferred(
             dummy_launch(),
@@ -5302,112 +5037,6 @@ mod tests {
                 .filter(|entry| entry.as_str() == "launch")
                 .count(),
             1
-        );
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn chained_fire_re_arms_successors_and_resolves_guest_at_last_commit()
-    -> anyhow::Result<()> {
-        let operation_log = Arc::new(Mutex::new(Vec::new()));
-        let (driver_id, _scheduler, bound, endpoints) =
-            setup_scheduler_with_options(DummyDriverOptions {
-                operation_log: Some(operation_log.clone()),
-                ..DummyDriverOptions::default()
-            })
-            .await?;
-        let preparation: crate::scheduler::LaunchPreparation = Box::new(|_| {
-            Ok(crate::scheduler::PreparedLaunch {
-                last_page_len: 0,
-                kv_translation_version: 0,
-                copy_src: Vec::new(),
-                copy_dst: Vec::new(),
-            })
-        });
-        // The test program is loop-carried (channel 0 self-feeds; channel 1
-        // is the host-reader out channel, capacity 2): a chain of 2 commits
-        // with no host takes — like the real decode, the guest is off the
-        // per-fire path entirely. The plan's tickets are the FIRST link's;
-        // the scheduler must advance them per re-armed link or the dummy
-        // driver would refuse to commit the successor.
-        let mut plan = dummy_launch();
-        plan.channel_expected_head = vec![0, crate::driver::command::CHANNEL_TICKET_NONE];
-        plan.channel_expected_tail = vec![1, 0];
-        let link = bound.reserve_completion();
-        let guest = bound.reserve_completion();
-        crate::scheduler::submit_async_deferred_with_rs_copy(
-            plan,
-            driver_id,
-            bound.instance_id,
-            Some(ProcessId::new_v4()),
-            None,
-            link,
-            preparation,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Some((2, guest.clone())),
-        )?;
-
-        timeout(Duration::from_secs(5), guest).await??;
-        assert_eq!(
-            operation_log
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|entry| entry.as_str() == "launch")
-                .count(),
-            2,
-            "the engine re-arms exactly `count` fires, no guest involvement"
-        );
-        let binding = endpoints[1].registered().binding;
-        let tail = unsafe {
-            (&*((binding.word_base as *const std::sync::atomic::AtomicU64)
-                .add(binding.tail_word_index as usize)))
-                .load(Ordering::Acquire)
-        };
-        assert_eq!(tail, 2, "both links published their out-channel cells");
-        Ok(())
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn chain_link_failure_fails_the_guest_completion() -> anyhow::Result<()> {
-        let (driver_id, _scheduler, bound, _endpoints) =
-            setup_scheduler_with_options(DummyDriverOptions {
-                fail_launches_after_accept: true,
-                ..DummyDriverOptions::default()
-            })
-            .await?;
-        let preparation: crate::scheduler::LaunchPreparation = Box::new(|_| {
-            Ok(crate::scheduler::PreparedLaunch {
-                last_page_len: 0,
-                kv_translation_version: 0,
-                copy_src: Vec::new(),
-                copy_dst: Vec::new(),
-            })
-        });
-        let link = bound.reserve_completion();
-        let guest = bound.reserve_completion();
-        crate::scheduler::submit_async_deferred_with_rs_copy(
-            dummy_launch(),
-            driver_id,
-            bound.instance_id,
-            Some(ProcessId::new_v4()),
-            None,
-            link,
-            preparation,
-            None,
-            Vec::new(),
-            Vec::new(),
-            Some((3, guest.clone())),
-        )?;
-
-        let error = timeout(Duration::from_secs(5), guest)
-            .await?
-            .expect_err("a failed link must fail the whole chain");
-        assert!(
-            error.to_string().contains("fire chain failed"),
-            "unexpected error: {error:#}"
         );
         Ok(())
     }
@@ -6367,7 +5996,6 @@ mod tests {
             &stats,
             &mut policy,
             false,
-            &HashSet::new(),
         );
         assert!(progress);
         assert!(
@@ -7198,7 +6826,6 @@ mod tests {
             limits,
             &stats,
             &mut policy,
-            &HashSet::new(),
         ));
 
         assert!(pending.is_empty());

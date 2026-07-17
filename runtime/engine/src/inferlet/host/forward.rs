@@ -739,22 +739,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
     ) -> Anyhow<Result<(), String>> {
         crate::inferlet::process::ensure_execution_admitted(self).await;
         crate::inferlet::process::preemption::contention_gate(self).await?;
-        crate::pipeline::fire::submit_pass(self, on, this, 1).await
-    }
-
-    /// `count` consecutive fires as one engine-side chain: the scheduler
-    /// re-arms each successor at dispatch (the guest is off the per-fire
-    /// path); results flow through the pass's channels as usual. Restricted
-    /// to device-loop-carried decode-envelope passes — `submit_pass`
-    /// validates and reserves the chain's whole extent up front.
-    async fn submit_chain(
-        &mut self,
-        this: Resource<ForwardPass>,
-        on: Resource<crate::pipeline::Pipeline>,
-        count: u32,
-    ) -> Anyhow<Result<(), String>> {
-        crate::inferlet::process::ensure_execution_admitted(self).await;
-        crate::inferlet::process::preemption::contention_gate(self).await?;
-        crate::pipeline::fire::submit_pass(self, on, this, count).await
+        crate::pipeline::fire::submit_pass(self, on, this).await
     }
 }

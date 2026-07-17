@@ -119,21 +119,5 @@ interface forward {
         /// `take`/`read` with the fire's error) and fails the pass — further
         /// submits of it error with the root cause.
         submit: func(on: borrow<pipeline>) -> result<_, error>;
-
-        /// Submit this pass on `on` as a chain of `count` consecutive fires.
-        /// Semantically identical to calling `submit` `count` times, but the
-        /// engine re-arms each successor fire itself when the predecessor
-        /// commits — the guest is not on the per-fire critical path. Pacing is
-        /// the channels': a fire that cannot advance (a full host-reader cell
-        /// not yet taken) waits device-side exactly as a lone submit would, so
-        /// a chain never outruns the guest's `take` loop by more than the
-        /// channel capacities allow.
-        ///
-        /// `count` must be >= 1 (`submit-chain(p, 1)` IS `submit(p)`). The
-        /// result covers preparation/enqueue of the FIRST fire only; failure
-        /// of any later fire in the chain poisons the pass's host-reader
-        /// channels and cancels the chain's remaining fires, surfacing at
-        /// `take`/`read` exactly like a failed lone fire.
-        submit-chain: func(on: borrow<pipeline>, count: u32) -> result<_, error>;
     }
 }

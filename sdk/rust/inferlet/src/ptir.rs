@@ -1011,19 +1011,6 @@ impl<'a> ForwardPass<'a> {
         bound.submit(&on.wit)
     }
 
-    /// `submit_n(&pipeline, count)` — enqueue `count` consecutive fires of
-    /// this pass as ONE engine-side chain: the engine re-arms each successor
-    /// itself, so the guest is off the per-fire critical path and only
-    /// consumes results (`take` on the pass's out channels). Requires a
-    /// device-loop-carried pass (device-side cursor, channel-fed tokens);
-    /// the engine validates and errors loudly otherwise. Channel capacities
-    /// pace the chain device-side. A mid-chain failure poisons the pass's
-    /// host-reader channels exactly like a failed lone fire.
-    pub fn submit_n(&self, on: &Pipeline, count: u32) -> Result<(), String> {
-        let bound = self.bound()?;
-        bound.submit_chain(&on.wit, count)
-    }
-
     /// Lower + bind, memoized. Traces the stage closures once into the canonical
     /// container, orders the WIT channel handles by the builder↔bridge contract,
     /// and calls `forward-pass.new` (bind errors surface here as the validator's

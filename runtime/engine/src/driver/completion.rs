@@ -737,15 +737,6 @@ impl WorkItemCompletion {
         self.state.resolve_failure(message);
     }
 
-    /// Resolve success for a completion whose terminal cell was never handed
-    /// to the driver (a fire chain's guest-facing completion: the chain's
-    /// links each carry their own native completion, and this one settles
-    /// from chain bookkeeping when the last link commits).
-    pub(crate) fn resolve_unsubmitted(&self) {
-        self.state.mark_native_retired();
-        self.state.resolve_success();
-    }
-
     pub(crate) fn request_cancel(&self) {
         self.state.request_cancel();
     }

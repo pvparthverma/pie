@@ -336,10 +336,7 @@ pub type LaunchPreparation = Box<
         + Send,
 >;
 
-// Arc, not Box: every link of an engine-side fire chain shares its
-// submitter's classifier (a chained refire can hit the same transient/
-// permanent channel conditions as the fire it re-arms).
-pub type RetryClassifier = std::sync::Arc<dyn Fn() -> Option<String> + Send + Sync>;
+pub type RetryClassifier = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
 fn rs_state_copy_plan(
     src_slots: Vec<u32>,
@@ -411,16 +408,9 @@ pub fn submit_async_deferred(
         None,
         preparation,
         retry_classifier,
-        None,
     )
 }
 
-/// `chain = Some((count, guest_completion))` submits an engine-side fire
-/// chain: the scheduler re-arms `count` consecutive fires of this plan
-/// (`completion` is the FIRST link's native completion) and resolves
-/// `guest_completion` when the last link commits, or fails it when any
-/// link fails. Only valid for device-loop-carried plans whose consecutive
-/// fires are structurally identical (the submit path validates this).
 #[allow(clippy::too_many_arguments)]
 pub fn submit_async_deferred_with_rs_copy(
     request: crate::driver::LaunchPlan,
@@ -433,7 +423,6 @@ pub fn submit_async_deferred_with_rs_copy(
     retry_classifier: Option<RetryClassifier>,
     rs_copy_src: Vec<u32>,
     rs_copy_dst: Vec<u32>,
-    chain: Option<(u32, crate::driver::WorkItemCompletion)>,
 ) -> Result<()> {
     scheduler_handle(driver_idx)?.submit_deferred(
         request,
@@ -444,7 +433,6 @@ pub fn submit_async_deferred_with_rs_copy(
         rs_state_copy_plan(rs_copy_src, rs_copy_dst)?,
         preparation,
         retry_classifier,
-        chain,
     )
 }
 
