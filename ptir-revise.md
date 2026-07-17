@@ -2225,16 +2225,29 @@ Floor arithmetic: graph 2,370 + gap-work ~180 → cadence ~2.55 ms →
 work folds away and pipelining holds. Gate 1 is winnable on this
 architecture.
 
-Derived roadmap (expected value order):
-1. **Fold the channel-machinery kernels + epilogue into the wave's
-   graph** (up to ~180 µs/wave ≈ 7 % of cadence). Reuse-safety
-   sketch honoring the operator's constraint: the lane tables
-   already live at persistent addresses and upload per wave — move
-   the lane COUNTS into a device-read header and pad launch grids
-   to the lattice (the same padding discipline the decode graph
-   already uses), and the kernels become shape-invariant graph
-   nodes; no per-wave capture, no reuse fragmentation.
-2. Argmax roofline (35 → 19 µs) rides item 1's epilogue work.
+Derived roadmap (expected value order), REFINED after reading the
+graph-capture architecture (forward_graph.hpp constraints 1–3):
+1. **Fold the channel-machinery kernels into the decode graph via
+   graph-exec param updates** (~45 µs kernel + ~50 µs launch
+   overhead ≈ 3.7 % of cadence). Two constraints discovered and
+   their principled resolutions:
+   - The lane tables live in ROTATING pinned staging arenas
+     (kUploadStagingDepth slots — the rotation IS the
+     enqueue-ahead correctness mechanism), so fixed-pointer capture
+     is out. Resolution: capture the machinery kernels as graph
+     nodes once, then per replay update their pointer params with
+     `cudaGraphExecKernelNodeSetParams` (µs-cheap, no recapture) —
+     rotation preserved, ~13 launches collapse into the graph
+     launch plus 4–5 param updates.
+   - Launch grids vary with lane count. Resolution: device-read
+     counts + lattice-padded grids (the padding discipline the
+     decode graph already uses).
+2. **The EPILOGUE fused kernels stay OUT of the graph**: folding
+   them would key the graph on the wave's fused-region set =
+   program identity in a cache key — a forbidden pattern (and
+   exactly the reuse fragmentation the operator's constraint
+   names). The argmax roofline (35 → 19 µs) proceeds as plain
+   kernel work instead.
 3. Tail pipelining (mean-gap − p50-gap ≈ 300 µs/wave): the
    wake-burst contention item — lane reply batching or a
    graph-side wait primitive (enqueue N+1's graph gated on a device
