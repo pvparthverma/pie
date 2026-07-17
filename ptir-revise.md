@@ -1406,3 +1406,28 @@ correctness of the scheduler's behavior surface, exactly what the
 operator directive demanded); sha unchanged; engine lib 308/308.
 Engine `engine-S4-final.so`. The remaining ~1 is a genuinely idle
 pipeline (end-of-request teardown outlier) — the honest floor.
+
+### Iteration 30 — five-gate checkpoint at HEAD (engine S4, post-demotion-arc)
+
+Three interleaved pairs per shape, one batch, timing on both engines:
+
+| gate / shape | pie (3 runs) | vLLM (3 runs) | verdict |
+|---|---|---|---|
+| 1: standard tput | 16,028 / 16,467 / 16,559 | 18,762 / 18,821 / 18,761 | **87.8 %** median |
+| 2: TTFT p95 (std) | 1,524–1,543 ms | 1,284–1,293 ms | 1.19× (tracks tput) |
+| 3: prefix tput | 13,436 / 13,694 / 13,254 | 13,557 / 13,562 / 13,546 | **99.1 % — parity**, 1/3 wins |
+| 4: mixed tput | 11,376 / 11,419 / 11,348 | 10,673 / 10,688 / 10,681 | **+6.4 %, 3/3 WINS** |
+| 5: ITL p50 (std) | 3.01–3.07 ms | 3.19–3.20 ms | pie WINS |
+| 5: ITL p99 (std) | 12.3–13.2 ms | 4.9–6.0 ms | ~2.3× behind |
+
+Notes: gate 4 is now 6/6 wins across two checkpoints — solid. Gate 3
+oscillates 99–104 % across batches (parity; "wins must show" needs
+the tail/efficiency work to stabilize it above 100 — pie wins prefix
+ITL p50 by 21 %). The demotion arc did not move gate-1/5 aggregates
+(the punished pipelines were re-awaited within a wave anyway — the
+arc's value is the scheduler's behavior surface, now honest). The
+ITL p99 tail (~12 ms) and the tput gap share the two known blocked
+causes: lane-vacuum + prefill floods → the chunked-prefill operator
+decision; and the closed-cohort benchmark shape note. Remaining
+unilateral engine item: per-lane device-composed generalization
+(mixed-wave resolve ~2 ms — worth ~1 ms of tail, small).
