@@ -1599,3 +1599,37 @@ convergence the window exists to absorb, (2) composer-declared
 policy deferrals (chunk budget), (3) rare physical geometry
 conflicts absent from this workload. sha unchanged; 308/308.
 Engine `engine-Y-synthesis.so` (installed).
+
+### Iteration 38 — operator design review: the final scheduler model
+
+Three rulings, each simplifying the design further:
+
+1. **Submission = presence.** A pipeline that has SUBMITTED its pass
+   is present — even mid-preparation. The barrier never leaves it
+   behind; engine-side prepare slowness must surface as wave latency
+   (pressure to fix convoys), never as someone else's "straggling".
+   The wave window + idle demotion apply to exactly ONE class:
+   silent guests (could submit, haven't, for a full window) — the
+   malicious/dead-inferlet fallback, not a scheduling feature.
+   Standard/mixed already behave this way (0/0); prefix's 128
+   residual demotions are the violation (engine punishing pipelines
+   for its own prepare convoy).
+2. **Real chunked prefill: split the PASS, not the schedule.** One
+   large prefill becomes consecutive continuation sub-passes at the
+   fire layer (graft-trim machinery + same-instance ordering already
+   exist; intermediate chunks sample nothing, final chunk samples).
+   The quorum is untouched — no deferred class, no budget coupling;
+   the deferral machinery deletes itself. Budget survives only as
+   chunk size.
+3. **Dense device masks are co-batchable.** Wire-geometry masked
+   fires already co-batch (per-row predication); the composed path's
+   solo rule is a v1 plumbing gap, not physics. Per-lane mask
+   references through composition remove it (same frontier as the
+   iteration-15 per-lane generalization).
+
+Work items in dependency order: (a) submission-stamped presence
+(small; prefix → 0 expected); (b) pass-splitting chunking replacing
+budget-deferral (medium; deletes iteration-35/37 machinery);
+(c) per-lane mask composition (larger, driver). End-state: cohort =
+batch always, window = anti-hang fallback only, zero stragglers by
+construction on every shape.
