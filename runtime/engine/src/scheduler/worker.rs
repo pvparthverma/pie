@@ -30,6 +30,11 @@ pub(crate) enum FireClause {
 pub(crate) enum LeaveKind {
     Terminate,
     Suspend,
+    /// A pipeline declared close (no further submissions). Quorum-only: the
+    /// wave barrier stops awaiting the pid immediately — its in-flight and
+    /// queued fires ride as untracked, and the next submission rejoins
+    /// implicitly. Unlike Terminate, nothing is rejected or marked departed.
+    Close,
 }
 
 /// A pipeline left the fleet (cancel / kill / exit / TASK-A terminate /
@@ -1367,7 +1372,12 @@ impl BatchScheduler {
             // control ops or launches.
             SchedulerItem::PipelineLeave(pid, kind) => {
                 policy.on_pipeline_leave(pid);
-                departed_pipelines.insert(pid);
+                // Close is a quorum-only leave: the pipeline's remaining
+                // fires retire normally (not departed, nothing rejected) and
+                // a later submission rejoins the wait-set implicitly.
+                if kind != LeaveKind::Close {
+                    departed_pipelines.insert(pid);
+                }
                 if kind == LeaveKind::Terminate {
                     frozen_pipelines.remove(&pid);
                     let protected = in_flight_control

@@ -1247,6 +1247,16 @@ pub async fn copy_into_inner<C: FireContext>(
 }
 
 pub async fn pipeline_close<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>) -> Anyhow<()> {
+    // Close declares "no further submissions": the wave barrier must stop
+    // awaiting this process NOW — not at process exit — or every completing
+    // request holds the quorum through its drain/teardown tail and gets
+    // demoted as a straggler (a normal-workload demotion the scheduler
+    // bans). Quorum-only leave; a later pipeline's submission rejoins
+    // implicitly.
+    crate::scheduler::worker::notify_pipeline_leave(
+        ctx.process_id(),
+        crate::scheduler::worker::LeaveKind::Close,
+    );
     // Signal no further submissions: drain the pipeline's in-flight FIFO so
     // its fires' prepared KV/RS writes (snapshot pins) finalize before the
     // pipeline goes away (the pin-safety drain follows the FIFO — W3.1).
@@ -1272,6 +1282,13 @@ pub async fn pipeline_close<C: FireContext>(ctx: &mut C, this: Resource<Pipeline
 }
 
 pub async fn pipeline_drop<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>) -> Anyhow<()> {
+    // Same quorum-only leave as `pipeline_close` — a dropped pipeline
+    // submits nothing further either (idempotent with the terminate-path
+    // leave when this runs during process teardown).
+    crate::scheduler::worker::notify_pipeline_leave(
+        ctx.process_id(),
+        crate::scheduler::worker::LeaveKind::Close,
+    );
     // Drain the pipeline's in-flight FIFO before releasing it: each fire
     // holds a prepared KV/RS write (snapshot pins, pending slots) and the
     // GPU may still be writing — await + finalize, never abandon
