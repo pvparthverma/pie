@@ -236,6 +236,16 @@ pub(crate) async fn ensure_execution_admitted(ctx: &mut ProcessCtx) {
         None => None,
     };
     ctx.admit_execution(permit, duration_us(started.elapsed()));
+    if crate::scheduler::fire_timing_enabled() {
+        crate::scheduler::fire_timing_write(&serde_json::json!({
+            "schema": 1,
+            "source": "runtime",
+            "event": "process_admitted",
+            "process_id": ctx.id(),
+            "admitted_us": crate::scheduler::fire_timing_now_us(),
+            "admission_wait_us": ctx.admission_wait_us(),
+        }));
+    }
 }
 
 /// Spawn a new process and register it in the global registry.
@@ -489,6 +499,8 @@ impl Process {
         // executes. The REAL concurrency permit is acquired lazily by
         // `ensure_execution_admitted` at the first per-instance driver or
         // pooled-resource operation, and held for the rest of the run.
+        let launch_timing =
+            crate::scheduler::fire_timing_enabled().then(crate::scheduler::fire_timing_now_us);
         let prewarm_permit = match PREWARM_ADMISSION.get().and_then(|s| s.as_ref()) {
             Some(sem) => Some(
                 Arc::clone(sem)
@@ -498,6 +510,17 @@ impl Process {
             ),
             None => None,
         };
+        if let Some(launched_us) = launch_timing {
+            let acquired_us = crate::scheduler::fire_timing_now_us();
+            crate::scheduler::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "runtime",
+                "event": "process_launch",
+                "process_id": process_id,
+                "launched_us": launched_us,
+                "prewarm_wait_us": acquired_us.saturating_sub(launched_us),
+            }));
+        }
         let mut admission_wait_us = 0u64;
         let mut instantiate_us = 0u64;
         let context_register_us = 0u64;

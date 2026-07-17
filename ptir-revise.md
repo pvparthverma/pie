@@ -3431,3 +3431,52 @@ median 26,884 = **80.8%**; campaign-best peak 27,525 (iteration 74) =
 **82.7%**; pie steady-state 34.4–35.8k remains above vLLM's whole-run
 33.3k (pie's whole-run deficit is the ramp, whole/steady 0.74). The
 110% gate-1 bar stays ≈36.6k.
+
+### Iteration 76 — N2 ramp: instantiation-path memoization REFUTED; the ramp is not instantiation-bound
+
+Sub-stamped first (the twice-burned rule), and the stamps rewrote the
+map twice before any lever ran:
+
+1. New events `process_launch` (launch receipt + prewarm wait) and
+   `process_admitted` (execution admission) show the 256 launches
+   arrive in ONE ~3ms burst at warmup end; the instantiation span
+   after the burst (~200 ms) is paced by the MAX_PREWARM_PROCESSES=64
+   conveyor, whose slot is held for the instantiate duration only
+   (run→admit p50 0.1 ms at c0).
+2. `instantiate_breakdown` (get_component / resolve_deps / ctx+store /
+   instantiate) then showed the slot cost is NOT linking: with the
+   iteration-7 cache-first InstancePre fix in place (skip the full
+   linker build on a hit; `PIE_LINKER_PREINSTANTIATE` default ON) the
+   cache hits 256/258 and `instantiate_async` is ~50µs — but
+   `program::get_wasm_component` + `fetch_manifest` cost 5.5s + 1.5s
+   of serialized round-trips through the program-service singleton
+   under the burst (p90 96 ms/process). The iteration-7 disease,
+   relocated one actor upstream.
+
+Lever (engine BF): cache-first InstancePre default-ON + a
+(program, generation)-keyed resolution memo over a lock-free
+generation mirror — the launch hot path never enters either actor.
+Mechanism check: instantiation-path work 14s → 0.06s, prewarm waits
+p90 86ms → 0, burst→last-instantiation 195–200ms → 146–152ms (−25%).
+
+**Gates FAILED — REVERTED.** BF vs BC (stamps-only baseline), 3
+interleaved instrumented pairs: BC won 3/3 (26,768 vs 26,310 median,
+−1.7%; per-pair −1.7/−2.5/−3.5%); whole/steady UNCHANGED (0.74–0.78
+both arms); entry gapped transitions unchanged (37–38/165); TTFT p50
+equal; straggler demotions UP ~9% (134 vs 123 mean). c1 was bitwise
+(`b3335f87f7c5dcad`) — the lever was correct, just not a win.
+
+**Structural verdict (what the ramp actually is):** the instantiation
+span is NOT the binding constraint of whole/steady=0.75 — deleting
+most of it moved nothing downstream. The residual ramp is (a) prefill
+capacity — every entrant must prefill before decoding, bounded by the
+512-row prefill wave limit, work vLLM's whole-run number also pays —
+and (b) join absorption at the wait-all barrier: densifying the join
+cohort RAISES demotions (iteration-7 finding 2, reproduced with
+direct stamps). Instantiation-side ramp levers are exhausted;
+further ramp gains need either barrier join-absorption semantics (an
+operator design question, first flagged iteration 7) or ride the
+steady-side levers (#31 shortens every wave, ramp included). The
+sub-stamps (process_launch/process_admitted) stay in-tree as
+measurement infrastructure; the lever code is reverted, preserved in
+this entry's diff history.
