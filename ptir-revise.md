@@ -1109,3 +1109,39 @@ demoted pipelines re-promote on next participation.
 
 Standard-shape best now 17,644 (≈94 % of vLLM); ITL p99 at 10.9 ms
 best-recorded. The tail continues to narrow with each demotion fix.
+
+### Iteration 21 — demotion census: the demoted are CREDITED (attribution)
+
+Operator challenge: with upfront submission, why any demotions?
+The `straggler_demotion` event (engine `engine-L-demoev.so`) answers
+with a twist neither hypothesis predicted. Standard c64 run, 25
+straggler waves, 474 demoted pids:
+
+| state at demotion | count |
+|---|---|
+| in_flight=0, ready=1 | 185 |
+| in_flight=0, ready=3 | 113 |
+| in_flight=0, ready=2 | 104 |
+| in_flight=0, ready=0 | 71 |
+| in_flight=1, ready=0 | 1 |
+
+**85 % of demoted pipelines HELD readiness credits.** Not guest
+lateness (ready≥1 = the fire is prepared and queued), not
+settle-gating (in_flight=0). The missing-filter counts any pipeline
+outside the CANDIDATE batch as missing regardless of credits (the
+deliberate "credits behind a control/preparation barrier cannot
+satisfy quorum" rule) — so when the dispatcher cannot build their
+queued fires into the current batch, the window expires, the wave
+fires at HALF fleet (batch p50 = 32 of 64), and the blocked
+pipelines get demoted for the engine's own scheduling backlog.
+The inferlet is exonerated.
+
+Next attribution (before any lever): WHY are credited fires absent
+from the candidate batch at these moments — control-slot ordering
+(closes/binds interleaving at turnover), per-instance ordering
+behind a queued control, or batch-builder composition limits. The
+candidate set is built in the worker's dispatch pass; instrument or
+inspect the exclusion reason for one straggler wave's absentees.
+The eventual fix likely either unblocks the fires (scheduling) or
+stops punishing credited pipelines (they are not stragglers; they
+are backlog). The ready=0 minority (71) is the true jitter tail.
