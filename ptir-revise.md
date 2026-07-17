@@ -2610,3 +2610,46 @@ Two refinements to the war map:
    launch-side lever fixes it. The chain's re-verdict condition is
    denser turnover waves (refill overlap — the parked operator
    question), not the fold.
+
+### Iteration 59 — OPERATOR DIRECTIVES: submit-chain removed; gate 1 ONLY
+
+Two operator messages (2026-07-17): "Don't introduce hacks like
+forward-pass.submit-chain" and "focus on gate 1 (the most important
+one) only. Why there are so much gap?? what is preventing pie's gpu
+utilization high??"
+
+Acted: the chain surface is REMOVED (commit 89bbe943; twelve files
+back to pre-chain state; suite 310/310; the unrelated model.wit doc
+sync retained). The iteration 56–58 findings stand as evidence, not
+code. Campaign scope narrows to gate 1; prefix/mixed only need to not
+regress.
+
+THE GAP, answered from the measured record (nsys ledger it.50 +
+fire-timing + it.58 driver-interior ranking): pie's transformer graph
+(2.37 ms) beats vLLM's whole step (3.4 ms) by 30% — the deficit is
+ENTIRELY between graphs (gap p50 214 µs, mean 525 µs), and the gap
+decomposes into
+1. LANE-SERIAL DRIVER HOST WORK, ~585 µs per wave inside
+   handle_fire_batch: begin 222 µs (64 per-lane cudaStreamWaitEvents
+   + staging loops), settlement_enqueue 202 µs (host settle/publish
+   table builds, copy staging, events, per-wave ticket
+   cudaMallocAsync/cudaFreeAsync), finish_epilogue 90 µs. The lane
+   thread cannot post wave w+1 until this returns — whenever the
+   slack is smaller, the GPU idles at the boundary. (The chain
+   experiment proved the host hop is the gap: with fires always in
+   hand, pipelining hit 70%.)
+2. ~147 µs of MACHINERY KERNELS outside the graph at low occupancy
+   (epilogue fused 68 µs at HALF the GPU — grid = 64 lanes on 128
+   SMs; pull_validate 15.6; settle 12.9; commit_bump 5.7; readiness
+   ~11) + steady H2D 27 µs.
+3. The engine retire→dispatch hop for the ~30–60% of transitions
+   that are not posted ahead.
+
+Gate-1 lever ranking (all engine/driver-internal, no guest surface):
+A. Slim/de-serialize the driver host path — persistent ticket arena
+   (kill the per-wave malloc/free), coalesce the 64 stream-wait
+   events, move settle/publish table construction off the lane
+   critical path.  Biggest single pool (~585 µs).
+B. Fold pull_validate + settle + commit_bump into/around the forward
+   graph (task #31, ~45 µs kernels + launch gaps).
+C. Two-stage argmax emission (epilogue occupancy, ~19 µs).
