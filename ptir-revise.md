@@ -2680,3 +2680,24 @@ Measured (interleaved ×3 + prof pair + pfx no-regression):
        (entry.published/consumed/poisoned reserves, 64×/wave);
   A2c. per-lane tickets vector in begin (64 allocs/wave).
 Engine lineage: AM (no-chain) → AN (pub-event coalesce, INSTALLED).
+
+### Iteration 61 — REFUTED and reverted: the machinery-upload arena
+
+Hypothesis: the 4 cudaMallocAsync/cudaFreeAsync pairs + 4 pageable H2D
+staging copies per wave in the machinery launchers were a meaningful
+slice of the lane-serial begin/settlement pools. A rotating pinned+
+device arena (kUploadStagingDepth slots) replaced them.
+
+Measured (interleaved ×3 + prof pair): std wash (AO median 15703 vs
+AN 15732); the ATTRIBUTED pools did not move — begin 185→187 µs,
+settlement 159→180 µs (slightly worse, plus a p99 growth-spike),
+host_total 485→500 µs. The premise was wrong: stream-ordered pool
+allocations cost ~1–2 µs, not the 10–15 µs the plan assumed, and the
+arena added a host memcpy into pinned staging that the pageable path
+did inside the CUDA driver anyway. Reverted (git revert of the arena
+commit); engine AN remains installed. Lesson recorded: on this
+runtime, mallocAsync/freeAsync are NOT a per-wave cost worth
+engineering away; the remaining big pools are the per-lane host
+LOOPS (ticket/settle-table construction, ~350 µs) and the bind tail
+(instance_us p90 2.5 ms — real cudaMalloc in the instance-arena
+path), which is the next target.
