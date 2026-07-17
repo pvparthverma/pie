@@ -2807,6 +2807,46 @@ impl BatchScheduler {
         })
     }
 
+    /// B3 FIFO invariant, CROSS-INSTANCE: whether any queued or preparing
+    /// fire of the same PIPELINE precedes `request` in submission order
+    /// (logical fire ids are minted at submit). Same-instance order is
+    /// carried by preparation lanes and `launch_has_earlier_instance_member`;
+    /// the cross-instance case is the R4-4 single-pipeline prefill→decode
+    /// handoff, where the prefill's requeue-at-back after async preparation
+    /// let the already-credited decode fires OVERTAKE it — the decode then
+    /// executed against KV the prefill had not committed and the driver's
+    /// compose kernel FAIL-STOPPED the lane. An ACTIVE preparation of the
+    /// pipeline gates unconditionally: its fire is earlier by construction
+    /// (submits of one pipeline prepare in order) and is in neither queue.
+    fn launch_has_earlier_pipeline_member(
+        pending: &VecDeque<QueuedItem>,
+        deferred: &VecDeque<QueuedItem>,
+        blocked_preparations: &VecDeque<PendingRequest>,
+        active_preparations: &HashSet<PreparationLane>,
+        request: &PendingRequest,
+    ) -> bool {
+        let Some(pid) = request.pipeline_id else {
+            return false;
+        };
+        if active_preparations.iter().any(|lane| lane.0 == Some(pid)) {
+            return true;
+        }
+        let earlier = |other: &PendingRequest| {
+            other.pipeline_id == Some(pid) && other.logical_fire_id < request.logical_fire_id
+        };
+        let queued_earlier = |item: &QueuedItem| match item {
+            QueuedItem::Launch(other) | QueuedItem::Prepare(other) => earlier(other),
+            _ => false,
+        };
+        // `deferred` holds items the composing pass already moved off
+        // `pending` (retry backoff, barriers, same-wave dedup) — an earlier
+        // fire parked there must still gate this one, or the scan would
+        // wave the later fire through the moment its predecessor deferred.
+        pending.iter().any(queued_earlier)
+            || deferred.iter().any(queued_earlier)
+            || blocked_preparations.iter().any(earlier)
+    }
+
     /// Peeks how many requests at `pending`'s front would land in the NEXT
     /// launch batch — same grouping rules `dispatch_launch_batch` applies
     /// (same-instance dedup, mask-solo, structural capacity) — without
@@ -2818,7 +2858,8 @@ impl BatchScheduler {
     fn peek_launch_batch(
         pending: &VecDeque<QueuedItem>,
         instances: &HashMap<u64, TrackedInstance>,
-        in_flight_launches: &VecDeque<PendingLaunchBatch>,
+        blocked_preparations: &VecDeque<PendingRequest>,
+        active_preparations: &HashSet<PreparationLane>,
         limits: SchedulerLimits,
         page_size: u32,
     ) -> LaunchBatchPreview {
@@ -2829,21 +2870,9 @@ impl BatchScheduler {
         let mut structurally_full = false;
         let mut barrier_instances: HashSet<u64> = HashSet::new();
         let mut barrier_pipelines: HashSet<ProcessId> = HashSet::new();
-        // Mirror dispatch's instance-handoff settle barrier exactly (see
-        // `dispatch_launch_batch`): a fire behind an in-flight fire of a
-        // sibling instance on its pipeline is composer-deferred, never
-        // missing.
-        let mut inflight_pipeline_instances: HashMap<ProcessId, HashSet<u64>> = HashMap::new();
-        for batch in in_flight_launches.iter() {
-            for request in &batch.requests {
-                if let Some(pid) = request.pipeline_id {
-                    inflight_pipeline_instances
-                        .entry(pid)
-                        .or_default()
-                        .insert(request.instance_id);
-                }
-            }
-        }
+        // Peek never moves items off `pending`, so the order scan needs no
+        // deferred side-queue (dispatch's does).
+        let empty_deferred: VecDeque<QueuedItem> = VecDeque::new();
         for item in pending.iter() {
             let next = match item {
                 QueuedItem::Launch(next) => next,
@@ -2894,19 +2923,24 @@ impl BatchScheduler {
             if Self::launch_has_earlier_instance_member(pending, next) {
                 continue;
             }
+            if Self::launch_has_earlier_pipeline_member(
+                pending,
+                &empty_deferred,
+                blocked_preparations,
+                active_preparations,
+                next,
+            ) {
+                // Composer-ordered behind its pipeline's earlier fire —
+                // scheduled for a later wave, never missing.
+                if let Some(pid) = next.pipeline_id {
+                    deferred.insert(pid);
+                }
+                continue;
+            }
             if next
                 .pipeline_id
                 .is_some_and(|pid| blocked_pipelines.contains(&pid))
             {
-                continue;
-            }
-            if let Some(pid) = next.pipeline_id
-                && inflight_pipeline_instances.get(&pid).is_some_and(|set| {
-                    set.iter().any(|&instance| instance != next.instance_id)
-                })
-            {
-                blocked_pipelines.insert(pid);
-                deferred.insert(pid);
                 continue;
             }
             if !grouping.accepts(next, limits, page_size) {
@@ -3136,7 +3170,8 @@ impl BatchScheduler {
                         Self::peek_launch_batch(
                             pending,
                             instances,
-                            in_flight_launches,
+                            &blocked_preparations,
+                            &active_preparations,
                             limits,
                             page_size,
                         );
@@ -3181,6 +3216,8 @@ impl BatchScheduler {
                             lane_token,
                             instances,
                             pending,
+                            &blocked_preparations,
+                            &active_preparations,
                             in_flight_launches,
                             page_size,
                             limits,
@@ -3553,12 +3590,15 @@ impl BatchScheduler {
         driver_lane.post(LaneRequest::Control { token, item });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_launch_batch(
         driver_lane: &DriverLane,
         lane_inflight: &mut u64,
         lane_token: &mut u64,
         instances: &mut HashMap<u64, TrackedInstance>,
         pending: &mut VecDeque<QueuedItem>,
+        blocked_preparations: &VecDeque<PendingRequest>,
+        active_preparations: &HashSet<PreparationLane>,
         in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
         page_size: u32,
         limits: SchedulerLimits,
@@ -3572,28 +3612,6 @@ impl BatchScheduler {
         let mut rejected_stale = false;
         let mut barrier_instances: HashSet<u64> = HashSet::new();
         let mut barrier_pipelines: HashSet<ProcessId> = HashSet::new();
-        // Pipeline instance-handoff settle barrier (R4-4): a fire whose
-        // pipeline still has an IN-FLIGHT fire of a DIFFERENT instance
-        // defers until that batch retires. The driver's compose-time
-        // geometry/containment validation reads device state as of the
-        // last SETTLED wave — under run-ahead, wave W+1 is composed before
-        // wave W settles, so a decode fire composed while its prefill
-        // (different instance, same pipeline) is still in flight validates
-        // against KV the prefill has not committed yet and FAIL-STOPs the
-        // lane (the old g0 host round-trip enforced this ordering by
-        // accident). Same-instance run-ahead is unaffected: the fixed-
-        // decode chain state is stream-carried per instance.
-        let mut inflight_pipeline_instances: HashMap<ProcessId, HashSet<u64>> = HashMap::new();
-        for batch in in_flight_launches.iter() {
-            for request in &batch.requests {
-                if let Some(pid) = request.pipeline_id {
-                    inflight_pipeline_instances
-                        .entry(pid)
-                        .or_default()
-                        .insert(request.instance_id);
-                }
-            }
-        }
         loop {
             // Gather past items that do not order against queued launches:
             // lifecycle controls never do (see `lifecycle_control`);
@@ -3683,21 +3701,21 @@ impl BatchScheduler {
                 deferred.push_back(pending.pop_front().expect("out-of-order launch front"));
                 continue;
             }
+            if Self::launch_has_earlier_pipeline_member(
+                pending,
+                &deferred,
+                blocked_preparations,
+                active_preparations,
+                next,
+            ) {
+                deferred.push_back(pending.pop_front().expect("pipeline-order launch front"));
+                continue;
+            }
             if next
                 .pipeline_id
                 .is_some_and(|pid| blocked_pipelines.contains(&pid))
             {
                 deferred.push_back(pending.pop_front().expect("blocked launch front"));
-                continue;
-            }
-            if let Some(pid) = next.pipeline_id
-                && inflight_pipeline_instances.get(&pid).is_some_and(|set| {
-                    set.iter().any(|&instance| instance != next.instance_id)
-                })
-            {
-                // Instance-handoff settle barrier (see the map above).
-                blocked_pipelines.insert(pid);
-                deferred.push_back(pending.pop_front().expect("handoff launch front"));
                 continue;
             }
             if !grouping.accepts(next, limits, page_size) {
@@ -7083,6 +7101,8 @@ mod tests {
             &mut lane_token,
             &mut instances,
             &mut pending,
+            &VecDeque::new(),
+            &HashSet::new(),
             &mut in_flight_launches,
             16,
             limits,
