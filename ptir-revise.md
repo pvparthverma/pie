@@ -3195,3 +3195,87 @@ sizing); PIE_SCHED_MAX_IN_FLIGHT can still reduce it. Campaign
 standing on the hard-default shape: pie ~27.4k median vs vLLM 33.2k
 = 82.4%; remaining levers: ramp overlap (A) and the residual steady
 host chain (submit 1.7 ms per-lane loops; 20% unpipelined).
+
+### Iteration 71 — R4 bundle: pipeline lifecycle semantics (close=cancel, submit-final, leave-at-last-dispatch) + the two ordering fixes it forced
+
+**Operator work order** (PTIR Follow-up 2, rulings R4-1..4): close
+cancels everything unexecuted; end-of-stream moves from close to a
+final-submit marker; the scheduler leaves the wait-set at the last
+fire's wave dispatch; prefill and decode share ONE pipeline in every
+inferlet, flagships device-carrying the handoff. Ordered BEFORE ramp
+attribution and #31 — the entry/drain thinness is what this deletes.
+
+**Landed** (commits 6d5d6eb8f, 173ceafed, d119140ab, 9d0cc798e, this
+one): F1 close=cancel with cancel-flags-before-leave-notify (no stale
+publication exists on the close path) and the worker Close arm sharing
+Terminate's reject machinery, reject-BEFORE-leave so credits and books
+settle against the live row. F2 `forward-pass.submit-final` through
+WIT (both copies) / host / SDK / `PendingRequest.end_of_stream`;
+finalized pipelines reject later submits. F3 `StreamBooks`
+(undispatched count + end_seen per pid) in WaitAllPolicy — admitted at
+Launch receipt, resolved at wave dispatch and every post-admission
+rejection site, re-admitted on driver-RETRY requeue; marker + zero
+undispatched ⇒ auto-leave as a first-class member of the final wave.
+F5/F6 the W1 leave-transfer is DELETED; `untracked_ready` survives
+only as the pipeline_id:None rider counter; W1 straddle test
+retargeted + a marker_stream_leaves_at_last_dispatch regression.
+Suspend/TASK-B still leaves with queued work — flagged, unresolved by
+design. F4: 44 crates audited (A=25 splits, C=18 safe, D=1 concurrent),
+25 converted to single-pipeline + submit_final on knowable last
+submits; contrastive-decoding keeps its two concurrent-model prefill
+pipelines (single fires marked final). Flagships (bench,
+tempgen-pipelined) device-carry the handoff: prefill epilogue seeds
+decode's `tok_in` via the new `Channel::chained()` marker (trace-local
+terminal-output inference cannot see a cross-pass consumer); host
+copies ride per-pass `g0`/`out`. Cross-pass chaining enablement:
+engine + CUDA registry + dummy driver accept device-only (no host
+role, unseeded) channels attached to two passes; the dummy shares one
+interp ring per such endpoint (`Instance::new_with_shared_rings`).
+
+**What the flagship conversion flushed out — two real scheduler holes:**
+1. Same-wave co-composition: the driver's compose kernel validates a
+   decode lane's geometry/containment against device state as of wave
+   entry, so prefill+decode in ONE wave FAIL-STOPPED the lane. Rule:
+   one wave-member per pipeline per wave (`LaunchGrouping.pipelines`)
+   — the cross-instance twin of same-instance dedup, and what the
+   quorum's one-credit-per-pipeline-per-wave model already assumed.
+2. B3 issue-order violation: every ptir fire requeues at the queue
+   BACK after async preparation, so a mid-preparation prefill was
+   OVERTAKEN by its own pipeline's already-prepared decode fires
+   (stall dump: queue order 3,2,1,4) — flaky mass FAIL-STOPs at 256
+   requests (0.00 tok/s runs), and the first fix attempt (in-flight
+   settle barrier, d119140ab) attacked the wrong mechanism and is
+   reverted. Correct fix: per-pipeline order floor (min queued/
+   preparing logical fire id, one O(queue) sweep per composing pass,
+   O(1) per candidate) — a per-candidate O(Q²) rescan in peek cost a
+   measured −5% whole-run before the floor-map rewrite. A first
+   blocked-pipeline-marking variant DEADLOCKED (later fires barred
+   their own predecessor) — the floor map is the honest form.
+
+**Verdict on the hard-default shape (engine AZ + wasm AZ vs engine AX
++ wasm AR — the arms are engine+guest PAIRED; old wasm cannot run on
+the new engine and vice versa):**
+- c1 solo: BITWISE-IDENTICAL sha `b3335f87f7c5dcad`, both arms, eos
+  and stop-token shapes; stop-token token counts unchanged (128/128).
+- Interleaved 3 pairs: AZ 25,492 median (25,103–25,614) vs AX 25,622
+  (25,382–26,092); AZ wins 1/3, median −0.5% — parity within the run
+  family; iteration 62's win is PRESERVED by the marker (the close
+  crutch is gone and nothing regressed).
+- untracked_ready: **0 for the ENTIRE run** on AZ (all waves) vs max
+  80 on AX — the accidental-densifier crutch is deleted for real, and
+  the machinery is provably dormant.
+- Drain: AZ wave size tracks remaining membership (smooth 256→1 decay,
+  exit p50 23 at 45 exit waves); AX's fatter exit waves (p50 42) were
+  arrival-order untracked riders — the degenerate pattern the ruling
+  named. whole/steady ratio: equal arm-to-arm (0.581 vs 0.583,
+  instrumented); the ramp span itself is untouched (next lever).
+- TTFT c1 p50: 41.6 ms vs 41.1 ms — no regression.
+- Suites: engine lib 313 + all e2e/canary/north-star/concurrent/
+  contention green; both inferlet workspaces compile.
+
+**Standing:** the R4 semantics are in as ruled; the small residual
+(−0.5% median, 1/3 pairs) is the honest price of forbidding
+arrival-order catch-up riders. The foundation levers now unblocked:
+ramp overlap (instantiation span, entry waves), task #31 graph fold
+(with the W2 grow-vs-graph safety clause), W4 re-attempt on cheap
+thin waves, depth-3 re-ratification A/B on this engine.
