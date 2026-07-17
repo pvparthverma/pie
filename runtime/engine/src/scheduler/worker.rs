@@ -1438,7 +1438,13 @@ impl BatchScheduler {
                     if let Some(pid) = launch.pipeline_id {
                         departed_pipelines.remove(&pid);
                     }
-                    policy.on_pipeline_join(launch.pipeline_id);
+                    // No early join: a pipeline is not awaited until its
+                    // first pass is launch-ready (the readiness credit below
+                    // creates the wait-set entry). Joining at submit made
+                    // every new pipeline a straggler while its bind/prepare
+                    // controls outran the wave window — a normal-workload
+                    // demotion the scheduler bans (operator directive
+                    // 2026-07-17; ptir-revise.md iterations 18–20).
                     if !Self::request_needs_prelaunch(&launch) {
                         policy.on_pipeline_request(launch.pipeline_id, Instant::now());
                         launch.credit_published = true;

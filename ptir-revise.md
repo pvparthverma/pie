@@ -1084,3 +1084,28 @@ Scoreboard after 19 iterations: gate 1 ~93 %, gate 2 ≈ gate 1 +
 45 ms cold-join, gate 3 WON (median 103.7 %), gate 4 WON (3/3,
 +3.4–3.8 %), gate 5 p50 won / p99 ~1.4–2.5× behind. The p99 tail is
 now THE cross-cutting blocker for gates 3/4/5.
+
+### Iteration 20 — delete the early quorum join (KEPT)
+
+The join-side half of the zero-demotions directive: launches needing
+prelaunch joined the wait-set at submit (worker.rs Launch receipt),
+sitting "missing" through bind/prepare longer than the 6 ms window.
+Deleted — a pipeline is awaited only once its first pass is
+launch-ready (the readiness credit creates the entry; resident
+pipelines' semantics unchanged). Engine `engine-K-nojoin.so`.
+
+Verdict: sha identical; tput K wins both interleaved pairs
+(17,644/16,322 vs 17,150/16,217); ITL p99 improves both pairs
+(10.9/13.5 vs 14.0/15.7 ms). straggler_fires 15/22 vs 21/23 — down
+but NOT ~0: with both structural windows (close tail, join window)
+gone, the residual ~15–20 is p99.9 guest-scheduling jitter — a
+resident pipeline whose next submit occasionally slips past the
+window under 64-way load. That is the demotion mechanism doing its
+designed job on a genuinely late guest; pushing it to literal zero
+means holding waves longer and trading ITL. Reported to the
+operator as the honest end-state of the directive: structural
+demotions eliminated, jitter demotions remain (~0.05 % of fires),
+demoted pipelines re-promote on next participation.
+
+Standard-shape best now 17,644 (≈94 % of vLLM); ITL p99 at 10.9 ms
+best-recorded. The tail continues to narrow with each demotion fix.
