@@ -1145,3 +1145,27 @@ inspect the exclusion reason for one straggler wave's absentees.
 The eventual fix likely either unblocks the fires (scheduling) or
 stops punishing credited pipelines (they are not stragglers; they
 are backlog). The ready=0 minority (71) is the true jitter tail.
+
+### Iteration 22 — candidate-preview cutoff: lever REFUTED as implemented
+
+The one-line cause of the credited demotions is confirmed —
+`peek_launch_batch` breaks at the first non-Launch queue item, so
+one control hides every credited launch behind it from the quorum —
+but the naive fix (preview skips pipe-concurrent items) DEADLOCKS:
+scheduler stalls 70+ s with wave_ready pipelines and nothing firing
+(std4-M-1, backstop dumps captured). The preview and the actual
+batch BUILDER must agree exactly (the RV-20 mirror rule): letting
+the preview see fires the builder still breaks on creates a
+decide/dispatch mismatch the wave logic cannot resolve. Reverted
+(`git revert`, engine-L restored); solo sha had passed, the
+deadlock appeared only under full load — the solo-first protocol
+caught nothing here, the 600 s timeout did.
+
+The REAL fix must move BOTH sides: either the batch builder also
+reaches launches past pipe-concurrent controls (then the preview
+mirror is honest), or the missing-filter stops counting
+credited-but-unbuildable pipelines as demotable (they are backlog,
+not stragglers — but that alone keeps the half-fleet waves).
+Next iteration takes the builder side: make dispatch's launch
+gather rotate past queued controls the same way the preview wanted
+to, THEN re-apply the preview change so both see the same set.
