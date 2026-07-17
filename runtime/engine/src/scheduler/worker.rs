@@ -154,6 +154,9 @@ pub(crate) struct FireChain {
     /// quorum credit published) while its predecessor executes — that is
     /// what makes the pipelining structural instead of a host-chain race.
     spawns_left: AtomicU64,
+    /// Whether the chain's end was already declared to the quorum (the
+    /// wait-set leave below fires exactly once per chain).
+    ended: AtomicBool,
     /// Links that have not committed yet. The last commit resolves `guest`.
     commits_left: AtomicU64,
     /// The guest-facing completion from `forward-pass.submit-chain`. Its
@@ -169,10 +172,17 @@ impl FireChain {
     fn new(count: u32, guest: WorkItemCompletion) -> Self {
         Self {
             spawns_left: AtomicU64::new(u64::from(count).saturating_sub(1)),
+            ended: AtomicBool::new(false),
             commits_left: AtomicU64::new(u64::from(count)),
             guest,
             failure: Mutex::new(None),
         }
+    }
+
+    /// First observer of "no successor will ever spawn" (last link posted,
+    /// or the chain died). Returns true exactly once.
+    fn declare_ended(&self) -> bool {
+        !self.ended.swap(true, Ordering::AcqRel)
     }
 
     /// Claim the right to spawn the next link. Stops early when the guest
@@ -3703,7 +3713,23 @@ impl BatchScheduler {
             let Some(chain) = request.chain.as_ref() else {
                 continue;
             };
-            if std::mem::replace(&mut request.chain_spawned, true) || !chain.claim_spawn() {
+            if std::mem::replace(&mut request.chain_spawned, true) {
+                continue;
+            }
+            if !chain.claim_spawn() {
+                // No successor will ever spawn (last link just posted, or
+                // the chain died): this pipeline cannot publish another
+                // credit from this chain, so awaiting it would make every
+                // wave window-wait on a known-silent pipeline until the
+                // guest drains and closes (the measured prefix wave
+                // thinning). Declare the end with the Close-leave — the
+                // quorum-only leave with implicit rejoin on the pipeline's
+                // next submission.
+                if chain.declare_ended()
+                    && let Some(pid) = request.pipeline_id
+                {
+                    policy.on_pipeline_leave(pid);
+                }
                 continue;
             }
             let Some(instance) = instances.get(&request.instance_id) else {
