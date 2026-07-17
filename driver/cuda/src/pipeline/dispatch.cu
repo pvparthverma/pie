@@ -1030,7 +1030,6 @@ struct Dispatch::Impl {
     DescriptorReadbackArena descriptor_readback;
     FixedDecodeUploadArena fixed_decode_upload;
     DecodeEnvelopeUploadArena decode_envelope_upload;
-    MachineryUploadArena machinery_upload;
     std::vector<cudaEvent_t> available_publish_events;
     // One publication-ordering point per WAVE instead of one per instance:
     // every wave's channel publications ride the same callback stream, so a
@@ -3126,9 +3125,6 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     state.owner = impl_.get();
     state.view = view;
     state.stream = stream;
-    // One machinery-staging slot per wave; the finish path's settle and
-    // commit-bump uploads reuse this wave's slot.
-    impl_->machinery_upload.advance();
     CUDA_CHECK(cudaMallocAsync(
         reinterpret_cast<void**>(&state.device_layer),
         sizeof(std::uint32_t),
@@ -3238,7 +3234,6 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     state.device_tickets = launch_pull_validate_host_channels_batch(
         state.ticket_staging,
         state.pull_staging,
-        impl_->machinery_upload,
         stream);
     if (state.device_tickets != nullptr) {
         for (auto& lane : state.lanes) {
@@ -3591,8 +3586,7 @@ bool Dispatch::finish(
             .commit = lane.snapshot->device,
         });
     }
-    launch_commit_bump_batch(
-        notify->commit_lanes.values(), impl_->machinery_upload, stream);
+    launch_commit_bump_batch(notify->commit_lanes.values(), stream);
     notify->settlement_lanes.reserve(program_count);
     for (auto& lane_ptr : state.lanes) {
         StagedLane& lane = *lane_ptr;
@@ -3698,12 +3692,10 @@ bool Dispatch::finish(
     enqueue_host_publish_copies(
         *notify, settlement_stream, batch_copies);
     launch_settle_host_channels_batch(
-        notify->settlement_lanes.values(),
-        impl_->machinery_upload,
-        settlement_stream);
-    // The ticket array is arena-owned (rotation-slot lifetime spans the
-    // wave's settlement); nothing to free, just drop the borrows.
+        notify->settlement_lanes.values(), settlement_stream);
     if (state.device_tickets != nullptr) {
+        CUDA_CHECK(cudaFreeAsync(
+            state.device_tickets, settlement_stream));
         state.device_tickets = nullptr;
         for (auto& lane : state.lanes) {
             lane->device_tickets = nullptr;
@@ -3823,7 +3815,7 @@ void Dispatch::abort(
         state.owner->publications_recorded = true;
     }
     if (state.device_tickets != nullptr) {
-        // Arena-owned; the rotation depth outlives the aborted wave.
+        cudaFreeAsync(state.device_tickets, stream);
         state.device_tickets = nullptr;
         for (auto& lane : state.lanes) {
             lane->device_tickets = nullptr;
