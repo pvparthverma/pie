@@ -2173,6 +2173,35 @@ lane replies or committing epochs lane-side, both larger changes.
 Mixed-phase (2 interleaved pairs): DEAD EVEN — AH 10,913/10,861 vs
 AD 10,918/10,944, both above vLLM's ~10,680 band; gate 4 unaffected.
 
+### Iteration 49 — depth-3 refuted; the remaining gate-1 ground is GPU-side
+
+Operator autopilot directive: beat vLLM on all aspects, principled
+profile-based only. Two findings:
+
+1. **The leg profile on AH-std** (fires_wait ≈ 0 — guests perfect;
+   per-leg p50s tiny; 57 % of transitions gap by ~0.6 ms): the
+   enqueue-ahead chain fits at p50 and slips at p90 — compounding
+   tails, not a single villain. And the saturated-cadence
+   arithmetic: pie's best cadence ≈ 3.68 ms vs vLLM 3.40 ms — a
+   GAP-FREE pie caps near ~95 %, so gate 1's ≥110 % ultimately
+   requires shaving per-wave GPU time (epilogue, argmax, kernels),
+   not just scheduling. (Also corrected: driver `finish_to_settle`
+   clocks from ENQUEUE — its 3.9 ms is the wave's own execution;
+   settlement is sound.)
+2. **Depth-3 run-ahead: REFUTED** (env+wasm-gated experiment, no
+   defaults touched; staging verified at kSchedulerMaxInFlight+1=4
+   so the run was valid): std −9.9 % (13,839 vs 15,364 med ×3),
+   pfx −10.1 % (12,010 vs 13,363 ×2), consistent. The third
+   outstanding fire per pipeline hurts rather than adding slack —
+   most plausibly the page-grant/contention machinery stalls
+   preparations at 3×64 concurrent fires. The operator's depth-2
+   choice stands, now with data; depth-3 would need its own
+   preparation-path investigation to ever pay.
+
+Next: nsys kernel-level split (main pass / epilogue / argmax /
+inter-kernel gaps) to pick the first GPU-side lever under the
+operator's epilogue-reusability constraint.
+
 **Verdict: KEPT (engine AH, installed as the bench default).** The
 lever moved its attributed cost decisively (sched-lag 437 → 134 ms,
 waiting-for-fires 102 → 25 ms), and AH is the only engine of the
