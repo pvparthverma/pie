@@ -1311,3 +1311,21 @@ monopolizes a worker for 150 ms; (b) global allocator swap
 (c) cap concurrent prewarm below the 64-wide thundering herd
 (needs a derivation, weakest). The prefill-chunking half of the
 turnover tail remains blocked on the operator.
+
+**Iteration 27 verdict — worker-pool derivation REFUTED (null).**
+Five interleaved pairs of 8-vs-32 tokio workers (two via the bench
+flag, three via a changed default): 8 wins 3, 32 wins 2; means
+16,570 vs 16,446 tok/s (+0.75 %, inside the ±5 % band); ITL p99
+means 12.4 vs 12.0 ms (slightly favoring 32). The first batch's
++6.0 % pair was drift — the third time this campaign a 2-pair signal
+evaporated at n=5. Default reverted. Negative knowledge banked:
+turnover-burst interference is NOT core-count contention; the
+remaining suspects are the singleton linker actor's serialized
+~150 ms grind (pool size cannot help a single task), the powersave
+governor's clock ramp on bursty load (out of scope by operator
+rule), and genuinely bigger mixed waves (chunking — operator).
+Next: instrument the linker actor's grind windows directly
+(instantiate queue depth + per-item time already emitted) and
+correlate stretched waves against grind-active vs grind-idle;
+if grind-active dominates, the lever is yielding/spreading the
+actor's queue, not thread counts.
