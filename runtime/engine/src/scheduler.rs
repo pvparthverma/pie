@@ -408,6 +408,7 @@ pub fn submit_async_deferred(
         None,
         preparation,
         retry_classifier,
+        false,
     )
 }
 
@@ -423,6 +424,7 @@ pub fn submit_async_deferred_with_rs_copy(
     retry_classifier: Option<RetryClassifier>,
     rs_copy_src: Vec<u32>,
     rs_copy_dst: Vec<u32>,
+    end_of_stream: bool,
 ) -> Result<()> {
     scheduler_handle(driver_idx)?.submit_deferred(
         request,
@@ -433,6 +435,7 @@ pub fn submit_async_deferred_with_rs_copy(
         rs_state_copy_plan(rs_copy_src, rs_copy_dst)?,
         preparation,
         retry_classifier,
+        end_of_stream,
     )
 }
 
@@ -590,6 +593,7 @@ pub fn submit_prebuilt_tracked_async_with_kv_and_rs_copy(
     copy_dst: Vec<u32>,
     rs_copy_src: Vec<u32>,
     rs_copy_dst: Vec<u32>,
+    end_of_stream: bool,
 ) -> Result<()> {
     let prelaunch_copy = (!copy_src.is_empty()).then_some(crate::driver::KvCopyPlan {
         src_domain: pie_driver_abi::PIE_MEMORY_DOMAIN_CUDA_DEVICE,
@@ -608,6 +612,7 @@ pub fn submit_prebuilt_tracked_async_with_kv_and_rs_copy(
         pipeline_id,
         prelaunch_copy,
         rs_state_copy_plan(rs_copy_src, rs_copy_dst)?,
+        end_of_stream,
     )
 }
 

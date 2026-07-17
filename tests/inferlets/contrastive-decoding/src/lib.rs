@@ -141,16 +141,19 @@ async fn main(input: Input) -> Result<String> {
         amateur_prefill_out.put(intrinsics::logits());
     });
 
+    // The amateur and expert are genuinely concurrent streams (R4-4), so each
+    // prefill keeps its own pipeline. This single fire is knowably the
+    // stream's only submission — the final-submit marker ends the stream, and
+    // the drained pipeline just drops (no close needed).
     let amateur_prefill_pipeline = Pipeline::new();
     amateur_prefill
-        .submit(&amateur_prefill_pipeline)
+        .submit_final(&amateur_prefill_pipeline)
         .map_err(|error| format!("amateur prefill: {error}"))?;
     let first_amateur_logits = amateur_prefill_out
         .take()
         .get::<f32>()
         .await
         .map_err(|error| format!("read amateur prefill logits: {error}"))?;
-    amateur_prefill_pipeline.close();
 
     // The expert keeps the complete context and consumes the amateur logits in
     // its epilogue to perform the contrastive token selection on-device.
@@ -172,13 +175,13 @@ async fn main(input: Input) -> Result<String> {
         first_out.put(token);
     });
 
+    // Same shape as the amateur prefill: its own stream's only submission.
     expert_prefill_amateur.put(first_amateur_logits);
     let expert_prefill_pipeline = Pipeline::new();
     expert_prefill
-        .submit(&expert_prefill_pipeline)
+        .submit_final(&expert_prefill_pipeline)
         .map_err(|error| format!("expert prefill: {error}"))?;
     let first = read_expert_token(&first_out).await?;
-    expert_prefill_pipeline.close();
 
     let mut generated = Vec::with_capacity(input.max_tokens);
     if !stop_tokens.contains(&first) {
@@ -308,6 +311,9 @@ async fn main(input: Input) -> Result<String> {
             }
         }
     }
+    // Stop-driven loop: the last submit is not knowable when made, so no
+    // final-submit marker — every fire (including the run-ahead amateur) was
+    // drained above, so this close cancels nothing (R4-1).
     pipeline.close();
 
     wit_model::decode(&generated)

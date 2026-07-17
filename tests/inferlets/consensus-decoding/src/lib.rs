@@ -148,16 +148,22 @@ async fn main(input: Input) -> Result<String> {
             rng_p.put(&r_next);
         });
 
-        let prefill = Pipeline::new();
-        fwd_p
-            .submit(&prefill)
-            .map_err(|e| format!("prefill submit: {e}"))?;
+        // ONE pipeline, ONE stream (R4-4): the shared-prefix prefill and the
+        // batched decode are sequential phases of the same stream. With
+        // `max_tokens == 1` the prefill's sample IS the whole stream, so its
+        // submit carries the final-submit marker.
+        let pipe = Pipeline::new();
+        let r = if max_tokens == 1 {
+            fwd_p.submit_final(&pipe)
+        } else {
+            fwd_p.submit(&pipe)
+        };
+        r.map_err(|e| format!("prefill submit: {e}"))?;
         let g0s: Vec<i32> = g0s_ch
             .take()
             .get::<i32>()
             .await
             .map_err(|e| format!("g0s take: {e}"))?;
-        prefill.close();
 
         let mut done = vec![false; num_candidates];
         for (c, &t) in g0s.iter().enumerate().take(num_candidates) {
@@ -261,7 +267,6 @@ async fn main(input: Input) -> Result<String> {
             rng.put(&r_next);
             pool_ids_ch.put(&pids);
         });
-        let decode = Pipeline::new();
         let budget = if done.iter().any(|d| !d) {
             max_tokens.saturating_sub(1) // the prefill's g0s already emitted
         } else {
@@ -270,8 +275,14 @@ async fn main(input: Input) -> Result<String> {
         let mut submitted = 0usize;
         let mut in_flight = 0usize;
         while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit: {e}"))?;
+            // The budget-th submit is knowably the last (R4-2); an early
+            // all-lanes-done exit keeps close-after-drain instead.
+            let r = if submitted + 1 == budget {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit: {e}"))?;
             submitted += 1;
             in_flight += 1;
         }
@@ -294,8 +305,12 @@ async fn main(input: Input) -> Result<String> {
                 }
             }
             if submitted < budget && done.iter().any(|d| !d) {
-                fwd.submit(&decode)
-                    .map_err(|e| format!("decode submit: {e}"))?;
+                let r = if submitted + 1 == budget {
+                    fwd.submit_final(&pipe)
+                } else {
+                    fwd.submit(&pipe)
+                };
+                r.map_err(|e| format!("decode submit: {e}"))?;
                 submitted += 1;
                 in_flight += 1;
             }
@@ -307,7 +322,10 @@ async fn main(input: Input) -> Result<String> {
                 .map_err(|e| format!("drain run-ahead candidates: {e}"))?;
             in_flight -= 1;
         }
-        decode.close();
+        // Fully drained above, so this cancels nothing (R4-1); it ends the
+        // stream on the early all-lanes-done path where no submit carried the
+        // final marker.
+        pipe.close();
     }
 
     let candidates: Vec<String> = cand_tokens

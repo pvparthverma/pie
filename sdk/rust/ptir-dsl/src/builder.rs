@@ -200,7 +200,13 @@ impl<'a> Builder<'a> {
                     && !has_host_put
                     && !st.seeded
                     && st.seed.is_none();
-                let host_role = if has_host_put && !has_prog_put {
+                let host_role = if st.chained {
+                    // Author-asserted cross-pass consumer (`Channel::chained`):
+                    // the producing pass traces before the consumer's ops
+                    // exist, so the terminal-output inference below would
+                    // misread the put-only producer trace as host-read.
+                    HostRole::None
+                } else if has_host_put && !has_prog_put {
                     HostRole::Writer
                 } else if host_consumes && (!st.prog_takes.is_empty() || has_prog_put) {
                     // A host-consumed, pass-produced/loop-carried channel.
@@ -210,7 +216,7 @@ impl<'a> Builder<'a> {
                 } else {
                     HostRole::None
                 };
-                let seeded = st.seeded || (has_host_put && has_prog_put);
+                let seeded = st.seeded || (!st.chained && has_host_put && has_prog_put);
                 ChannelDecl {
                     shape: st.shape,
                     dtype: ChanDType::Concrete(st.dtype),
@@ -230,9 +236,13 @@ impl<'a> Builder<'a> {
         // author-written take/read on a host-Reader channel stays and surfaces
         // as a validate error. SSA ids are positional, so dropping renumbers
         // every later id in the stage — remap the survivors' operands.
+        // Chained channels get the same treatment: their consumer is a LATER
+        // pass on the pipeline, so the producing pass's synthesized drain
+        // must be dropped for the put to survive the fire.
         let reader_ch: Vec<bool> = channel_decls
             .iter()
-            .map(|d| d.host_role == HostRole::Reader)
+            .zip(channels.iter())
+            .map(|(d, c)| d.host_role == HostRole::Reader || c.borrow().chained)
             .collect();
         let stage_results: Vec<_> = stage_results
             .into_iter()

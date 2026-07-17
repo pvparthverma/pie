@@ -111,16 +111,23 @@ async fn main(input: Input) -> Result<String> {
     });
 
     prefill_green.put(green_mask(vocab, *prompt.last().unwrap_or(&0), input.gamma));
-    let prefill_pipeline = Pipeline::new();
-    prefill
-        .submit(&prefill_pipeline)
-        .map_err(|e| format!("watermark prefill: {e}"))?;
+    // ONE pipeline for the whole stream (R4-4): prefill and decode are one
+    // sequential stream. The host round-trip on `first` stays — it seeds the
+    // decode channels and the first green mask below.
+    let pipeline = Pipeline::new();
+    // max_tokens == 1: the prefill spends the whole budget, so it is
+    // knowably the stream's last submit — mark it final.
+    let r = if input.max_tokens == 1 {
+        prefill.submit_final(&pipeline)
+    } else {
+        prefill.submit(&pipeline)
+    };
+    r.map_err(|e| format!("watermark prefill: {e}"))?;
     let first = first_out
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("read first token: {e}"))?[0] as u32;
-    prefill_pipeline.close();
 
     let mut generated = Vec::with_capacity(input.max_tokens);
     if !stop_tokens.contains(&first) {
@@ -151,24 +158,30 @@ async fn main(input: Input) -> Result<String> {
             rng.put(add(&rng_value, iota(2)));
         });
 
-        let pipeline = Pipeline::new();
         let mut previous = first;
         let budget = input.max_tokens.saturating_sub(generated.len());
         let mut submitted = 0usize;
         let mut supplied = 0usize;
         let mut in_flight = 0usize;
 
+        // The budget-determined last submit carries the final-submit marker.
         green.put(green_mask(vocab, previous, input.gamma));
         supplied += 1;
-        decode
-            .submit(&pipeline)
-            .map_err(|e| format!("watermark decode: {e}"))?;
+        let r = if submitted + 1 == budget {
+            decode.submit_final(&pipeline)
+        } else {
+            decode.submit(&pipeline)
+        };
+        r.map_err(|e| format!("watermark decode: {e}"))?;
         submitted += 1;
         in_flight += 1;
         while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-            decode
-                .submit(&pipeline)
-                .map_err(|e| format!("watermark decode: {e}"))?;
+            let r = if submitted + 1 == budget {
+                decode.submit_final(&pipeline)
+            } else {
+                decode.submit(&pipeline)
+            };
+            r.map_err(|e| format!("watermark decode: {e}"))?;
             submitted += 1;
             in_flight += 1;
         }
@@ -195,9 +208,12 @@ async fn main(input: Input) -> Result<String> {
                 supplied += 1;
             }
             if submitted < budget {
-                decode
-                    .submit(&pipeline)
-                    .map_err(|e| format!("watermark decode: {e}"))?;
+                let r = if submitted + 1 == budget {
+                    decode.submit_final(&pipeline)
+                } else {
+                    decode.submit(&pipeline)
+                };
+                r.map_err(|e| format!("watermark decode: {e}"))?;
                 submitted += 1;
                 in_flight += 1;
             }
@@ -216,6 +232,9 @@ async fn main(input: Input) -> Result<String> {
                 as u32;
             in_flight -= 1;
         }
+        // Every submitted fire was drained above, so this cancels nothing;
+        // it ends stop-path streams that never reached the final-submit
+        // marker.
         pipeline.close();
     }
 

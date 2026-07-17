@@ -94,16 +94,23 @@ async fn main(input: Input) -> Result<String> {
     });
 
     prefill_mask.put(unpack_mask(&constraint.mask(), vocab));
-    let prefill_pipeline = Pipeline::new();
-    prefill
-        .submit(&prefill_pipeline)
-        .map_err(|e| format!("JSON-schema prefill: {e}"))?;
+    // ONE pipeline for the whole stream (R4-4): prefill and decode are one
+    // sequential stream. The host round-trip on `first` stays — the grammar
+    // matcher advances on it before decode is built.
+    let pipeline = Pipeline::new();
+    // max_tokens == 1: the prefill spends the whole budget, so it is
+    // knowably the stream's last submit — mark it final.
+    let r = if input.max_tokens == 1 {
+        prefill.submit_final(&pipeline)
+    } else {
+        prefill.submit(&pipeline)
+    };
+    r.map_err(|e| format!("JSON-schema prefill: {e}"))?;
     let first = first_out
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("read first constrained token: {e}"))?[0] as u32;
-    prefill_pipeline.close();
 
     let mut generated = vec![first];
     constraint.advance(&[first]);
@@ -128,23 +135,29 @@ async fn main(input: Input) -> Result<String> {
             token_out.put(&token);
         });
 
-        let pipeline = Pipeline::new();
         let budget = input.max_tokens.saturating_sub(generated.len());
         let mut submitted = 0usize;
         let mut supplied = 0usize;
         let mut in_flight = 0usize;
 
+        // The budget-determined last submit carries the final-submit marker.
         grammar_mask.put(unpack_mask(&constraint.mask(), vocab));
         supplied += 1;
-        decode
-            .submit(&pipeline)
-            .map_err(|e| format!("JSON-schema decode: {e}"))?;
+        let r = if submitted + 1 == budget {
+            decode.submit_final(&pipeline)
+        } else {
+            decode.submit(&pipeline)
+        };
+        r.map_err(|e| format!("JSON-schema decode: {e}"))?;
         submitted += 1;
         in_flight += 1;
         while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-            decode
-                .submit(&pipeline)
-                .map_err(|e| format!("JSON-schema decode: {e}"))?;
+            let r = if submitted + 1 == budget {
+                decode.submit_final(&pipeline)
+            } else {
+                decode.submit(&pipeline)
+            };
+            r.map_err(|e| format!("JSON-schema decode: {e}"))?;
             submitted += 1;
             in_flight += 1;
         }
@@ -170,9 +183,12 @@ async fn main(input: Input) -> Result<String> {
                 supplied += 1;
             }
             if submitted < budget {
-                decode
-                    .submit(&pipeline)
-                    .map_err(|e| format!("JSON-schema decode: {e}"))?;
+                let r = if submitted + 1 == budget {
+                    decode.submit_final(&pipeline)
+                } else {
+                    decode.submit(&pipeline)
+                };
+                r.map_err(|e| format!("JSON-schema decode: {e}"))?;
                 submitted += 1;
                 in_flight += 1;
             }
@@ -190,6 +206,9 @@ async fn main(input: Input) -> Result<String> {
                 .map_err(|e| format!("drain constrained run-ahead token: {e}"))?;
             in_flight -= 1;
         }
+        // Every submitted fire was drained above, so this cancels nothing;
+        // it ends early-termination streams that never reached the
+        // final-submit marker.
         pipeline.close();
     }
 

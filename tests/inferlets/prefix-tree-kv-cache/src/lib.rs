@@ -23,6 +23,7 @@ async fn append_tokens(
     pipeline: &Pipeline,
     start: u32,
     tokens: &[u32],
+    last: bool,
 ) -> Result<i32> {
     if tokens.is_empty() {
         return Err("cannot append an empty token sequence".into());
@@ -48,8 +49,14 @@ async fn append_tokens(
     fwd.epilogue(|| {
         next_token.put(reshape(reduce_argmax(intrinsics::logits()), [1]));
     });
-    fwd.submit(pipeline)
-        .map_err(|e| format!("append shared prefix: {e}"))?;
+    // `last` marks the build stream's knowably-final submission (the tree
+    // shape is fixed), carrying the final-submit marker (R4-2).
+    let r = if last {
+        fwd.submit_final(pipeline)
+    } else {
+        fwd.submit(pipeline)
+    };
+    r.map_err(|e| format!("append shared prefix: {e}"))?;
     Ok(next_token
         .take()
         .get::<i32>()
@@ -108,8 +115,14 @@ async fn generate(
     let mut submitted = 0usize;
     let mut in_flight = 0usize;
     while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-        fwd.submit(&pipeline)
-            .map_err(|e| format!("generate leaf: {e}"))?;
+        // The budget-th submit is knowably this leaf stream's last (R4-2);
+        // a stop-token exit keeps close-after-drain instead.
+        let r = if submitted + 1 == budget {
+            fwd.submit_final(&pipeline)
+        } else {
+            fwd.submit(&pipeline)
+        };
+        r.map_err(|e| format!("generate leaf: {e}"))?;
         submitted += 1;
         in_flight += 1;
     }
@@ -125,8 +138,12 @@ async fn generate(
         }
         generated.push(token);
         if submitted < budget {
-            fwd.submit(&pipeline)
-                .map_err(|e| format!("generate leaf: {e}"))?;
+            let r = if submitted + 1 == budget {
+                fwd.submit_final(&pipeline)
+            } else {
+                fwd.submit(&pipeline)
+            };
+            r.map_err(|e| format!("generate leaf: {e}"))?;
             submitted += 1;
             in_flight += 1;
         }
@@ -161,14 +178,14 @@ async fn main(input: Input) -> Result<String> {
     }
 
     let tree_pipeline = Pipeline::new();
-    append_tokens(&root, &tree_pipeline, 0, &root_tokens).await?;
+    append_tokens(&root, &tree_pipeline, 0, &root_tokens, false).await?;
     let root_len = root_tokens.len() as u32;
 
     let mut first_level = Vec::new();
     for suffix in [" in a city", " in a forest"] {
         let child = root.fork(&tree_pipeline)?;
         let tokens = wit_model::encode(suffix);
-        append_tokens(&child, &tree_pipeline, root_len, &tokens).await?;
+        append_tokens(&child, &tree_pipeline, root_len, &tokens, false).await?;
         first_level.push(Branch {
             label: suffix.trim().into(),
             ws: child,
@@ -177,11 +194,16 @@ async fn main(input: Input) -> Result<String> {
     }
 
     let mut leaves = Vec::new();
-    for parent in first_level {
-        for suffix in [" at dawn", " at night"] {
+    let num_parents = first_level.len();
+    let leaf_suffixes = [" at dawn", " at night"];
+    for (pi, parent) in first_level.into_iter().enumerate() {
+        for (si, suffix) in leaf_suffixes.into_iter().enumerate() {
             let leaf = parent.ws.fork(&tree_pipeline)?;
             let tokens = wit_model::encode(suffix);
-            let first = append_tokens(&leaf, &tree_pipeline, parent.seq_len, &tokens).await?;
+            // The last leaf's append is the build stream's final submission.
+            let last = pi + 1 == num_parents && si + 1 == leaf_suffixes.len();
+            let first =
+                append_tokens(&leaf, &tree_pipeline, parent.seq_len, &tokens, last).await?;
             leaves.push((
                 format!("{} {}", parent.label, suffix.trim()),
                 leaf,
@@ -190,6 +212,8 @@ async fn main(input: Input) -> Result<String> {
             ));
         }
     }
+    // Every append's token was awaited above, so the build stream is fully
+    // drained — this cancels nothing (R4-1).
     tree_pipeline.close();
 
     let mut outputs = Vec::with_capacity(leaves.len());

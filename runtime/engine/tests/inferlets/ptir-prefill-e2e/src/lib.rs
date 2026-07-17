@@ -67,7 +67,7 @@ async fn main(_input: String) -> Result<String> {
     }
     println!("--- PTIR PREFILL e2e: prefilling n={n} prompt tokens in ONE fire ---");
 
-    // Shared physical page pool (the KV store both pipelines bind).
+    // Shared physical page pool (the KV store both passes bind).
     let ws: &'static WorkingSet = bx(WorkingSet::new());
     let pool = ws
         .reserve(POOL_PAGES)
@@ -114,16 +114,18 @@ async fn main(_input: String) -> Result<String> {
         g0_ch.put(&tok);
     });
 
-    let prefill = Pipeline::new();
+    // ONE pipeline for the whole prefill→decode stream (R4-4): the decode
+    // fires below are submitted on this same pipeline (DECODE_STEPS > 0, so
+    // the prefill submit is never the final one).
+    let pipe = Pipeline::new();
     fwd_p
-        .submit(&prefill)
+        .submit(&pipe)
         .map_err(|e| format!("prefill submit: {e}"))?;
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
     println!("[prefill] N-wide fire committed; first generated token g0={g0}");
 
     // ───────────────────────── 2. DECODE LOOP (1-wide) ──────────────────────
@@ -187,13 +189,18 @@ async fn main(_input: String) -> Result<String> {
         page_indptr.put(&pidx_v);
     });
 
-    let decode = Pipeline::new();
     let mut generated: Vec<u32> = Vec::new();
     generated.push(g0 as u32);
     for step in 0..DECODE_STEPS {
         pool_ids_ch.put(pool_ids.clone());
-        fwd.submit(&decode)
-            .map_err(|e| format!("decode submit @{step}: {e}"))?;
+        // Fixed budget: the last submit is knowable at submit time → mark it
+        // final (end of stream; no close needed after the drain).
+        let r = if step + 1 == DECODE_STEPS {
+            fwd.submit_final(&pipe)
+        } else {
+            fwd.submit(&pipe)
+        };
+        r.map_err(|e| format!("decode submit @{step}: {e}"))?;
         let t = out
             .take()
             .get::<i32>()
@@ -203,7 +210,6 @@ async fn main(_input: String) -> Result<String> {
             generated.push(t0 as u32);
         }
     }
-    decode.close();
 
     let distinct: std::collections::BTreeSet<u32> = generated.iter().copied().collect();
     let text = wit_model::decode(&generated).unwrap_or_default();

@@ -79,6 +79,7 @@ impl Channel {
             capacity,
             seed,
             seeded,
+            chained: false,
             prog_puts: Vec::new(),
             prog_takes: Vec::new(),
             prog_reads: Vec::new(),
@@ -100,6 +101,18 @@ impl Channel {
     /// Give the channel a name (improves trace-error messages).
     pub fn named(self, name: &str) -> Channel {
         self.state.borrow_mut().name = String::from(name);
+        self
+    }
+
+    /// Declare a cross-pass device handoff (R4-4 single-pipeline streams): a
+    /// LATER pass on the same pipeline consumes this channel's puts on the
+    /// device (e.g. a prefill epilogue seeding a decode loop's `tok_in`).
+    /// The producing pass traces before the consumer's ops exist, so without
+    /// this hint the terminal-output inference would declare the channel
+    /// host-read — and a host-visible channel may attach to only one pass.
+    /// Chained channels must stay device-only: no host role, no seed.
+    pub fn chained(self) -> Channel {
+        self.state.borrow_mut().chained = true;
         self
     }
 

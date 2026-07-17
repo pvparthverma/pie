@@ -149,10 +149,19 @@ async fn main(input: String) -> Result<String> {
     });
 
     mu_p.put(vec![mu]);
-    let prefill = Pipeline::new();
-    fwd_p
-        .submit(&prefill)
-        .map_err(|e| format!("prefill submit: {e}"))?;
+    // ONE pipeline for the whole prefill→decode stream (R4-4): the decode
+    // fires below are submitted on this same pipeline. The prefill submit is
+    // final only in the degenerate case where zero decode fires follow.
+    let pipe = Pipeline::new();
+    if max_tokens <= 1 {
+        fwd_p
+            .submit_final(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+    } else {
+        fwd_p
+            .submit(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+    }
     let g0 = tok_out_p
         .take()
         .get::<i32>()
@@ -163,7 +172,6 @@ async fn main(input: String) -> Result<String> {
         .get::<f32>()
         .await
         .map_err(|e| format!("s0 take: {e}"))?[0];
-    prefill.close();
 
     generated.push(g0 as u32);
     surprises.push(s0);
@@ -198,11 +206,17 @@ async fn main(input: String) -> Result<String> {
             rng.put(&r_next);
         });
 
-        let decode = Pipeline::new();
         for step in 1..max_tokens {
             mu_ch.put(vec![mu]);
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit @{step}: {e}"))?;
+            // Fixed budget (the host-updated mu changes the VALUES, not the
+            // fire count): the last submit is knowable at submit time → mark
+            // it final (end of stream; no close needed after the drain).
+            let r = if step + 1 == max_tokens {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit @{step}: {e}"))?;
             let t = tok_out
                 .take()
                 .get::<i32>()
@@ -217,7 +231,6 @@ async fn main(input: String) -> Result<String> {
             surprises.push(s);
             mu -= lr * (s - tau);
         }
-        decode.close();
     }
 
     let mean_s = if surprises.is_empty() {

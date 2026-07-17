@@ -98,6 +98,10 @@ async fn main(input: Input) -> Result<String> {
         .map_err(|e| format!("ws.reserve: {e}"))?;
     let pool_ids = slots.ids().to_vec();
 
+    // ── ONE PIPELINE (R4-4): prefill and decode are one sequential stream.
+    // The host g0 round-trip below stays — its take seeds the decode channels.
+    let pipe = Pipeline::new();
+
     // ───────────────────────── 1. PREFILL FIRE (N-wide) ─────────────────────
     let g0 = {
         let prompt_i32: Vec<i32> = prompt_tokens.iter().map(|&t| t as i32).collect();
@@ -137,17 +141,19 @@ async fn main(input: Input) -> Result<String> {
             rng_p.put(&r_next);
         });
 
-        let prefill = Pipeline::new();
-        fwd_p
-            .submit(&prefill)
-            .map_err(|e| format!("prefill submit: {e}"))?;
-        let first = g0_ch
+        // max_tokens == 1: the prefill spends the whole budget, so it is
+        // knowably the stream's last submit — mark it final (R4-2).
+        let r = if max_tokens == 1 {
+            fwd_p.submit_final(&pipe)
+        } else {
+            fwd_p.submit(&pipe)
+        };
+        r.map_err(|e| format!("prefill submit: {e}"))?;
+        g0_ch
             .take()
             .get::<i32>()
             .await
-            .map_err(|e| format!("g0 take: {e}"))?[0];
-        prefill.close();
-        first
+            .map_err(|e| format!("g0 take: {e}"))?[0]
     };
 
     let mut chat_dec = chat::Decoder::new();
@@ -231,7 +237,6 @@ async fn main(input: Input) -> Result<String> {
         pool_ids_ch.put(&pids);
     });
 
-    let decode = Pipeline::new();
     let budget = if done {
         0
     } else {
@@ -240,8 +245,13 @@ async fn main(input: Input) -> Result<String> {
     let mut submitted = 0usize;
     let mut in_flight = 0usize;
     while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-        fwd.submit(&decode)
-            .map_err(|e| format!("decode submit: {e}"))?;
+        // The budget-determined last submit carries the final-submit marker.
+        let r = if submitted + 1 == budget {
+            fwd.submit_final(&pipe)
+        } else {
+            fwd.submit(&pipe)
+        };
+        r.map_err(|e| format!("decode submit: {e}"))?;
         submitted += 1;
         in_flight += 1;
     }
@@ -268,8 +278,12 @@ async fn main(input: Input) -> Result<String> {
             _ => {}
         }
         if submitted < budget {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit: {e}"))?;
+            let r = if submitted + 1 == budget {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit: {e}"))?;
             submitted += 1;
             in_flight += 1;
         }
@@ -281,7 +295,9 @@ async fn main(input: Input) -> Result<String> {
             .map_err(|e| format!("drain run-ahead output: {e}"))?;
         in_flight -= 1;
     }
-    decode.close();
+    // Every submitted fire was drained above, so this cancels nothing; it
+    // ends stop-path streams that never reached the final-submit marker.
+    pipe.close();
 
     Ok(text)
 }

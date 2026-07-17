@@ -71,16 +71,18 @@ async fn main(_input: String) -> Result<String> {
         rng_p.put(&r_next);
     });
 
-    let prefill = Pipeline::new();
+    // ONE pipeline for the whole prefill→decode stream (R4-4): the run-ahead
+    // decode fires below are submitted on this same pipeline (MAX_TOKENS > 1,
+    // so the prefill submit is never the final one).
+    let pipe = Pipeline::new();
     fwd_p
-        .submit(&prefill)
+        .submit(&pipe)
         .map_err(|e| format!("prefill submit: {e}"))?;
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
 
     let mut got: Vec<u32> = Vec::with_capacity(MAX_TOKENS);
     got.push(g0 as u32);
@@ -113,14 +115,19 @@ async fn main(_input: String) -> Result<String> {
         });
 
         // Prime + fill: launch up to DEPTH chain-linked fires upfront (none
-        // awaited), then FIFO drain + refill one fire per drained token.
-        let decode = Pipeline::new();
+        // awaited), the LAST budget fire marked final (the budget is fixed,
+        // so the last submit is knowable at submit time); then FIFO drain +
+        // refill one fire per drained token.
         let budget = MAX_TOKENS - 1;
         let mut submitted = 0usize;
         let mut inflight = 0usize;
         while inflight < DEPTH && submitted < budget {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit @{submitted}: {e}"))?;
+            let r = if submitted + 1 == budget {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit @{submitted}: {e}"))?;
             submitted += 1;
             inflight += 1;
         }
@@ -136,13 +143,16 @@ async fn main(_input: String) -> Result<String> {
             };
             got.push(t0 as u32);
             if submitted < budget {
-                fwd.submit(&decode)
-                    .map_err(|e| format!("decode submit @{submitted}: {e}"))?;
+                let r = if submitted + 1 == budget {
+                    fwd.submit_final(&pipe)
+                } else {
+                    fwd.submit(&pipe)
+                };
+                r.map_err(|e| format!("decode submit @{submitted}: {e}"))?;
                 submitted += 1;
                 inflight += 1;
             }
         }
-        decode.close();
     }
 
     eprintln!("[ISOLATED_TOPP_PIPELINED] tokens: {got:?}");

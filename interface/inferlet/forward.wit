@@ -119,5 +119,15 @@ interface forward {
         /// `take`/`read` with the fire's error) and fails the pass — further
         /// submits of it error with the root cause.
         submit: func(on: borrow<pipeline>) -> result<_, error>;
+
+        /// `submit` carrying the FINAL-SUBMIT marker: this is the last
+        /// submission of `on`'s ordered stream. The guest knows its last
+        /// submit when it makes it; end-of-stream rides the submission
+        /// stream with the fire (no out-of-band race), and the scheduler
+        /// stops awaiting the pipeline the moment this fire dispatches.
+        /// Any later submit on `on` errors; `close` stays legal and cancels
+        /// whatever is still unexecuted. A failed submit-final leaves the
+        /// pipeline finalized — close/drop is the escape, not a resubmit.
+        submit-final: func(on: borrow<pipeline>) -> result<_, error>;
     }
 }

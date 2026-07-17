@@ -250,7 +250,26 @@ impl ChannelCell {
         }
         if !self.attachments.is_empty() {
             let Some((name, dir)) = extern_binding else {
-                return Err("a private or host-visible channel may attach to only one pass".into());
+                // Same-guest cross-pass chaining (task #32 / R4-4 single-
+                // pipeline streams): a DEVICE-ONLY channel — no host role,
+                // never seeded — may attach to multiple passes. The cell is
+                // the ring-ticket source, so fires of both passes take
+                // sequential tickets in submission order, and the pipeline
+                // FIFO (same-pipeline constraint, §3.4) orders producer
+                // puts before consumer reads on the one device ring — the
+                // prefill→decode `tok_in` handoff. Host-visible or seeded
+                // channels keep the one-pass rule: their host endpoint,
+                // reader mirror, and seed staging are per-pass state.
+                if decl.host_role != HostRole::None
+                    || decl.seeded
+                    || self.role != Some(HostRole::None)
+                    || self.seeded
+                {
+                    return Err(
+                        "a host-visible or seeded channel may attach to only one pass".into(),
+                    );
+                }
+                return Ok(());
             };
             if decl.host_role != HostRole::None || decl.seeded {
                 return Err("shared extern channels cannot have a host role or seed".into());

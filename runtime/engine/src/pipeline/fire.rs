@@ -470,6 +470,7 @@ pub async fn submit_pass<C: FireContext>(
     ctx: &mut C,
     this: Resource<Pipeline>,
     fwd: Resource<ForwardPass>,
+    end_of_stream: bool,
 ) -> Anyhow<Result<(), String>> {
     {
         // Device-geometry pass (Track B): the [B,P] geometry is
@@ -479,7 +480,7 @@ pub async fn submit_pass<C: FireContext>(
         // RUNS AHEAD like any pass (the FIFO carries it; NOT synchronous like
         // the deleted host-replay beam branch).
         if ctx.resources().get(&fwd)?.devgeo.is_some() {
-            return fire_device_geometry(ctx, this, fwd).await;
+            return fire_device_geometry(ctx, this, fwd, end_of_stream).await;
         }
         // W3.1: the PIPELINE owns the in-flight FIFO. Point each of this
         // pass's channels at this pipeline's queue so their `take`/`read`
@@ -489,6 +490,22 @@ pub async fn submit_pass<C: FireContext>(
             let pipeline = ctx.resources().get(&this)?;
             if pipeline.scope.is_closed() {
                 return Ok(Err("pipeline: pipeline is closed".to_string()));
+            }
+            // R4-2: the final-submit marker ends the ordered stream — a
+            // LATER submit is a guest contract error, surfaced here rather
+            // than as a scheduler mystery. `swap` both checks and records
+            // (a marker submit is itself the last legal one).
+            use std::sync::atomic::Ordering;
+            if end_of_stream {
+                if pipeline.finalized.swap(true, Ordering::AcqRel) {
+                    return Ok(Err(
+                        "pipeline: submit-final on an already-finalized pipeline".to_string(),
+                    ));
+                }
+            } else if pipeline.finalized.load(Ordering::Acquire) {
+                return Ok(Err(
+                    "pipeline: submit after the final submit (the stream ended)".to_string(),
+                ));
             }
             (
                 pipeline.fires.clone(),
@@ -1087,6 +1104,7 @@ pub async fn submit_pass<C: FireContext>(
             Some(retry_classifier),
             rs_copy_src,
             rs_copy_dst,
+            end_of_stream,
         )
         .err()
         .map(|error| format!("{error:#}"));
@@ -1246,60 +1264,28 @@ pub async fn copy_into_inner<C: FireContext>(
     Ok(Ok(()))
 }
 
-pub async fn pipeline_close<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>) -> Anyhow<()> {
-    // Close declares "no further submissions": the wave barrier must stop
-    // awaiting this process NOW — not at process exit — or every completing
-    // request holds the quorum through its drain/teardown tail and gets
-    // demoted as a straggler (a normal-workload demotion the scheduler
-    // bans). Quorum-only leave; a later pipeline's submission rejoins
-    // implicitly.
-    crate::scheduler::worker::notify_pipeline_leave(
-        ctx.process_id(),
-        crate::scheduler::worker::LeaveKind::Close,
-    );
-    // Per pipeline.wit, close's in-flight passes "run as far as their inputs
-    // allow" — and LeaveKind::Close promises them an untracked ride with
-    // nothing rejected. So close cancels NOTHING: a guest may close at its
-    // LAST submit (the moment "no further submissions" becomes true) while
-    // tail fires are still queued, then take their outputs after close
-    // returns. The pin-safety drain (W3.1) stays: each fire's prepared
-    // KV/RS writes must finalize before close returns — the pipeline's
-    // effects are settled state to whatever the guest does next (the
-    // concurrent_race probe catches finalization deferred past close). A
-    // close whose remaining passes are input-starved blocks until the guest
-    // side that owed the inputs is torn down; abandoning mid-flight is
-    // `pipeline_drop`'s job (cancel + drain), not close's.
-    let fires = ctx.resources().get(&this).ok().map(|pipeline| {
-        pipeline.scope.close();
-        pipeline.fires.clone()
-    });
-    if let Some(fires) = fires {
-        loop {
-            let fire = fires.lock().unwrap().pop_front();
-            match fire {
-                Some(f) => {
-                    let _ = finalize_op(ctx, f).await;
-                }
-                None => break,
-            }
-        }
-    }
-    Ok(())
-}
-
-pub async fn pipeline_drop<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>) -> Anyhow<()> {
-    // Same quorum-only leave as `pipeline_close` — a dropped pipeline
-    // submits nothing further either (idempotent with the terminate-path
-    // leave when this runs during process teardown).
-    crate::scheduler::worker::notify_pipeline_leave(
-        ctx.process_id(),
-        crate::scheduler::worker::LeaveKind::Close,
-    );
-    // Drain the pipeline's in-flight FIFO before releasing it: each fire
-    // holds a prepared KV/RS write (snapshot pins, pending slots) and the
-    // GPU may still be writing — await + finalize, never abandon
-    // mid-flight (W3.1: the pin-safety drain lives here, not on the pass).
-    let fires = ctx.resources().get(&this).ok().map(|pipeline| {
+/// Shared close/drop body — close = cancel (operator ruling R4-1,
+/// 2026-07-17, reversing iteration 62's cb965fbb "close cancels nothing"):
+/// close and drop mean the same thing. End-of-stream is no longer close's
+/// job (the final-submit marker carries it, R4-2, and the scheduler leaves
+/// at the last fire's wave dispatch, R4-3) — close is the ABORT: every
+/// queued/preparing fire is cancelled and its scheduler books are deleted;
+/// already-dispatched fires are GPU-owned and run to settlement (their
+/// credits were consumed at dispatch, so the ledger is already clean).
+///
+/// ORDER MATTERS: cancel flags are set on every FIFO op BEFORE the leave is
+/// notified, so a preparation finishing asynchronously after the leave sees
+/// its cancel flag and rejects WITHOUT publishing a credit — no stale
+/// publication exists on the close path, which is what lets the W1
+/// leave-transfer stay deleted (F6). The pin-safety finalize drain stays:
+/// each fire's prepared KV/RS state (snapshot pins, pending slots) must
+/// resolve — settled or rejected — before close returns (the
+/// concurrent_race probe catches finalization deferred past close).
+async fn pipeline_cancel_and_drain<C: FireContext>(
+    ctx: &mut C,
+    this: &Resource<Pipeline>,
+) -> Anyhow<()> {
+    let fires = ctx.resources().get(this).ok().map(|pipeline| {
         pipeline.scope.close();
         pipeline.fires.clone()
     });
@@ -1307,6 +1293,10 @@ pub async fn pipeline_drop<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>
         for fire in fires.lock().unwrap().iter() {
             fire.request_cancel();
         }
+        crate::scheduler::worker::notify_pipeline_leave(
+            ctx.process_id(),
+            crate::scheduler::worker::LeaveKind::Close,
+        );
         loop {
             let fire = fires.lock().unwrap().pop_front();
             match fire {
@@ -1316,7 +1306,22 @@ pub async fn pipeline_drop<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>
                 None => break,
             }
         }
+    } else {
+        crate::scheduler::worker::notify_pipeline_leave(
+            ctx.process_id(),
+            crate::scheduler::worker::LeaveKind::Close,
+        );
     }
+    Ok(())
+}
+
+pub async fn pipeline_close<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>) -> Anyhow<()> {
+    pipeline_cancel_and_drain(ctx, &this).await
+}
+
+pub async fn pipeline_drop<C: FireContext>(ctx: &mut C, this: Resource<Pipeline>) -> Anyhow<()> {
+    // Close semantics plus resource deletion (drop implies close, R4-1).
+    pipeline_cancel_and_drain(ctx, &this).await?;
     ctx.resources().delete(this)?;
     Ok(())
 }
@@ -1599,6 +1604,7 @@ async fn fire_device_geometry<C: FireContext>(
     ctx: &mut C,
     this: Resource<Pipeline>,
     fwd: Resource<ForwardPass>,
+    end_of_stream: bool,
 ) -> Anyhow<Result<(), String>> {
     // Wire each of this pass's channels at this pipeline's FIFO (§3.4: all
     // passes binding a channel must submit on ONE pipeline — the entire
@@ -1607,6 +1613,19 @@ async fn fire_device_geometry<C: FireContext>(
         let pipeline = ctx.resources().get(&this)?;
         if pipeline.scope.is_closed() {
             return Ok(Err("pipeline: pipeline is closed".to_string()));
+        }
+        // R4-2 final-submit marker — same contract as the ordinary submit.
+        use std::sync::atomic::Ordering;
+        if end_of_stream {
+            if pipeline.finalized.swap(true, Ordering::AcqRel) {
+                return Ok(Err(
+                    "pipeline: submit-final on an already-finalized pipeline".to_string(),
+                ));
+            }
+        } else if pipeline.finalized.load(Ordering::Acquire) {
+            return Ok(Err(
+                "pipeline: submit after the final submit (the stream ended)".to_string(),
+            ));
         }
         (
             pipeline.fires.clone(),
@@ -1928,6 +1947,7 @@ async fn fire_device_geometry<C: FireContext>(
         copy_dst,
         rs_copy_src,
         rs_copy_dst,
+        end_of_stream,
     )
     .err()
     .map(|error| format!("{error:#}"));

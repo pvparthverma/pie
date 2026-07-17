@@ -164,9 +164,12 @@ async fn start_stream(prompt: &[u32], budget: usize) -> Result<(u32, Stream)> {
         g0_ch.put(&tok);
     });
 
-    let prefill = Pipeline::new();
+    // ONE pipeline for the whole stream (R4-4): the prefill and every decode
+    // fire of this generation submit here (the Stream carries it). The g0
+    // handoff still rides the host (awaited take), unchanged.
+    let pipeline = Pipeline::new();
     fwd_p
-        .submit(&prefill)
+        .submit(&pipeline)
         .map_err(|e| format!("prefill submit: {e}"))?;
     let g0 = g0_ch
         .take()
@@ -174,7 +177,6 @@ async fn start_stream(prompt: &[u32], budget: usize) -> Result<(u32, Stream)> {
         .await
         .map_err(|e| format!("g0 take: {e}"))?;
     let g0 = g0.first().copied().unwrap_or(0) as u32;
-    prefill.close();
 
     // ── 2. DECODE PASS (1-wide, device loop-carried): the epilogue carries
     //       the sampled token into the next fire's embed (the run-ahead
@@ -240,7 +242,7 @@ async fn start_stream(prompt: &[u32], budget: usize) -> Result<(u32, Stream)> {
     Ok((
         g0,
         Stream {
-            pipeline: Pipeline::new(),
+            pipeline,
             decode: fwd,
             out,
             pool_ids_ch,

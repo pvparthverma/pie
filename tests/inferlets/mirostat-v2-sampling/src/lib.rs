@@ -190,10 +190,18 @@ async fn main(input: Input) -> Result<Output> {
     });
 
     mu_p.put(vec![mu]);
-    let prefill = Pipeline::new();
-    fwd_p
-        .submit(&prefill)
-        .map_err(|e| format!("prefill submit: {e}"))?;
+    // ONE pipeline for the whole stream (R4-4): prefill and decode are one
+    // sequential stream. The host round-trip on g0/s0 stays — the host mu
+    // update seeds the decode channels below.
+    let pipe = Pipeline::new();
+    // max_tokens == 1: the prefill spends the whole budget, so it is
+    // knowably the stream's last submit — mark it final.
+    let r = if max_tokens == 1 {
+        fwd_p.submit_final(&pipe)
+    } else {
+        fwd_p.submit(&pipe)
+    };
+    r.map_err(|e| format!("prefill submit: {e}"))?;
     let g0 = tok_out_p
         .take()
         .get::<i32>()
@@ -204,7 +212,6 @@ async fn main(input: Input) -> Result<Output> {
         .get::<f32>()
         .await
         .map_err(|e| format!("s0 take: {e}"))?[0];
-    prefill.close();
 
     generated.push(g0 as u32);
     surprises.push(s0);
@@ -245,13 +252,18 @@ async fn main(input: Input) -> Result<Output> {
             mu_state.put(&mu_next);
         });
 
-        let decode = Pipeline::new();
         let budget = max_tokens - 1;
         let mut submitted = 0usize;
         let mut in_flight = 0usize;
         while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
+            // Fixed budget, no stop tokens: the budget-determined last
+            // submit is knowable and carries the final-submit marker.
+            let r = if submitted + 1 == budget {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
             submitted += 1;
             in_flight += 1;
         }
@@ -271,13 +283,19 @@ async fn main(input: Input) -> Result<Output> {
             surprises.push(s);
             mu -= lr * (s - tau);
             if submitted < budget {
-                fwd.submit(&decode)
-                    .map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
+                let r = if submitted + 1 == budget {
+                    fwd.submit_final(&pipe)
+                } else {
+                    fwd.submit(&pipe)
+                };
+                r.map_err(|e| format!("decode submit @{}: {e}", submitted + 1))?;
                 submitted += 1;
                 in_flight += 1;
             }
         }
-        decode.close();
+        // The stream already ended via the final-submit marker and every
+        // fire was drained; this close cancels nothing.
+        pipe.close();
     }
 
     let mean_s = if surprises.is_empty() {

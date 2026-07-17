@@ -174,6 +174,17 @@ impl Channel {
         self
     }
 
+    /// Declare a cross-pass device handoff (R4-4 single-pipeline streams):
+    /// a LATER pass on the same pipeline consumes this channel's puts on
+    /// the device — e.g. a prefill epilogue seeding the decode loop's
+    /// `tok_in`, so decode fires can be submitted run-ahead of the prefill
+    /// with no host round-trip. Chained channels are device-only: no host
+    /// role, no seed; host copies ride separate per-pass channels.
+    pub fn chained(mut self) -> Channel {
+        self.dsl = self.dsl.chained();
+        self
+    }
+
     /// `Channel::from(v)` — a channel seeded full with the per-instance value
     /// `v` (overview §1). The seed is instance data (D2): it rides the WIT
     /// channel as a pre-submit `put`, never the container.
@@ -1011,6 +1022,18 @@ impl<'a> ForwardPass<'a> {
         bound.submit(&on.wit)
     }
 
+    /// `submit_final(&pipeline)` — `submit` carrying the FINAL-SUBMIT
+    /// marker: this is the last submission of `on`'s ordered stream. Call
+    /// it the moment you know a submit is your last (`submitted == budget`)
+    /// — the engine stops awaiting the pipeline at this fire's dispatch, so
+    /// the drain tail never holds the wave barrier. Later submits on `on`
+    /// error; `close()` stays legal and CANCELS whatever is still
+    /// unexecuted (the early-stop path).
+    pub fn submit_final(&self, on: &Pipeline) -> Result<(), String> {
+        let bound = self.bound()?;
+        bound.submit_final(&on.wit)
+    }
+
     /// Lower + bind, memoized. Traces the stage closures once into the canonical
     /// container, orders the WIT channel handles by the builder↔bridge contract,
     /// and calls `forward-pass.new` (bind errors surface here as the validator's
@@ -1094,6 +1117,19 @@ impl<'a> Default for ForwardPass<'a> {
 /// Ordering across fires is carried by the channels' full/empty bits, not
 /// host code. Working-set mutators ([`WorkingSet::fork`]/`slice`/`discard`/
 /// `copy_into`) and [`ForwardPass::submit`] take `&Pipeline`.
+///
+/// # Canonical usage (one pipeline per sequential stream)
+///
+/// A `Pipeline` is an ordering domain, not a program: heterogeneous passes
+/// (an N-wide prefill, then a loop-carried decode) are ONE sequential
+/// stream and belong on ONE pipeline — never split phases of the same
+/// stream across pipelines. Mark the last submission with
+/// [`ForwardPass::submit_final`]; on an early stop (stop token), call
+/// [`Pipeline::close`], which CANCELS everything still unexecuted — takes
+/// of cancelled fires error, so a drain loop must tolerate that. Separate
+/// pipelines are for genuinely CONCURRENT streams only (draft vs target
+/// model in speculative decoding, parallel beam branches, independent
+/// requests) — each such stream still ends with its own `submit_final`.
 pub struct Pipeline {
     wit: wit_pipeline::Pipeline,
 }
@@ -1105,7 +1141,11 @@ impl Pipeline {
         }
     }
 
-    /// `close()` — signal no further submissions (implied by drop).
+    /// `close()` — CANCEL the pipeline (implied by drop; close and drop
+    /// mean the same thing): queued/preparing fires are cancelled and
+    /// discarded, already-dispatched fires run to settlement. This is the
+    /// early-stop/abort path — the normal end of a stream is
+    /// [`ForwardPass::submit_final`] on its last submission.
     pub fn close(&self) {
         self.wit.close();
     }

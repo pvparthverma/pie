@@ -231,6 +231,7 @@ mod tests {
             preparation_retries: 0,
             credit_published: false,
             quorum_generation: 0,
+            end_of_stream: false,
             timing: None,
         }
     }

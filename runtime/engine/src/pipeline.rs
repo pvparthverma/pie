@@ -60,6 +60,12 @@ pub struct Pipeline {
     pub fires: PendingFires,
     pub(crate) failure: PipelineFailure,
     pub(crate) scope: crate::store::PipelineScope,
+    /// A final-submit marker was accepted (`forward-pass.submit-final`,
+    /// R4-2): the ordered stream ends at that fire, so any LATER submit on
+    /// this pipeline is a guest contract error (rejected in
+    /// `fire::submit_pass`). `close` stays legal after the marker — it
+    /// cancels whatever is still unexecuted (R4-1).
+    pub(crate) finalized: std::sync::atomic::AtomicBool,
 }
 
 impl Pipeline {
@@ -75,6 +81,7 @@ impl Pipeline {
                     .upgrade()
                     .is_none_or(|fires| fires.lock().unwrap().is_empty())
             }),
+            finalized: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }

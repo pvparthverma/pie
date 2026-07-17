@@ -294,6 +294,31 @@ impl Instance {
         seeds: &[(u32, Value)],
         externs: &[(u32, ExternChannel)],
     ) -> Result<Instance, HostError> {
+        Instance::new_full(bound, seeds, externs, &[])
+    }
+
+    /// Like [`Self::new_with_externs`], plus driver-designated shared rings
+    /// for channels the container does NOT declare extern: same-guest
+    /// cross-pass chaining (R4-4) — two passes of one pipeline attach the
+    /// same DEVICE-ONLY channel, and the driver hands both instances one
+    /// ring so a producer pass's put is visible to the consumer pass. A
+    /// `seeded` channel cannot be shared this way (seed staging is
+    /// per-instance state).
+    pub fn new_with_shared_rings(
+        bound: &BoundTrace,
+        seeds: &[(u32, Value)],
+        externs: &[(u32, ExternChannel)],
+        shared: &[(u32, ExternChannel)],
+    ) -> Result<Instance, HostError> {
+        Instance::new_full(bound, seeds, externs, shared)
+    }
+
+    fn new_full(
+        bound: &BoundTrace,
+        seeds: &[(u32, Value)],
+        externs: &[(u32, ExternChannel)],
+        shared: &[(u32, ExternChannel)],
+    ) -> Result<Instance, HostError> {
         let mut channels = Vec::with_capacity(bound.container.channels.len());
         for (i, decl) in bound.container.channels.iter().enumerate() {
             let ty = bound.channel_types[i];
@@ -303,6 +328,13 @@ impl Instance {
                     .find(|(c, _)| *c == i as u32)
                     .ok_or(HostError::ExternUnpaired)?;
                 if ch.ty != ty || ch.capacity != decl.capacity as usize {
+                    return Err(HostError::TypeMismatch);
+                }
+                channels.push(Chan::Shared(ch.clone()));
+                continue;
+            }
+            if let Some((_, ch)) = shared.iter().find(|(c, _)| *c == i as u32) {
+                if ch.ty != ty || ch.capacity != decl.capacity as usize || decl.seeded {
                     return Err(HostError::TypeMismatch);
                 }
                 channels.push(Chan::Shared(ch.clone()));

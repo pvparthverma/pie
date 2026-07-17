@@ -88,16 +88,24 @@ async fn main(input: String) -> Result<String> {
         g0_ch.put(&t);
     });
 
-    let prefill = Pipeline::new();
-    fwd_p
-        .submit(&prefill)
-        .map_err(|e| format!("prefill submit: {e}"))?;
+    // ONE pipeline for the whole prefill→decode stream (R4-4): the decode
+    // fires below are submitted on this same pipeline. The prefill submit is
+    // final only in the degenerate case where zero decode fires follow.
+    let pipe = Pipeline::new();
+    if max_tokens == 1 {
+        fwd_p
+            .submit_final(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+    } else {
+        fwd_p
+            .submit(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+    }
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
 
     let mut generated: Vec<u32> = Vec::with_capacity(max_tokens);
     generated.push(g0 as u32);
@@ -128,10 +136,15 @@ async fn main(input: String) -> Result<String> {
             out.put(&t);
         });
 
-        let decode = Pipeline::new();
         for step in 1..max_tokens {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit @{step}: {e}"))?;
+            // Fixed budget: the last submit is knowable at submit time → mark
+            // it final (end of stream; no close needed after the drain).
+            let r = if step + 1 == max_tokens {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit @{step}: {e}"))?;
             let t = out
                 .take()
                 .get::<i32>()
@@ -142,7 +155,6 @@ async fn main(input: String) -> Result<String> {
             };
             generated.push(t0 as u32);
         }
-        decode.close();
     }
 
     let result = format!("generated {} tokens: {:?}", generated.len(), generated);

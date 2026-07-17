@@ -162,7 +162,7 @@ impl Decoder {
     /// cursor. Geometry + mask evolve in-graph (the device carrier); the host
     /// only feeds `pool_ids` per fire and drains `out` — so submits can run
     /// `depth` ahead of the drain.
-    fn decode_pass(&self, g0: u32) -> DecodeLoop {
+    fn decode_pass(&self, g0: u32, pipeline: Pipeline) -> DecodeLoop {
         let n = self.seq;
         let pool = self.pool;
         let pool_pages = self.pool_pages;
@@ -230,7 +230,7 @@ impl Decoder {
             fwd,
             out,
             pool_ids_ch,
-            pipeline: Pipeline::new(),
+            pipeline,
         }
     }
 }
@@ -309,10 +309,11 @@ async fn generate(
         prompt
     };
 
-    // Fire #1: the N-wide prompt prefill (token #1 of the budget).
-    let prefill_pipe = Pipeline::new();
-    let g0 = d.prefill(prompt, &prefill_pipe).await?;
-    prefill_pipe.close();
+    // ONE pipeline per generate (R4-4): fire #1 — the N-wide prompt prefill
+    // (token #1 of the budget) — and every decode fire submit here; the
+    // DecodeLoop takes it over and closes it after the final drain.
+    let pipeline = Pipeline::new();
+    let g0 = d.prefill(prompt, &pipeline).await?;
     let mut out = Vec::with_capacity(max_tokens);
     if stop.contains(&g0) {
         return Ok(out); // stopped on the first token; nothing decoded
@@ -329,7 +330,7 @@ async fn generate(
     };
     let budget = max_tokens - 1; // decode fires (each yields one token)
 
-    let dl = d.decode_pass(g0);
+    let dl = d.decode_pass(g0, pipeline);
     let mut submitted = 0usize;
     let mut inflight = 0usize;
 

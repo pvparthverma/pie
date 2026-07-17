@@ -176,6 +176,24 @@ pub(super) struct PipelineEpoch {
     generation: u64,
 }
 
+/// Per-process stream accounting for leave-at-last-dispatch (operator ruling
+/// R4-3, 2026-07-17). `undispatched` counts fires admitted to the scheduler
+/// (any queue state: preparing, blocked, credited) that have not yet been
+/// consumed by a wave dispatch or terminally rejected; `end_seen` records
+/// that a final-submit marker arrived (`PendingRequest::end_of_stream`).
+/// When `end_seen && undispatched == 0` the process leaves the wait-set
+/// automatically — drain fires ride dense waves as first-class members and
+/// the row disappears the moment its last fire dispatches, so the barrier
+/// never awaits a stream that has ended (close-at-last-submit's win) and
+/// nothing ever rides untracked on the way out (W1's leak class is
+/// unconstructible). NOT a wait-set row: admission must not make a brand-new
+/// pipeline awaited before its first credit (the no-early-join rule).
+#[derive(Debug, Default)]
+struct StreamBooks {
+    undispatched: usize,
+    end_seen: bool,
+}
+
 pub(super) struct WaitAllPolicy {
     /// Rolling estimate (EWMA, α=1/8) of the wave retire-to-retire cadence
     /// in µs. The straggler idleness threshold is `wave_window + cadence`:
@@ -194,6 +212,11 @@ pub(super) struct WaitAllPolicy {
     /// BTreeMap for deterministic `missing` ordering.
     active: BTreeMap<ProcessId, PipelineWaveState>,
     generations: BTreeMap<ProcessId, u64>,
+    /// Stream lifecycle books per process (R4-3 leave-at-last-dispatch).
+    /// Keyed by the same pid as `active`/`generations`; entries exist only
+    /// while the process has admitted-but-undispatched fires or an unmet
+    /// final-submit marker, and are cleared by every leave.
+    streams: BTreeMap<ProcessId, StreamBooks>,
     /// Untracked (pipeline-less) requests in the current wave: counted so an
     /// untracked-only batch still fires, never awaited.
     untracked_ready: usize,
@@ -216,6 +239,7 @@ impl WaitAllPolicy {
             in_flight: 0,
             active: BTreeMap::new(),
             generations: BTreeMap::new(),
+            streams: BTreeMap::new(),
             untracked_ready: 0,
             wave_started: None,
             ever_fired: false,
@@ -247,6 +271,13 @@ impl WaitAllPolicy {
                 state.demoted,
                 state.in_flight,
                 state.generation,
+            );
+        }
+        for (pid, books) in &self.streams {
+            let _ = write!(
+                out,
+                "\n  stream {pid}: undispatched={} end_seen={}",
+                books.undispatched, books.end_seen,
             );
         }
         out
@@ -321,20 +352,72 @@ impl WaitAllPolicy {
         }
     }
 
-    /// A pipeline left the fleet (cancel / kill / exit / TASK-A terminate /
-    /// TASK-B preempt). Its requests already in the wave ride along as
-    /// untracked; it is no longer awaited. Rejoin is implicit on its next
-    /// request after restore.
+    /// A pipeline left the fleet (close=cancel / kill / exit / TASK-A
+    /// terminate / TASK-B preempt / R4-3 auto-leave at last dispatch). The
+    /// row and its stream books are deleted and the identity generation
+    /// bumps; a stale-stamped straggler request routes untracked from here
+    /// on (`quorum_pid`). The W1 credit TRANSFER (wave_ready →
+    /// untracked_ready) is DELETED (F6, operator ruling 2026-07-17): under
+    /// close=cancel the worker rejects the pipeline's queued fires — and
+    /// returns their credits — BEFORE this leave, and the auto-leave fires
+    /// only at zero undispatched fires, so a row with a live credit cannot
+    /// reach here on either path. The remaining leave classes with work
+    /// still queued (TASK-B preempt/Suspend) previously relied on the
+    /// untracked ride; their stranded credits now vanish with the row and
+    /// the fires consume via the saturating untracked floor — flagged for
+    /// an operator ruling (hold-and-resume vs drain), not solved here.
+    /// Rejoin is implicit on the process's next request.
     pub fn on_pipeline_leave(&mut self, pid: ProcessId) {
-        if let Some(state) = self.active.remove(&pid) {
-            self.untracked_ready += state.wave_ready;
-        }
+        self.active.remove(&pid);
+        self.streams.remove(&pid);
         *self.generations.entry(pid).or_default() += 1;
         if self.active.is_empty() {
             self.ever_fired = false;
             self.cold_hold_deadline = None;
             self.wave_started = None;
         }
+    }
+
+    /// A tracked fire was admitted to the scheduler queue (or re-admitted by
+    /// a driver RETRY re-arm, `end_of_stream == false` there). CONTRACT:
+    /// callers stamp-guard — the pid must be the request's CURRENT
+    /// `quorum_pid`. Books only; never creates a wait-set row (no-early-join).
+    pub fn on_fire_admitted(&mut self, pid: ProcessId, end_of_stream: bool) {
+        let books = self.streams.entry(pid).or_default();
+        books.undispatched += 1;
+        books.end_seen |= end_of_stream;
+    }
+
+    /// A tracked fire terminally left the undispatched set — consumed by a
+    /// wave dispatch or rejected after admission. Returns `true` when the
+    /// stream is complete (final-submit marker seen and nothing left to
+    /// dispatch): the caller must then invoke [`Self::complete_stream`].
+    /// Two-phase so a wave's participant loop finishes all its decrements
+    /// before any row/generation mutation. Stamp-guarded by the caller.
+    /// Missing books are a tolerated no-op: requests injected into the queue
+    /// without a receipt admission (worker unit tests drive dispatch
+    /// directly) resolve against nothing, and stamp-guarding already filters
+    /// every stale path.
+    #[must_use]
+    pub fn on_fire_resolved(&mut self, pid: ProcessId) -> bool {
+        let Some(books) = self.streams.get_mut(&pid) else {
+            return false;
+        };
+        books.undispatched = books.undispatched.saturating_sub(1);
+        books.end_seen && books.undispatched == 0
+    }
+
+    /// R4-3 auto-leave: the stream's last fire dispatched (or terminally
+    /// resolved) after its final-submit marker. All credits were consumed or
+    /// returned with the fires themselves, so the row must be credit-free.
+    pub fn complete_stream(&mut self, pid: ProcessId) {
+        debug_assert!(
+            self.active
+                .get(&pid)
+                .is_none_or(|state| state.wave_ready == 0),
+            "completed stream still holds readiness credits"
+        );
+        self.on_pipeline_leave(pid);
     }
 
     /// The wait-set size (probe/test accessor).
@@ -772,46 +855,84 @@ mod tests {
         );
     }
 
-    /// W1 regression: a pipeline that closes with fires straddling the
-    /// leave (one credited, one still preparing) must keep the books
-    /// balanced. The leave moves the credited fire's readiness to
-    /// `untracked_ready` and bumps the identity generation; the straggler
-    /// fire's post-leave publication carries a STALE stamp, so the worker
-    /// routes it untracked (`quorum_pid`) — no ghost row may re-form, and
-    /// consumption mirrors publication so everything drains to zero. A
-    /// successor pipeline of the same process re-arms legitimately under
-    /// the new generation.
+    /// W1 regression, retargeted under close=cancel (R4-1/F6): a pipeline
+    /// that closes with fires straddling the leave (one credited+queued,
+    /// one still preparing) keeps the books balanced with NO untracked
+    /// transfer. The worker rejects the queued fire — returning its credit
+    /// and resolving its stream book — BEFORE the leave lands, and the
+    /// preparing fire was cancel-flagged before the leave notification, so
+    /// it rejects without ever publishing. Zero untracked at every step,
+    /// no ghost row, no assert trip; a successor pipeline of the same
+    /// process re-arms legitimately under the new generation.
     #[test]
-    fn close_straddling_fires_route_untracked_and_balance() {
+    fn close_cancels_straddling_fires_with_zero_untracked() {
         let mut policy = WaitAllPolicy::new(64, None);
         let process = pid();
         let now = Instant::now();
         let admitted_generation = policy.generation_of(process);
-        // F_{n-1}: admitted and credited before the close.
+        // F_{n-1}: admitted and credited before the close; F_n admitted,
+        // still preparing (no credit yet).
+        policy.on_fire_admitted(process, false);
+        policy.on_fire_admitted(process, false);
         policy.on_pipeline_request(Some(process), now);
-        // decode.close(): quorum-only leave.
+        // pipeline.close(): the worker rejects the queued fire first
+        // (credit returned, book resolved — no marker, so no completion),
+        // the preparing fire resolves its book without a credit, then the
+        // leave deletes the empty row and bumps the generation.
+        policy.on_request_dropped(Some(process));
+        assert!(!policy.on_fire_resolved(process));
+        assert!(!policy.on_fire_resolved(process));
         policy.on_pipeline_leave(process);
-        assert_eq!(policy.untracked_ready_count(), 1);
-        assert_eq!(policy.active_pipelines(), 0);
+        assert_eq!(
+            policy.untracked_ready_count(),
+            0,
+            "close must not transfer credits untracked (F6)"
+        );
+        assert_eq!(policy.active_pipelines(), 0, "no ghost row may re-form");
         assert_ne!(
             policy.generation_of(process),
             admitted_generation,
             "a leave must bump the identity generation"
         );
-        // F_n finishes preparation AFTER the leave: its stamp is stale, so
-        // the worker publishes it untracked (this call is `quorum_pid`'s
-        // routing outcome).
-        policy.on_pipeline_join(None);
-        policy.on_pipeline_request(None, now);
-        assert_eq!(policy.untracked_ready_count(), 2);
-        assert_eq!(policy.active_pipelines(), 0, "no ghost row may re-form");
-        // Both fires dispatch untracked; the books drain to zero.
-        let epochs = policy.on_wave_dispatched(&[None, None], now);
-        policy.on_wave_retired(&epochs);
-        assert_eq!(policy.untracked_ready_count(), 0);
         // A successor pipeline of the SAME process is tracked again.
+        policy.on_fire_admitted(process, false);
         policy.on_pipeline_request(Some(process), now);
         assert_eq!(policy.active_pipelines(), 1);
+        assert_eq!(policy.untracked_ready_count(), 0);
+    }
+
+    /// R4-3: a stream that marks its final submit leaves the wait-set at
+    /// its last fire's wave dispatch — not before (an undispatched fire
+    /// keeps the row awaited, marker or not) and with nothing riding
+    /// untracked on the way out.
+    #[test]
+    fn marker_stream_leaves_at_last_dispatch() {
+        let mut policy = WaitAllPolicy::new(64, None);
+        let process = pid();
+        let now = Instant::now();
+        let admitted_generation = policy.generation_of(process);
+        // F_1 plain, F_2 carries the final-submit marker; both credited.
+        policy.on_fire_admitted(process, false);
+        policy.on_fire_admitted(process, true);
+        policy.on_pipeline_join(Some(process));
+        policy.on_pipeline_request(Some(process), now);
+        policy.on_pipeline_request(Some(process), now);
+        // F_1 dispatches: marker already seen, but F_2 is undispatched —
+        // the row must stay.
+        let epochs_1 = policy.on_wave_dispatched(&[Some(process)], now);
+        assert!(!policy.on_fire_resolved(process));
+        assert_eq!(policy.active_pipelines(), 1);
+        // F_2 dispatches: the stream is complete → auto-leave, zero
+        // untracked, fresh generation.
+        let epochs_2 = policy.on_wave_dispatched(&[Some(process)], now);
+        assert!(policy.on_fire_resolved(process));
+        policy.complete_stream(process);
+        assert_eq!(policy.active_pipelines(), 0);
+        assert_eq!(policy.untracked_ready_count(), 0);
+        assert_ne!(policy.generation_of(process), admitted_generation);
+        // Retirement of the departed stream's waves is a clean no-op.
+        policy.on_wave_retired(&epochs_1);
+        policy.on_wave_retired(&epochs_2);
         assert_eq!(policy.untracked_ready_count(), 0);
     }
 
@@ -826,12 +947,13 @@ mod tests {
         let mut policy = WaitAllPolicy::new(64, None);
         let closer = pid();
         let start = Instant::now();
-        // A full close-straddle cycle, fully drained.
+        // A full close=cancel cycle, fully drained: the queued fire's
+        // credit returns at the reject, then the leave (R4-1 order).
+        policy.on_fire_admitted(closer, false);
         policy.on_pipeline_request(Some(closer), start);
+        policy.on_request_dropped(Some(closer));
+        let _ = policy.on_fire_resolved(closer);
         policy.on_pipeline_leave(closer);
-        policy.on_pipeline_request(None, start); // stale F_n, routed untracked
-        let epochs = policy.on_wave_dispatched(&[None, None], start);
-        policy.on_wave_retired(&epochs);
         assert_eq!(policy.untracked_ready_count(), 0);
         // Long after (>> wave window), a fresh fleet gathers: B is ready,
         // C has joined but is not launch-ready yet.

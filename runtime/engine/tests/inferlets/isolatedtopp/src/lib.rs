@@ -73,16 +73,18 @@ async fn main(_input: String) -> Result<String> {
         rng_p.put(&r_next);
     });
 
-    let prefill = Pipeline::new();
+    // ONE pipeline for the whole prefill→decode stream (R4-4): the decode
+    // fires below are submitted on this same pipeline (MAX_TOKENS > 1, so the
+    // prefill submit is never the final one).
+    let pipe = Pipeline::new();
     fwd_p
-        .submit(&prefill)
+        .submit(&pipe)
         .map_err(|e| format!("prefill submit: {e}"))?;
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
 
     let mut got: Vec<u32> = Vec::with_capacity(MAX_TOKENS);
     got.push(g0 as u32);
@@ -111,10 +113,15 @@ async fn main(_input: String) -> Result<String> {
             rng.put(&r_next);
         });
 
-        let decode = Pipeline::new();
         for step in 1..MAX_TOKENS {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit @{step}: {e}"))?;
+            // Fixed budget: the last submit is knowable at submit time → mark
+            // it final (end of stream; no close needed after the drain).
+            let r = if step + 1 == MAX_TOKENS {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit @{step}: {e}"))?;
             let t = out
                 .take()
                 .get::<i32>()
@@ -125,7 +132,6 @@ async fn main(_input: String) -> Result<String> {
             };
             got.push(t0 as u32);
         }
-        decode.close();
     }
 
     eprintln!("[ISOLATED_TOPP] tokens: {got:?}");

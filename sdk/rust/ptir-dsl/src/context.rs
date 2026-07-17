@@ -36,6 +36,12 @@ pub struct ChannelState {
     /// its bytes are instance data, never in the container (D2).
     pub seed: Option<ConstData>,
     pub seeded: bool,
+    /// Author-asserted cross-pass consumer (`Channel::chained`): a LATER pass
+    /// on the same pipeline consumes this channel's puts device-side. Forces
+    /// `HostRole::None` (the terminal-output inference would otherwise read a
+    /// put-only producer trace as host-read) and drops the synthesized
+    /// auto-drain so the put survives for the sibling pass.
+    pub chained: bool,
 
     // -- endpoint claims (host-role derivation + span lints) --
     pub prog_puts: Vec<(Stage, Span)>,

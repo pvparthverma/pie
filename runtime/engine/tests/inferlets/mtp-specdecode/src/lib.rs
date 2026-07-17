@@ -54,6 +54,7 @@ fn committed_len(tail: &[i32]) -> usize {
 /// (native MTP argmax) for window 1.
 async fn bootstrap(
     ws: &'static WorkingSet,
+    pipeline: &Pipeline,
     prompt: &[u32],
     k: u32,
     max_pages: u32,
@@ -82,8 +83,7 @@ async fn bootstrap(
         drafts_out.put(&drafts);
     });
 
-    let pipeline = Pipeline::new();
-    fwd.submit(&pipeline)
+    fwd.submit(pipeline)
         .map_err(|e| format!("bootstrap submit: {e}"))?;
     let seed = get_i32(seed_out.take())
         .await?
@@ -91,7 +91,6 @@ async fn bootstrap(
         .copied()
         .ok_or_else(|| "bootstrap: empty seed".to_string())?;
     let drafts = get_i32(drafts_out.take()).await?;
-    pipeline.close();
     Ok((seed, drafts))
 }
 
@@ -102,6 +101,7 @@ async fn bootstrap(
 /// Returns `(commit [k+1], next_drafts [k])`.
 async fn verify_window(
     ws: &'static WorkingSet,
+    pipeline: &Pipeline,
     k: u32,
     seed: i32,
     draft: &[i32],
@@ -144,12 +144,10 @@ async fn verify_window(
     });
 
     toks.put(window);
-    let pipeline = Pipeline::new();
-    fwd.submit(&pipeline)
+    fwd.submit(pipeline)
         .map_err(|e| format!("verify submit: {e}"))?;
     let commit = get_i32(commit_out.take()).await?;
     let drafts = get_i32(drafts_out.take()).await?;
-    pipeline.close();
     Ok((commit, drafts))
 }
 
@@ -171,7 +169,14 @@ async fn main(input: String) -> Result<String> {
     ws.reserve(max_pages)
         .map_err(|e| format!("ws.reserve: {e}"))?;
 
-    let (seed0, draft0) = bootstrap(ws, &prompt, k, max_pages).await?;
+    // ONE pipeline for the whole stream (R4-4): the bootstrap and every
+    // verify window continue the same sequential decode, so all their fires
+    // submit here. The loop is acceptance-driven (the last submit is not
+    // knowable at submit time), so the stream ends with a close after the
+    // final drain instead of a final-submit marker.
+    let pipeline = Pipeline::new();
+
+    let (seed0, draft0) = bootstrap(ws, &pipeline, &prompt, k, max_pages).await?;
     let mut seq_len: u32 = prompt.len() as u32 + k - 1;
 
     let mut committed: Vec<u32> = prompt.clone();
@@ -182,7 +187,8 @@ async fn main(input: String) -> Result<String> {
     let mut generated: u32 = 1;
 
     while generated < MAX_TOKENS {
-        let (commit, drafts) = verify_window(ws, k, seed, &draft, seq_len, max_pages).await?;
+        let (commit, drafts) =
+            verify_window(ws, &pipeline, k, seed, &draft, seq_len, max_pages).await?;
         let clen = committed_len(&commit);
         seq_len += clen as u32;
         let n_acc = clen.saturating_sub(1);
@@ -194,6 +200,8 @@ async fn main(input: String) -> Result<String> {
         draft = drafts;
         seed = *committed.last().unwrap_or(&0) as i32;
     }
+    // Every window's takes have drained: this close cancels nothing.
+    pipeline.close();
 
     let total_acc: usize = accepted_lengths.iter().sum();
     let steps = accepted_lengths.len();

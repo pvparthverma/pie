@@ -122,16 +122,17 @@ async fn main(_input: String) -> Result<String> {
         g0_ch.put(&t);
         rng_p.put(&r_next);
     });
-    let prefill = Pipeline::new();
+    // ONE pipeline for the whole stream (R4-4): the prefill and every kind's
+    // decode fires continue the SAME growing context, so they all submit here.
+    let pipeline = Pipeline::new();
     fwd_p
-        .submit(&prefill)
+        .submit(&pipeline)
         .map_err(|e| format!("prefill submit: {e}"))?;
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
 
     // `count` = total tokens generated so far (across every kind), INCLUDING
     // `last_tok`; the next fire embeds `last_tok` at absolute position
@@ -178,10 +179,15 @@ async fn main(_input: String) -> Result<String> {
                 rng.put(&r_next);
             });
 
-            let pipeline = Pipeline::new();
+            // Fixed budget: the last kind's last step is knowably the final
+            // submit of the stream, so it carries the final-submit marker.
             for step in 0..steps {
-                fwd.submit(&pipeline)
-                    .map_err(|e| format!("{name} submit @{step}: {e}"))?;
+                let r = if i + 1 == samplers.len() && step + 1 == steps {
+                    fwd.submit_final(&pipeline)
+                } else {
+                    fwd.submit(&pipeline)
+                };
+                r.map_err(|e| format!("{name} submit @{step}: {e}"))?;
                 let t = out
                     .take()
                     .get::<i32>()
@@ -194,7 +200,6 @@ async fn main(_input: String) -> Result<String> {
                 last_tok = t0;
                 count += 1;
             }
-            pipeline.close();
         }
 
         eprintln!("[MULTISAMP] {name} tokens: {got:?}");

@@ -103,22 +103,31 @@ async fn main(input: Input) -> Result<String> {
         first_out.put(reshape(reduce_argmax(intrinsics::logits()), [1]));
     });
 
-    let prefill_pipeline = Pipeline::new();
-    prefill
-        .submit(&prefill_pipeline)
-        .map_err(|e| format!("attention-sink prefill: {e}"))?;
+    // ONE pipeline for the whole stream (R4-4): prefill and decode are one
+    // sequential stream. The host round-trip on `first` stays — its take
+    // seeds the decode channels below.
+    let pipeline = Pipeline::new();
+    // max_tokens == 1: the prefill spends the whole budget, so it is
+    // knowably the stream's last submit — mark it final.
+    let r = if input.max_tokens == 1 {
+        prefill.submit_final(&pipeline)
+    } else {
+        prefill.submit(&pipeline)
+    };
+    r.map_err(|e| format!("attention-sink prefill: {e}"))?;
     let first = first_out
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("read first token: {e}"))?[0] as u32;
-    prefill_pipeline.close();
 
     let mut generated = Vec::with_capacity(input.max_tokens);
     if !stop_tokens.contains(&first) {
         generated.push(first);
     }
     if generated.len() >= input.max_tokens || stop_tokens.contains(&first) {
+        // The only fire has settled (its take succeeded), so dropping the
+        // pipeline here (drop == close) cancels nothing.
         return wit_model::decode(&generated);
     }
 
@@ -172,14 +181,17 @@ async fn main(input: Input) -> Result<String> {
         pool_ids_input.put(&ids);
     });
 
-    let pipeline = Pipeline::new();
     let budget = input.max_tokens.saturating_sub(generated.len());
     let mut submitted = 0usize;
     let mut in_flight = 0usize;
     while in_flight < DEFAULT_RUNAHEAD_DEPTH && submitted < budget {
-        decode
-            .submit(&pipeline)
-            .map_err(|e| format!("attention-sink decode: {e}"))?;
+        // The budget-determined last submit carries the final-submit marker.
+        let r = if submitted + 1 == budget {
+            decode.submit_final(&pipeline)
+        } else {
+            decode.submit(&pipeline)
+        };
+        r.map_err(|e| format!("attention-sink decode: {e}"))?;
         submitted += 1;
         in_flight += 1;
     }
@@ -195,9 +207,12 @@ async fn main(input: Input) -> Result<String> {
         }
         generated.push(token);
         if submitted < budget {
-            decode
-                .submit(&pipeline)
-                .map_err(|e| format!("attention-sink decode: {e}"))?;
+            let r = if submitted + 1 == budget {
+                decode.submit_final(&pipeline)
+            } else {
+                decode.submit(&pipeline)
+            };
+            r.map_err(|e| format!("attention-sink decode: {e}"))?;
             submitted += 1;
             in_flight += 1;
         }
@@ -210,6 +225,8 @@ async fn main(input: Input) -> Result<String> {
             .map_err(|e| format!("drain run-ahead token: {e}"))?;
         in_flight -= 1;
     }
+    // Every submitted fire was drained above, so this cancels nothing; it
+    // ends stop-path streams that never reached the final-submit marker.
     pipeline.close();
     wit_model::decode(&generated)
 }

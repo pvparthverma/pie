@@ -308,9 +308,18 @@ class DeviceChannelRegistry {
                            " re-bound with a conflicting shape/dtype/capacity decl";
                 return kBadSlot;
             }
+            // Same-guest cross-pass chaining (R4-4): a DEVICE-ONLY private
+            // channel (no host role, unseeded) may carry TWO attachments —
+            // producer and consumer pass share one ring, ordered by the
+            // pipeline FIFO (the prefill→decode tok_in handoff). Host-visible
+            // or seeded private channels keep the one-attachment rule.
+            const bool chainable_private =
+                decl.extern_dir < 0 &&
+                host_role_[slot] == PIE_CHANNEL_HOST_ROLE_NONE &&
+                !seeded_[slot];
             if (decl.extern_dir < 0) {
                 if (extern_direction_[slot] != PIE_CHANNEL_EXTERN_NONE ||
-                    refcounts_[slot] != 0) {
+                    (refcounts_[slot] != 0 && !chainable_private)) {
                     if (err) *err = "ptir: private channel is already attached";
                     return kBadSlot;
                 }
@@ -325,7 +334,8 @@ class DeviceChannelRegistry {
                 }
                 attachment_direction_masks_[slot] |= direction_bit;
             }
-            if (refcounts_[slot] >= (decl.extern_dir < 0 ? 1u : 2u)) {
+            if (refcounts_[slot] >=
+                (decl.extern_dir < 0 ? (chainable_private ? 2u : 1u) : 2u)) {
                 if (err) {
                     *err = "ptir: channel " + std::to_string(id) +
                            " has too many instance attachments";

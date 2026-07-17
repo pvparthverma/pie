@@ -12,9 +12,14 @@ interface pipeline {
     resource pipeline {
         constructor();
 
-        /// Signal no further submissions (implied by drop): in-flight passes
-        /// run as far as their inputs allow; touched channels are unspecified
-        /// after close.
+        /// CANCEL the pipeline (implied by drop; close and drop mean the
+        /// same thing): every queued/preparing fire is cancelled and its
+        /// books deleted; already-dispatched fires are GPU-owned and run to
+        /// settlement. Takes of cancelled fires error. End-of-stream is NOT
+        /// close's job — mark the last submission with
+        /// `forward-pass.submit-final` instead; the scheduler stops
+        /// awaiting the pipeline at that fire's dispatch. Touched channels
+        /// are unspecified after close.
         close: func();
     }
 }

@@ -492,9 +492,15 @@ impl DummyDriver {
             seed_credit: desc.seeded != 0
                 && desc.host_role == pie_driver_abi::PIE_CHANNEL_HOST_ROLE_WRITER,
             attachments: HashMap::new(),
-            shared: if desc.extern_dir == PIE_CHANNEL_EXTERN_NONE {
-                None
-            } else {
+            // A ring exists for every channel that can legally be shared
+            // across instances: extern-declared channels AND chainable
+            // device-only private channels (R4-4 cross-pass chaining — no
+            // host role, unseeded). Single-attachment channels keep their
+            // instance-local interpreter ring.
+            shared: if desc.extern_dir != PIE_CHANNEL_EXTERN_NONE
+                || (desc.host_role == pie_driver_abi::PIE_CHANNEL_HOST_ROLE_NONE
+                    && desc.seeded == 0)
+            {
                 let dtype = channel_program_dtype(desc.dtype)?;
                 let shape = pie_ptir::types::Shape::new(&shape)
                     .ok_or_else(|| anyhow!("channel shape rank is unsupported"))?;
@@ -502,6 +508,8 @@ impl DummyDriver {
                     ValueType::new(shape, dtype),
                     desc.capacity,
                 ))
+            } else {
+                None
             },
         };
         let binding = endpoint_binding(&endpoint);
@@ -569,6 +577,7 @@ impl DummyDriver {
             .collect::<Result<Vec<_>>>()?;
 
         let mut externs = Vec::new();
+        let mut shared_rings = Vec::new();
         for (dense, (decl, endpoint)) in program
             .bound
             .container
@@ -593,6 +602,12 @@ impl DummyDriver {
                         .clone()
                         .ok_or_else(|| anyhow!("extern channel has no shared ring"))?,
                 ));
+            } else if let Some(ring) = endpoint.shared.clone() {
+                // Chainable device-only private channel: every instance
+                // binding this endpoint operates on the one registered ring
+                // (R4-4 cross-pass chaining — the producer pass's put is
+                // visible to the consumer pass's take).
+                shared_rings.push((dense as u32, ring));
             }
         }
 
@@ -622,8 +637,9 @@ impl DummyDriver {
                 Ok((dense as u32, value))
             })
             .collect::<Result<Vec<_>>>()?;
-        let interp = InterpInstance::new_with_externs(&program.bound, &seeds, &externs)
-            .map_err(|err| anyhow!("instance bind failed: {err:?}"))?;
+        let interp =
+            InterpInstance::new_with_shared_rings(&program.bound, &seeds, &externs, &shared_rings)
+                .map_err(|err| anyhow!("instance bind failed: {err:?}"))?;
         let channels = program
             .bound
             .container
@@ -1488,8 +1504,17 @@ fn ensure_endpoint_matches_program(
         .find(|binding| binding.chan == dense as u32);
     match extern_decl {
         None => {
+            // Same-guest cross-pass chaining (R4-4): a DEVICE-ONLY private
+            // channel (no host role, unseeded) may attach to multiple
+            // instances — the shared ring is ordered by the pipeline FIFO
+            // (prefill→decode `tok_in` handoff). Host-visible or seeded
+            // channels keep the one-attachment rule.
+            let device_only = endpoint.host_role
+                == pie_ptir::container::HostRole::None as u8
+                && !endpoint.seeded;
             ensure!(
-                endpoint.extern_name.is_none() && endpoint.attachments.is_empty(),
+                endpoint.extern_name.is_none()
+                    && (endpoint.attachments.is_empty() || device_only),
                 "private channel {} is already attached",
                 endpoint.channel_id
             );

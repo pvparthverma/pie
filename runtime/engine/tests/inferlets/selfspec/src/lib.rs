@@ -74,16 +74,20 @@ async fn greedy_reference(prompt: &[u32], k: u32) -> Result<Vec<u32>> {
         let t = reduce_argmax(intrinsics::logits());
         g0_ch.put(&t);
     });
-    let prefill = Pipeline::new();
-    fwd_p
-        .submit(&prefill)
-        .map_err(|e| format!("greedy prefill: {e}"))?;
+    // ONE pipeline for the whole greedy stream (R4-4): prefill then decode
+    // are one sequential stream. The g0 handoff still rides the host.
+    let pipe = Pipeline::new();
+    let r = if k == 1 {
+        fwd_p.submit_final(&pipe)
+    } else {
+        fwd_p.submit(&pipe)
+    };
+    r.map_err(|e| format!("greedy prefill: {e}"))?;
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
 
     let mut g: Vec<u32> = vec![g0 as u32];
     if k > 1 {
@@ -101,10 +105,14 @@ async fn greedy_reference(prompt: &[u32], k: u32) -> Result<Vec<u32>> {
             tok_in.put(&t);
             out.put(&t);
         });
-        let decode = Pipeline::new();
+        // Fixed budget: the last decode fire is knowably the final submit.
         for step in 1..k {
-            fwd.submit(&decode)
-                .map_err(|e| format!("greedy decode @{step}: {e}"))?;
+            let r = if step + 1 == k {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("greedy decode @{step}: {e}"))?;
             let t = out
                 .take()
                 .get::<i32>()
@@ -112,7 +120,6 @@ async fn greedy_reference(prompt: &[u32], k: u32) -> Result<Vec<u32>> {
                 .map_err(|e| format!("greedy out @{step}: {e}"))?[0];
             g.push(t as u32);
         }
-        decode.close();
     }
     Ok(g)
 }

@@ -11,9 +11,18 @@
 //!
 //! Behavioral note vs the classic sequential loop: with stop tokens active
 //! (`ignore_eos = false`) up to depth-1 fires past the stop are already
-//! submitted when the host observes it; they are drained and discarded. Token
-//! COUNTS are unchanged. The benchmark presets run `ignore_eos = true`, where
-//! the loop is exact.
+//! submitted when the host observes it; `close()` CANCELS them (R4-1), so
+//! they stop executing instead of draining. Token COUNTS are unchanged. The
+//! benchmark presets run `ignore_eos = true`, where the loop is exact.
+//!
+//! Lifecycle (R4-4 single-pipeline): prefill and decode are ONE sequential
+//! stream on ONE pipeline. The prefill epilogue hands its sampled token to
+//! the decode pass on-device (`tok_in`, a device-only channel attached to
+//! both passes) and mirrors it to the host on `g0`, so decode fires are
+//! submitted immediately after the prefill submit — the g0 host round-trip
+//! runs in parallel, off the critical path. The last submit carries the
+//! final-submit marker (`submit_final`), which is what ends the stream;
+//! `close()` is only the early-stop cancel.
 
 use inferlet::ptir::prelude::*;
 use inferlet::{Result, chat, model as wit_model, session};
@@ -210,37 +219,98 @@ async fn run_one(
         .map_err(|e| format!("ws.reserve: {e}"))?;
     step(&mut prologue_us, input.report_timing); // [3] reserve
 
-    // ── 1. PREFILL FIRE (N-wide): sample token #1 from the prompt's logits.
+    // ── ONE PIPELINE, ONE STREAM (R4-4): prefill then decode, in order.
+    // The prefill epilogue seeds the decode's loop-carried `tok_in`
+    // on-device and mirrors the token to the host via `out`, so the decode
+    // fires ride the queue immediately behind the prefill — the host drain
+    // runs in parallel off the critical path.
     let prompt_i32: Vec<i32> = prompt_vec.iter().map(|&t| t as i32).collect();
     let toks_p = bx(Channel::from(prompt_i32).named("toks_p"));
+    let depth = DEFAULT_RUNAHEAD_DEPTH;
+    // Decode fires: the prefill sample already spends one of the
+    // `max_tokens` sampler activations.
+    let budget = input.max_tokens - 1;
+    // Device-carried handoff: unseeded, DEVICE-ONLY, attached to both
+    // passes — the prefill's epilogue put is what fills it (full/empty bits
+    // order the first decode read behind it). A host-visible channel cannot
+    // attach to two passes, so the host copies ride separate per-pass
+    // channels: `g0` (prefill) and `out` (decode).
+    let tok_in = bx(Channel::new([1], dtype::i32).chained().named("tok_in"));
     let g0_ch = bx(Channel::new([1], dtype::i32).named("g0"));
+    let out = bx(
+        Channel::new([1], dtype::i32)
+            .capacity(depth as u32)
+            .named("out"),
+    );
 
     let fwd_p: &'static ForwardPass<'static> = bx(ForwardPass::new());
     fwd_p.embed(toks_p, Tensor::constant(vec![0u32, n]));
     fwd_p.attn_working_set(ws, 0, max_pages);
     fwd_p.epilogue(move || {
-        let t = sample(intrinsics::logits(), vocab, temperature, top_p, prefill_rng);
-        g0_ch.put(&reshape(t, [1]));
+        let t = reshape(
+            sample(intrinsics::logits(), vocab, temperature, top_p, prefill_rng),
+            [1],
+        );
+        tok_in.put(&t);
+        g0_ch.put(&t);
     });
 
-    let prefill = Pipeline::new();
-    fwd_p
-        .submit(&prefill)
-        .map_err(|e| format!("prefill submit: {e}"))?;
-    step(&mut prologue_us, input.report_timing); // [4] build_submit
+    let pipe = Pipeline::new();
+    if budget == 0 {
+        // The prompt spends the whole budget: the prefill IS the stream.
+        fwd_p
+            .submit_final(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+    } else {
+        fwd_p
+            .submit(&pipe)
+            .map_err(|e| format!("prefill submit: {e}"))?;
+    }
+
+    // Decode pass (1-wide, device loop-carried), submitted run-ahead before
+    // the prefill has executed — its geometry needs only the cursor (from
+    // n, +1/fire), not the prefill's VALUE, which flows through `tok_in`.
+    let mut submitted = 0usize;
+    let fwd_d: Option<&'static ForwardPass<'static>> = (budget > 0).then(|| {
+        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
+        fwd.embed(tok_in, Tensor::constant(vec![0u32, 1u32]));
+        // SDK-owned cursor: the prefill committed n tokens; this pass embeds
+        // from position n and the generated prologue advances it 1/fire.
+        fwd.attn_working_set(ws, n, max_pages);
+        fwd.epilogue(move || {
+            let t = reshape(
+                sample(intrinsics::logits(), vocab, temperature, top_p, sampled_rng),
+                [1],
+            );
+            tok_in.put(&t);
+            out.put(&t);
+        });
+        fwd
+    });
+    if let Some(fwd) = fwd_d {
+        while submitted < depth.min(budget) {
+            // The final-submit marker ends the stream (R4-2) — the engine
+            // stops awaiting this pipeline at that fire's dispatch, so the
+            // drain tail never holds the wave barrier (iteration 62's win,
+            // carried by the marker instead of close).
+            let r = if submitted + 1 == budget {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit: {e}"))?;
+            submitted += 1;
+        }
+    }
+    step(&mut prologue_us, input.report_timing); // [4] build_submit (both passes)
+
+    // ── HOST DRAIN (off the critical path — the decode burst is already in
+    // the engine while this first take waits on the prefill).
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    // Close AFTER the take, not at submit: a close is a quorum leave, and
-    // a prefill that leaves before its fire is credited rides untracked —
-    // the wave barrier then gathers NO prefills and the entry ramp fires
-    // thin waves (measured with the W1 accounting fix: steady batch p50
-    // 256 -> 180, +26% waves, -16% tput). The one fire has retired by
-    // here, so this close holds nothing. The DECODE pipeline still closes
-    // at its last submit — that half of iteration 62 is where the win is.
-    prefill.close();
 
     let ttft_us = input
         .report_timing
@@ -256,96 +326,64 @@ async fn run_one(
     let mut emitted = 0usize; // sampler emissions counted (stop excluded)
 
     let mut stopped = stop_tokens.contains(&(g0 as u32));
+    let mut closed = false;
     if !stopped {
         emitted += 1;
         generated.push(g0 as u32);
+    } else if submitted > 0 {
+        // Early stop at the prefill token: the run-ahead burst is already
+        // submitted — cancel it (R4-1; the wasted fires stop executing).
+        pipe.close();
+        closed = true;
     }
-    // Decode fires still allowed: the prefill sample already spent one of
-    // the `max_tokens` sampler activations.
-    let budget = input.max_tokens - 1;
 
-    // ── 2. DECODE LOOP (1-wide, device loop-carried, depth-pipelined).
-    if !stopped && budget > 0 {
-        let depth = DEFAULT_RUNAHEAD_DEPTH;
-        let tok_in = bx(Channel::from(vec![g0]).named("tok_in"));
-        let out = bx(
-            Channel::new([1], dtype::i32)
-                .capacity(depth as u32)
-                .named("out"),
-        );
-
-        let fwd: &'static ForwardPass<'static> = bx(ForwardPass::new());
-        fwd.embed(tok_in, Tensor::constant(vec![0u32, 1u32]));
-        // SDK-owned cursor: the prefill committed n tokens; this pass embeds
-        // from position n and the generated prologue advances it 1/fire.
-        fwd.attn_working_set(ws, n, max_pages);
-        fwd.epilogue(move || {
-            let t = reshape(
-                sample(intrinsics::logits(), vocab, temperature, top_p, sampled_rng),
-                [1],
-            );
-            tok_in.put(&t);
-            out.put(&t);
-        });
-
-        let decode = Pipeline::new();
-        let mut submitted = 0usize;
-        let mut in_flight = 0usize;
-        while in_flight < depth && submitted < budget {
-            fwd.submit(&decode)
-                .map_err(|e| format!("decode submit: {e}"))?;
-            submitted += 1;
-            in_flight += 1;
-        }
-        // Close at the LAST submit, not after the drain: the guest knows
-        // "no further submissions" the moment the budget is spent, and
-        // holding the signal through the tail drain makes the wave barrier
-        // await a pipeline that will never submit again — pinning every
-        // wave a finishing request overlaps.
-        if submitted == budget {
-            decode.close();
-        }
-        while in_flight > 0 {
-            let t = out
-                .take()
-                .get::<i32>()
-                .await
-                .map_err(|e| format!("out.take: {e}"))?;
-            in_flight -= 1;
-            let Some(&t0) = t.first() else {
-                return Err("out.take: empty tensor".into());
-            };
-            if stopped {
-                continue; // drain a fire submitted before the stop landed
-            }
-            if stop_tokens.contains(&(t0 as u32)) {
-                stopped = true;
-                continue;
-            }
-            emitted += 1;
-            generated.push(t0 as u32);
-            if input.report_timing {
-                let now = run_start.elapsed();
-                intertoken_us.push((now - last_tick).as_micros() as u32);
-                last_tick = now;
-            }
-            if input.wasm_delay_us > 0 {
-                std::thread::sleep(wasm_delay);
-            }
-            if submitted < budget {
-                fwd.submit(&decode)
-                    .map_err(|e| format!("decode submit: {e}"))?;
-                submitted += 1;
-                in_flight += 1;
-                if submitted == budget {
-                    decode.close();
+    let mut taken = 0usize;
+    while taken < submitted {
+        let t = match out.take().get::<i32>().await {
+            Ok(t) => t,
+            Err(e) => {
+                if closed {
+                    // R4-1: close cancelled the run-ahead tail; cancelled
+                    // takes error instead of delivering.
+                    break;
                 }
+                return Err(format!("out.take: {e}").into());
             }
+        };
+        taken += 1;
+        let Some(&t0) = t.first() else {
+            return Err("out.take: empty tensor".into());
+        };
+        if stopped {
+            continue; // a fire that settled before the close landed
+        }
+        if stop_tokens.contains(&(t0 as u32)) {
+            stopped = true;
+            if !closed {
+                pipe.close();
+                closed = true;
+            }
+            continue;
+        }
+        emitted += 1;
+        generated.push(t0 as u32);
+        if input.report_timing {
+            let now = run_start.elapsed();
+            intertoken_us.push((now - last_tick).as_micros() as u32);
+            last_tick = now;
+        }
+        if input.wasm_delay_us > 0 {
+            std::thread::sleep(wasm_delay);
         }
         if submitted < budget {
-            // Stop-token exit: the budget was never spent, so the in-loop
-            // close never ran.
-            decode.close();
+            let fwd = fwd_d.expect("decode pass exists while budget > 0");
+            let r = if submitted + 1 == budget {
+                fwd.submit_final(&pipe)
+            } else {
+                fwd.submit(&pipe)
+            };
+            r.map_err(|e| format!("decode submit: {e}"))?;
+            submitted += 1;
         }
     }
 
