@@ -2350,6 +2350,21 @@ remains; the two committed roadmap items are exactly the remedy —
 shave the in-stream work (machinery fold) and remove the host from
 the per-wave chain (device-gated enqueue).
 
+### Iteration 54 — thread-QoS knob refuted; gate 3 brushes parity
+
+The bimodal-legs theory suggested the scheduler/lane singletons lose
+CPU races to guest wake bursts; an env-gated PIE_RUNTIME_WORKER_NICE
+knob (positive nice on the tokio pool) tested it. **NULL** — n2 vs
+n0 overlap on tput and tails, both shapes (std 15,750 vs 15,876
+med; pfx 13,573 vs 13,656). REVERTED per protocol. The wake-burst
+tail is not a priority race; the device-gated enqueue architecture
+remains the only committed path for the residual tail.
+
+The run's real headline: the nice=0 arm's prefix readings —
+**13,597 / 13,851 / 13,656 (med 13,656) ≈ 100.7 % of vLLM's
+13.55k band** — engine AI's first prefix readings at/above parity.
+Formal interleaved gate-3 round follows.
+
 **INCIDENT — CLOSED, pie exonerated.** The checkpoint-5 "AH
 SIGSEGV" and both crashes in the 30-run hunt (2/30, one pfx one
 mixed) were the BOX's `timeout` wrapper: /usr/bin/timeout symlinks
