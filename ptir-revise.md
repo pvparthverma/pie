@@ -1973,24 +1973,38 @@ demotions appearing (1/0/1 vs 0/0/0) — fewer workers slightly
 starve guests at the margin, as theory predicts cuts both ways.
 No default change; the knob stays a knob.
 
-What the verification run actually revealed:
-1. **The pause tail scales with box stress, not just pie's code.**
-   The same engine (AD, default config) that showed 22–80 prefix
-   demotions during the stressed afternoon shows **0/0/2** on the
-   recovered box. The zero-straggler gate on prefix effectively
-   HOLDS under healthy conditions; the residual is thermal/load
-   coupling amplifying the wake-burst contention (which remains
-   the structural cause — 3–4 core-s/s of run-queue wait even when
-   healthy enough to score well).
-2. **Gate-3 near-parity: pfx 13,443 / 13,462 / 13,589 vs vLLM's
-   all-day band 13,548–13,671 = 98.5–99.5 %** — the campaign's
-   best prefix readings, at default config. (vLLM's variance is
-   ±0.3 %, so its band is trustworthy without fresh interleaves;
-   a formal interleaved gate-3 round should still confirm.)
-3. Checkpoint absolute numbers carry the box state of their hour —
-   another reason the interleaved-pairs discipline is the only
-   trustworthy comparison, and checkpoints late in a long bench
-   day underread.
+What the verification run APPEARED to reveal — and what two
+follow-up experiments made of it:
+
+1. First reading: "the pause tail scales with box stress" (the
+   same engine showed 22–80 demotions stressed, 0/0/2 recovered,
+   and pfx 13.4–13.6k ≈ 98.5–99.5 % of vLLM — the campaign's best
+   readings). A formal interleaved gate-3 round immediately after:
+   **98.5 % → 84.7 % → 86.5 %** while vLLM held ±0.9 % — pie
+   collapsed run-over-run on the same box. Box-stress reading dead.
+2. Second reading: "a vLLM run degrades the NEXT pie run" (all six
+   consecutive pie-only w8v runs were fast; the slow g3f runs each
+   followed a vLLM run; checkpoints — which interleave — always
+   underread the pie-only sequences). Ordering test
+   (vllm→pie→pie ×2): **REFUTED** — pie-after-vllm 12,820/12,788
+   vs pie-after-pie 12,630/12,273; no ordering effect, and all
+   four runs landed in the middle of the band anyway.
+3. Final state of knowledge: **pie's prefix-shape throughput
+   wanders 11.5k–13.6k (±8 %) run to run with no external
+   correlate — box state, ordering, and engine version all
+   eliminated — while vLLM's band is ±0.5 % all day.** Demotion
+   counts co-vary (fast runs 0–2, slow runs 12–80): whatever mode
+   a run settles into at boot (thread placement? allocation
+   layout? graft/trie geometry?) persists for the run. Today's
+   full pfx distribution: median ≈ 12.7k ≈ 93 % of vLLM, band
+   85–100 %. The VARIANCE is now the named phenomenon — pie's
+   determinism deficit vs vLLM is itself a gate-3/gate-5 blocker,
+   and the next attribution should instrument what differs at BOOT
+   between a fast run and a slow run (first-wave layout, thread/
+   NUMA placement, trie insertion order), not chase per-wave
+   effects mid-run. Two near-misses in one hour are the lesson:
+   a pattern over 3–6 runs of an ±8 %-variance system is a story,
+   not a finding.
 The headline is the VARIANCE: gate 1's band collapsed from 86–93 %
 (ckpt3) to **90.1–90.5 %** — three runs within 0.8 % of each other,
 the campaign's tightest, and the highest median. Prefix improved
