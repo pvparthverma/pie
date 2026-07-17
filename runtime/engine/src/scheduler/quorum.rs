@@ -468,6 +468,30 @@ impl WaitAllPolicy {
                 state.demoted = true;
             }
         }
+        if crate::scheduler::fire_timing_enabled() {
+            // Name each demoted pipeline's state: in_flight > 0 means its
+            // drain is settle-gated (the engine's own pipeline lag);
+            // in_flight == 0 means the guest drained but has not resubmitted.
+            let detail: Vec<serde_json::Value> = missing
+                .iter()
+                .map(|pid| {
+                    let state = self.active.get(pid);
+                    serde_json::json!({
+                        "pid": pid.to_string(),
+                        "in_flight": state.map(|s| s.in_flight),
+                        "wave_ready": state.map(|s| s.wave_ready),
+                    })
+                })
+                .collect();
+            crate::scheduler::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "scheduler",
+                "event": "straggler_demotion",
+                "wave_age_us": age.as_micros() as u64,
+                "batch_size": current_batch_size,
+                "missing": detail,
+            }));
+        }
         self.record_clause(FireClause::Straggler);
         self.record_wave(missing.len());
         WaveDecision::Fire { missing }
