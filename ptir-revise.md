@@ -2313,6 +2313,30 @@ implementation item is the machinery graph-fold (task #31, design
 committed); the open SIGSEGV incident below must be resolved before
 AH ships anywhere.
 
+### Iteration 53 — upfront graph capture for tp=1: prefix p99 reaches vLLM parity (KEPT, engine AI)
+
+One line: `capture_forward_graph_lattice` (already implemented, env
+kill-switch already present) was gated to tp>1 — single-GPU
+captured decode buckets LAZILY, paying ~10 ms of capture+
+instantiate inside `driver.launch` for every bucket a cohort ramp
+touched: the measured 6.7 ms submit spikes, part of the mean-gap
+tail, and a per-run variance source (which buckets, when, differs
+per ramp). Now every topology captures the lattice at startup.
+
+Interleaved AI-vs-AH2 (3 pairs each shape, sha identical, no
+timeout wrapper per the new harness rule):
+- tput: neutral both shapes (std 15,392 vs 15,592 med; pfx 13,408
+  vs 13,336 — pairs split, inside noise).
+- **std ITL p99: 4.8/4.9/4.9 ms — sub-5 for the first time** (AH:
+  5.3–9.2; vLLM: ~6).
+- **prefix ITL p99: 6.9/7.0/7.4 ms — AT vLLM PARITY (~7.1)**, from
+  AH's wild 5.9–11.5; max tail 55–61 vs 63–74.
+- prefix run spread halved (304 vs 625 tok/s) — the lazy-capture
+  variance theory confirmed.
+
+Gate-5 p99 standing: std WON, prefix TIED, mixed still behind
+(~13–15 vs 11–13) — the mixed tail is the next tail target.
+
 **INCIDENT — CLOSED, pie exonerated.** The checkpoint-5 "AH
 SIGSEGV" and both crashes in the 30-run hunt (2/30, one pfx one
 mixed) were the BOX's `timeout` wrapper: /usr/bin/timeout symlinks

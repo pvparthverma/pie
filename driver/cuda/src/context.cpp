@@ -1203,10 +1203,15 @@ int Context::Impl::load_model(
         has_mtp_logits && static_cast<bool>(executor_p->system_drafter);
 
     tp_startup_cpu_barrier(cfg);
-    // Single-GPU boundary-only PTIR launches can capture lazily on first use;
-    // anatomical-stage launches intentionally run the direct body. TP followers
-    // need the synchronized upfront lattice, so only TP pays startup capture.
-    if (use_cuda_graphs && tp_size_ > 1) capture_forward_graph_lattice(*executor_);
+    // Upfront lattice capture for EVERY topology (V6 iteration 53). Lazy
+    // first-use capture pays ~10 ms of capture+instantiate INSIDE
+    // `driver.launch` for each decode bucket a cohort ramp touches — a
+    // mid-run submit-tail tax (measured spikes to 6.7 ms) that also varies
+    // run-to-run with the ramp shape. TP followers additionally need the
+    // lattice synchronized across ranks. Startup pays once; the
+    // PIE_CUDA_DISABLE_UPFRONT_GRAPHS escape (checked inside) restores the
+    // lazy behavior.
+    if (use_cuda_graphs) capture_forward_graph_lattice(*executor_);
     tp_startup_cpu_barrier(cfg);
 
     if (is_tp_follower()) {
