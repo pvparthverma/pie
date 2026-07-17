@@ -15,6 +15,7 @@ from common import (
     hf_chat_prompts_and_counts,
     make_prompts,
     maybe_set_cpu_affinity,
+    request_max_tokens,
     summarize,
     visible_cuda_devices,
 )
