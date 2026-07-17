@@ -2927,3 +2927,56 @@ B. **Steady pipelining**: fires_wait (wave waits for the LAST of 256
    sched_lag + the 1.8 ms driver submit loops. Levers: batch guest
    token delivery/wakes, quorum decide cost at 256, per-lane host
    loop slimming (begin/wire_compose/settlement each ~0.8 ms at 256).
+
+Pattern verification (operator question): the workload's submission
+interleaving CONFIRMED from the fire record (analyze-pattern.py,
+32,250 triples): two fires primed back-to-back, then strictly
+take-gated — submitted(k+2) < settled(k+1) in 97.6% of triples
+(run-ahead), and every apparent take-gate violation is sub-wave stamp
+skew (p50 0.45 ms, max 2.59 ms, ZERO ≥ one wave — the guest's channel
+take returns before the scheduler's settle stamp). New number: guest
+take→submit latency p50 2.35 ms at c0 vs 0.27 ms at c64 — the
+256-task wake burst costs ~9× per guest.
+
+### Iteration 65 — depth-3 re-test on the hard-default shape: WINS (+8.5%), mechanism confirmed
+
+Operator asked to try depth 3 (submit1, submit2, submit3, take1,
+submit4, …). The c64 refutation (iteration 49, −10%) does not carry:
+that shape is retired, its failure mode was page-grant contention on
+a small pool, and at c0 the depth-2 slack is eaten by the 2.35 ms
+guest resubmit latency. Env+wasm-gated A/B (PIE_SCHED_MAX_IN_FLIGHT=3
++ depth-3 wasm vs defaults; same AP engine both arms; no defaults
+touched):
+
+| pair | D3 | D2 |
+|---|---|---|
+| 1 | 26,245 | 26,489 |
+| 2 | 27,954 | 24,808 |
+| 3 | 27,412 | 25,262 |
+| prof | 27,285 | 25,072 |
+
+Median **27,412 vs 25,262 (+8.5%)**, D3 wins 2/3 pairs + the prof
+pair (+8.8%). The attributed decomposition (steady, analyze-decide):
+
+| leg | D2 | D3 |
+|---|---|---|
+| pipelined transitions | 50% | **80%** |
+| fires_wait p50 | 0.65 ms | **0.00 ms** |
+| sched_lag p50 | 1.16 ms | **−1.90 ms** |
+| decide_total p50 | 2.76 ms | **−1.90 ms** |
+
+With three fires outstanding, wave N+1's fires are in the engine a
+full wave before they are needed: fires_wait collapses to zero and
+dispatch lands 1.9 ms BEFORE the depth trigger (negative decide = the
+wave was posted while N−1 still executed). Pie's best readings of the
+campaign: 27,954 peak, 82.4% of vLLM (was 72.7%). Caveats recorded:
+batch p50 thinned slightly (246 → 231; occasional thin waves at D3 —
+one sample wave carried 7 fires), pair 1 split within noise.
+
+DEFAULT QUESTION FOR THE OPERATOR: the win currently rides
+PIE_SCHED_MAX_IN_FLIGHT=3 + a depth-3 wasm build. Making it the
+default = engine DEFAULT_MAX_IN_FLIGHT 2→3 (quorum.rs) + SDK
+DEFAULT_RUNAHEAD_DEPTH 2→3 (ptir.rs) — the operator explicitly
+ratified depth 2 ("one fired, one queued") in the original design
+review, so flipping it needs their word. Note depth above 3 is capped
+by MAX_IN_FLIGHT=3 and driver kSchedulerMaxInFlight=3.
