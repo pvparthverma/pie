@@ -342,6 +342,13 @@ struct LaunchBatchPreview {
     /// are scheduled, not late — the quorum treats them as at-depth, never
     /// missing (zero-straggler gate, V6 iteration 35).
     deferred: HashSet<ProcessId>,
+    /// SUBMISSION = PRESENCE (operator model, V6 iteration 38): every
+    /// pipeline with ANY work in the engine — queued launch, preparation,
+    /// pre-launch copy. The gathering wave may still wait for them (that
+    /// wait keeps waves dense), but they can never be demoted or counted
+    /// as stragglers: an inferlet that submitted is on time by definition;
+    /// engine-side prepare latency must never be punished as straggling.
+    submitted: HashSet<ProcessId>,
     structurally_full: bool,
 }
 
@@ -2082,20 +2089,39 @@ impl BatchScheduler {
         // and demoted en masse on the prefix shape (V6 iteration 35's open
         // bug). Preparation-barriered lanes stay awaited: their fires are
         // imminent and waiting ~1 ms for them keeps waves dense.
+        let mut submitted: HashSet<ProcessId> = HashSet::new();
         for item in pending.iter() {
-            if let QueuedItem::Launch(next) = item
-                && let Some(pid) = next.pipeline_id
-                && !pipelines.contains(&pid)
-                && !barrier_pipelines.contains(&pid)
-                && !barrier_instances.contains(&next.instance_id)
-            {
-                deferred.insert(pid);
+            match item {
+                QueuedItem::Launch(next) => {
+                    if let Some(pid) = next.pipeline_id {
+                        submitted.insert(pid);
+                        if !pipelines.contains(&pid)
+                            && !barrier_pipelines.contains(&pid)
+                            && !barrier_instances.contains(&next.instance_id)
+                        {
+                            deferred.insert(pid);
+                        }
+                    }
+                }
+                QueuedItem::Prepare(request) => {
+                    if let Some(pid) = request.pipeline_id {
+                        submitted.insert(pid);
+                    }
+                }
+                QueuedItem::PreLaunchCopy { pipeline_id, .. } => {
+                    if let Some(pid) = pipeline_id {
+                        submitted.insert(*pid);
+                    }
+                }
+                _ => {}
             }
         }
+        submitted.extend(pipelines.iter().copied());
         LaunchBatchPreview {
             count: grouping.count,
             pipelines,
             deferred,
+            submitted,
             structurally_full,
         }
     }
@@ -2258,6 +2284,7 @@ impl BatchScheduler {
                             candidate.count,
                             &candidate.pipelines,
                             &candidate.deferred,
+                            &candidate.submitted,
                             candidate.structurally_full,
                             Instant::now(),
                         ) {

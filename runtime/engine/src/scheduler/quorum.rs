@@ -377,13 +377,8 @@ impl WaitAllPolicy {
     #[cfg(test)]
     pub fn decide_wave_at(&mut self, current_batch_size: usize, now: Instant) -> WaveDecision {
         static EMPTY: OnceLock<HashSet<ProcessId>> = OnceLock::new();
-        self.decide_wave_inner(
-            current_batch_size,
-            None,
-            EMPTY.get_or_init(HashSet::new),
-            false,
-            now,
-        )
+        let empty = EMPTY.get_or_init(HashSet::new);
+        self.decide_wave_inner(current_batch_size, None, empty, empty, false, now)
     }
 
     /// Production decision using the pipelines present in the batch that the
@@ -394,6 +389,7 @@ impl WaitAllPolicy {
         current_batch_size: usize,
         candidate_pipelines: &HashSet<ProcessId>,
         deferred_pipelines: &HashSet<ProcessId>,
+        submitted_pipelines: &HashSet<ProcessId>,
         structurally_full: bool,
         now: Instant,
     ) -> WaveDecision {
@@ -401,6 +397,7 @@ impl WaitAllPolicy {
             current_batch_size,
             Some(candidate_pipelines),
             deferred_pipelines,
+            submitted_pipelines,
             structurally_full,
             now,
         )
@@ -411,6 +408,7 @@ impl WaitAllPolicy {
         current_batch_size: usize,
         candidate_pipelines: Option<&HashSet<ProcessId>>,
         deferred_pipelines: &HashSet<ProcessId>,
+        submitted_pipelines: &HashSet<ProcessId>,
         structurally_full: bool,
         now: Instant,
     ) -> WaveDecision {
@@ -860,7 +858,7 @@ mod tests {
         let candidates: HashSet<ProcessId> = [a].into_iter().collect();
         let expiry1 = t0 + Duration::from_micros(wave_window().as_micros() as u64 + 100);
         assert_eq!(
-            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), false, expiry1),
+            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), &HashSet::new(), false, expiry1),
             WaveDecision::Fire { missing: vec![b] }
         );
         // B kept its credit and was NOT demoted: it still holds the barrier.
@@ -870,7 +868,7 @@ mod tests {
         let expiry2 =
             expiry1 + Duration::from_micros(wave_window().as_micros() as u64 + 100);
         assert_eq!(
-            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), false, expiry2),
+            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), &HashSet::new(), false, expiry2),
             WaveDecision::Fire { missing: vec![b] }
         );
         // Second expiry demoted B: it no longer blocks the wave decision.
@@ -878,7 +876,7 @@ mod tests {
         policy.on_wave_retired(&epochs);
         policy.on_pipeline_request(Some(a), expiry2);
         assert_eq!(
-            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), false, expiry2),
+            policy.decide_candidate_wave_at(1, &candidates, &HashSet::new(), &HashSet::new(), false, expiry2),
             WaveDecision::Fire {
                 missing: Vec::new()
             }
@@ -1005,11 +1003,11 @@ mod tests {
         policy.on_pipeline_request(Some(a), t);
         policy.on_pipeline_request(Some(b), t);
         assert!(matches!(
-            policy.decide_candidate_wave_at(1, &HashSet::from([a]), &HashSet::new(), false, t),
+            policy.decide_candidate_wave_at(1, &HashSet::from([a]), &HashSet::new(), &HashSet::new(), false, t),
             WaveDecision::Wait(_)
         ));
         assert_eq!(
-            policy.decide_candidate_wave_at(2, &HashSet::from([a, b]), &HashSet::new(), false, t),
+            policy.decide_candidate_wave_at(2, &HashSet::from([a, b]), &HashSet::new(), &HashSet::new(), false, t),
             WaveDecision::Fire {
                 missing: Vec::new()
             }

@@ -1678,3 +1678,26 @@ measured prize for work items (a)+(b).
 
 Done = five gates × three consecutive checkpoints, zero stragglers
 by construction, one composition path, one predicate.
+
+### Iteration 40 — submission = presence (KEPT): best-ever standard numbers
+
+North-star item 1. The preview classifies every pipeline with ANY
+work in the engine (queued launch, preparation, pre-launch copy) as
+SUBMITTED; the quorum may still hold the gathering wave for them
+(density preserved — the X experiment's lesson), but they can never
+be demoted or counted as stragglers. The window punishes only
+silent guests. Three-shape verdict (vs engine Y, interleaved):
+
+- Standard: **0/0 stragglers both runs; tput 17,625/16,614 vs
+  16,977/16,468 (best-ever run); ITL p99 8.7/10.0 vs 10.8/13.4 ms
+  (best-ever tail)**.
+- Mixed: 0/0, 11,069 (ahead of vLLM).
+- Prefix: demotions 128 → 52 (arc: 356 → 128 → 52). The residual
+  52 are pids with NO visible work at demotion — genuinely silent
+  by the classifier; next attribution: what a prefix-shape guest
+  awaits >10 ms mid-request (suspect: the guest blocks on the
+  grafted prefill's g0 before submitting its decode fires, and
+  prefill waves at 4.5 ms cadence × pipelining make that gap
+  legitimately long — if so, the cadence-derived threshold needs
+  the PREFILL cadence, or the g0-await is engine-visible work).
+sha unchanged; 308/308. Engine `engine-Z-presence.so` (installed).
