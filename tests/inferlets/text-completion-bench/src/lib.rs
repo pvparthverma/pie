@@ -259,15 +259,19 @@ async fn run_one(
 
     // ── 2. DECODE LOOP (1-wide, device loop-carried, engine-chained).
     if !stopped && budget > 0 {
-        let depth = DEFAULT_RUNAHEAD_DEPTH;
         let tok_in = bx(Channel::from(vec![g0]).named("tok_in"));
-        // Capacity = the scheduler's max in-flight (depth + 1): the chain
-        // paces device-side against this channel, and the extra cell keeps
-        // guest take jitter from costing a fire a wave (a full cell RETRYs
-        // the whole fire).
+        // The chain paces device-side against this channel: a full cell
+        // RETRYs the whole fire (a wasted wave lane + backoff). Capacity =
+        // chain length makes backpressure structurally impossible — the
+        // ring holds every output the chain can ever put (4 bytes/cell), so
+        // host take jitter never costs a wave — clamped to the driver's
+        // ring bound (kMaxRing = 64 ⇒ capacity ≤ 63; ~160 ms of take slack,
+        // unreachable in practice). Smaller windows measured on c64 prefix:
+        // capacity 3 → 4.8% of fires retried, capacity 6 → 1.1%
+        // (ptir-revise.md iteration 57).
         let out = bx(
             Channel::new([1], dtype::i32)
-                .capacity(depth as u32 + 1)
+                .capacity((budget as u32).min(63))
                 .named("out"),
         );
 
