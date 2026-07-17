@@ -2282,17 +2282,20 @@ implementation item is the machinery graph-fold (task #31, design
 committed); the open SIGSEGV incident below must be resolved before
 AH ships anywhere.
 
-**INCIDENT (open): one SIGSEGV on engine AH**, prefix shape,
-checkpoint-5 run 2 (uninstrumented; process died silently right
-after measured-start; no panic, no core — apport-intercepted,
-ulimit -c was 0). Frequency: 1 in ~27 AH prefix runs to date.
-Reproduction attempt: 10 consecutive gdb-wrapped pfx runs — all
-clean (12,979–13,646 tok/s, healthy). Suspect list, unproven: the
-lane's `LaneLaunch` unsafe-Send lifetime, the slot best-fit
-recycling, or a pre-existing rarity that ~50 AD-era pfx runs never
-sampled. Standing mitigation: `ulimit -c unlimited` added to bench
-scripts; every future crash must yield a backtrace. This incident
-BLOCKS declaring AH production-ready regardless of its gate wins.
+**INCIDENT — CLOSED, pie exonerated.** The checkpoint-5 "AH
+SIGSEGV" and both crashes in the 30-run hunt (2/30, one pfx one
+mixed) were the BOX's `timeout` wrapper: /usr/bin/timeout symlinks
+the Rust uutils coreutils binary
+(/usr/lib/cargo/bin/coreutils/timeout), which segfaults ~6 % of
+invocations here. Proof: the apport crash record's ProcCmdline is
+byte-identical to the original incident's command, ExecutablePath
+is the coreutils timeout, and the 10 gdb-wrapped runs (which don't
+tickle the wrapper the same way) were all clean. The engine never
+crashed — 40 hunt runs of engine work completed healthy
+(pfx 12,979–13,697, mixed 10,628–11,160). Harness mitigation:
+future bench scripts must not rely on this box's `timeout` (runs
+are self-bounded; where a bound is wanted, use a shell-level watch
+instead). AH's production-readiness blocker is LIFTED.
 
 **Verdict: KEPT (engine AH, installed as the bench default).** The
 lever moved its attributed cost decisively (sched-lag 437 → 134 ms,
