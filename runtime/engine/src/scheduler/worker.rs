@@ -1848,20 +1848,8 @@ impl BatchScheduler {
         let mut pipelines = HashSet::new();
         let mut structurally_full = false;
         for item in pending.iter() {
-            let next = match item {
-                QueuedItem::Launch(next) => next,
-                // A pool resize drains the pipe: nothing behind one can
-                // dispatch this pass, so the preview stops with it.
-                QueuedItem::ResizePool { .. } => break,
-                // Everything else is pipe-concurrent (controls, copies) or
-                // off-path (preparations): dispatch rotates launches past
-                // them within the pass, so the preview must see past them
-                // too. Breaking here made ONE queued control cut every
-                // credited launch behind it out of the candidate — the wave
-                // then expired, fired at half fleet, and demoted pipelines
-                // whose fires were ready all along (iteration 21's census:
-                // 85 % of demoted pids held credits).
-                _ => continue,
+            let QueuedItem::Launch(next) = item else {
+                break;
             };
             if !instances.contains_key(&next.instance_id) {
                 continue;
