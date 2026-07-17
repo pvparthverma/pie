@@ -2047,6 +2047,38 @@ Also standing: the per-wave sched-lag even in FAST runs (~283 ms
 across 132 gaps) is the incompressible retire→gather→build→submit
 work straddling wave boundaries — the same two levers address it.
 
+**Driver-lane design (queued for implementation — the submit-decoupling lever, fully specified):**
+
+Move the `DriverBackend` onto a dedicated lane thread fed by a FIFO
+channel; the worker loop keeps ALL policy (quorum, gather, retire
+bookkeeping, in_flight accounting) and stops calling the driver
+directly. The load-bearing insight: a single lane thread consuming
+a FIFO **preserves the driver's exact single-threaded serialization
+contract** — the driver sees the same call order it would have seen
+from the worker, so no driver-side concurrency is introduced at
+all. What changes is only WHO blocks: launch submit (1.2–2.5 ms)
+and synchronous lifecycle controls (0.16 ms p50, 7.4 ms p99
+allocator tails) leave the worker's critical path, which shrinks
+the per-pass work that must fit inside the pipelining window —
+directly attacking the 283–437 ms/run sched-lag AND iteration 42's
+66–88 ms control-occupancy overlap with one change.
+
+Surgery map (worker.rs): (1) `dispatch_launch_batch` builds the
+`LaunchSubmission` and posts it; the lane calls `driver.launch` and
+forwards the `SubmissionCompletion` back — `in_flight_launches`
+gains a "posted, completion pending" head state. (2) The Launch-arm
+depth check counts posted+accepted. (3) `dispatch_ordered_item`'s
+lifecycle arms split into execute-on-lane (driver FFI) +
+commit-on-worker (the `instances`/`channels` map mutations +
+`response.send`, moved into `retire_ready_control`-style completion
+processing, preserving today's rollback semantics: rollback plans
+travel WITH the posted control). (4) Pool resizes and PreLaunchCopy
+keep their drain/coupling semantics — they are ordering barriers in
+the FIFO, which the lane honors for free. Verification: solo sha
+must be bit-identical (pure re-threading), engine suite, then the
+std/pfx A/B where the win should show as sched-lag-after-quorum
+collapsing and the fast/slow boot-mode spread narrowing.
+
 (Checkpoint-4 closing note, displaced by the iteration-46 insert:
 the ckpt4 headline was the VARIANCE — gate 1's band collapsing from
 86–93 % to 90.1–90.5 % with the highest median, prefix 90.8 → 92.4 %,
