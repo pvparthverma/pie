@@ -2253,6 +2253,18 @@ graph-capture architecture (forward_graph.hpp constraints 1–3):
    graph-side wait primitive (enqueue N+1's graph gated on a device
    flag rather than a host round trip) as the eventual deep fix.
 
+**INCIDENT (open): one SIGSEGV on engine AH**, prefix shape,
+checkpoint-5 run 2 (uninstrumented; process died silently right
+after measured-start; no panic, no core — apport-intercepted,
+ulimit -c was 0). Frequency: 1 in ~27 AH prefix runs to date.
+Reproduction attempt: 10 consecutive gdb-wrapped pfx runs — all
+clean (12,979–13,646 tok/s, healthy). Suspect list, unproven: the
+lane's `LaneLaunch` unsafe-Send lifetime, the slot best-fit
+recycling, or a pre-existing rarity that ~50 AD-era pfx runs never
+sampled. Standing mitigation: `ulimit -c unlimited` added to bench
+scripts; every future crash must yield a backtrace. This incident
+BLOCKS declaring AH production-ready regardless of its gate wins.
+
 **Verdict: KEPT (engine AH, installed as the bench default).** The
 lever moved its attributed cost decisively (sched-lag 437 → 134 ms,
 waiting-for-fires 102 → 25 ms), and AH is the only engine of the
