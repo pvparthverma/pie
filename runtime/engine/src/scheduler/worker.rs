@@ -127,6 +127,19 @@ pub(crate) struct PendingRequest {
     /// back through `on_request_dropped` ONLY when this is set — a fire
     /// cancelled before its copy retires never had one (RV-20).
     pub(crate) credit_published: bool,
+    /// The quorum identity generation of `pipeline_id` at worker receipt
+    /// (`WaitAllPolicy::generation_of`). Every quorum accounting call for
+    /// this request routes through [`Scheduler::quorum_pid`], which
+    /// compares this stamp against the CURRENT generation: a mismatch means
+    /// the pipeline left (Close/Terminate/Suspend bump the generation)
+    /// after this request was admitted, so its credit rides — and is
+    /// consumed — untracked. Without the stamp, a fire finishing async
+    /// preparation after a Close leave re-created the pid's wait-set row
+    /// (pid is the PROCESS id, shared with successor pipelines), and the
+    /// straddling wave's dispatch then consumed the successor's credit:
+    /// +1 permanent `untracked_ready` per close, wave_started resets
+    /// starved, instant narrow fires after any >window lull (W1, 2026-07-17).
+    pub(crate) quorum_generation: u64,
     pub(super) timing: Option<FireTimingState>,
 }
 
@@ -206,6 +219,10 @@ impl PendingRequest {
             retry_classifier,
             preparation_retries: 0,
             credit_published: false,
+            // Stamped with the live generation at worker RECEIPT
+            // (SchedulerItem::Launch arm) — constructed requests outside the
+            // worker cannot see the policy; 0 matches a never-left pipeline.
+            quorum_generation: 0,
             timing: super::fire_timing_enabled().then(FireTimingState::new),
         }
     }
@@ -1118,6 +1135,10 @@ enum QueuedItem {
         logical_completion: WorkItemCompletion,
         pipeline_id: Option<ProcessId>,
         credit_ready: bool,
+        /// The coupled launch's quorum identity stamp (W1): the credit this
+        /// copy publishes at retire belongs to that launch, so it must
+        /// route through the same generation check.
+        quorum_generation: u64,
     },
     RegisterProgram {
         plan: ProgramRegistration,
@@ -1261,6 +1282,8 @@ struct PendingControl {
     tracked_completion: Option<ControlCompletion>,
     operation: &'static str,
     credit_ready: bool,
+    /// See `QueuedItem::PreLaunchCopy::quorum_generation` (W1).
+    quorum_generation: u64,
 }
 
 struct SchedulerControl {
@@ -1744,15 +1767,12 @@ impl BatchScheduler {
                 &mut pending,
                 &stats,
                 &mut policy,
-                &departed_pipelines,
                 stopping,
             );
-            progress |=
-                Self::retire_ready_control(
+            progress |= Self::retire_ready_control(
                 &mut in_flight_control,
                 &mut pending,
                 &mut policy,
-                &departed_pipelines,
             );
             let (dispatched, wait_hint) = Self::dispatch_ready_items(
                 &lane,
@@ -2126,18 +2146,21 @@ impl BatchScheduler {
                             request.completion.reject_unsubmitted(message);
                         } else {
                             if !Self::request_needs_prelaunch(&request) {
-                                policy.on_pipeline_join(request.pipeline_id);
-                                policy.on_pipeline_request(request.pipeline_id, Instant::now());
+                                // A fire finishing preparation after its
+                                // pipeline left (Close OR Terminate) must not
+                                // re-arm the barrier on a ghost: the
+                                // generation route publishes its credit
+                                // untracked instead of re-creating the row
+                                // (W1; supersedes the departed-set guard,
+                                // which never covered Close).
+                                let qpid = Self::quorum_pid(
+                                    policy,
+                                    request.pipeline_id,
+                                    request.quorum_generation,
+                                );
+                                policy.on_pipeline_join(qpid);
+                                policy.on_pipeline_request(qpid, Instant::now());
                                 request.credit_published = true;
-                                // A straggler of a departed pipeline must not
-                                // re-arm the barrier on a ghost: drop it back
-                                // out so its credit rides untracked (RV-20).
-                                if let Some(pid) = request
-                                    .pipeline_id
-                                    .filter(|pid| departed_pipelines.contains(pid))
-                                {
-                                    policy.on_pipeline_leave(pid);
-                                }
                                 if let Some(timing) = request.timing.as_mut() {
                                     timing.ready_us = Some(super::fire_timing_now_us());
                                 }
@@ -2210,6 +2233,14 @@ impl BatchScheduler {
                 if let Some(timing) = launch.timing.as_mut() {
                     timing.enqueued_us = Some(super::fire_timing_now_us());
                 }
+                // Quorum identity stamp: the request belongs to its
+                // pipeline's CURRENT incarnation. Guest submissions strictly
+                // precede the pipeline's Close on the same FIFO, so a
+                // pre-close fire always stamps the pre-close generation and
+                // routes untracked after the leave (see `quorum_pid`).
+                if let Some(pid) = launch.pipeline_id {
+                    launch.quorum_generation = policy.generation_of(pid);
+                }
                 let validation = BatchAccumulator::new(limits, page_size);
                 let rejection = if launch.completion.cancel_requested() {
                     Some("logical fire cancelled before scheduler admission".to_string())
@@ -2254,7 +2285,12 @@ impl BatchScheduler {
                     // demotion the scheduler bans (operator directive
                     // 2026-07-17; ptir-revise.md iterations 18–20).
                     if !Self::request_needs_prelaunch(&launch) {
-                        policy.on_pipeline_request(launch.pipeline_id, Instant::now());
+                        let qpid = Self::quorum_pid(
+                            policy,
+                            launch.pipeline_id,
+                            launch.quorum_generation,
+                        );
+                        policy.on_pipeline_request(qpid, Instant::now());
                         launch.credit_published = true;
                         if let Some(timing) = launch.timing.as_mut() {
                             timing.ready_us = Some(super::fire_timing_now_us());
@@ -2401,6 +2437,7 @@ impl BatchScheduler {
                 logical_completion: request.completion.clone(),
                 pipeline_id: request.pipeline_id,
                 credit_ready: false,
+                quorum_generation: request.quorum_generation,
             });
         }
         if let Some(plan) = request.prelaunch_state_copy.clone() {
@@ -2409,6 +2446,7 @@ impl BatchScheduler {
                 logical_completion: request.completion.clone(),
                 pipeline_id: request.pipeline_id,
                 credit_ready: false,
+                quorum_generation: request.quorum_generation,
             });
         }
         if let Some(QueuedItem::PreLaunchCopy { credit_ready, .. }) = copies.last_mut() {
@@ -2448,6 +2486,22 @@ impl BatchScheduler {
         })
     }
 
+    /// The pid this request's quorum accounting must use NOW: its
+    /// `pipeline_id` while the pipeline's identity generation still matches
+    /// the request's admission stamp, `None` (untracked) once the pipeline
+    /// has left. Every publication, consumption, and drop site routes
+    /// through this — the leak class it closes is a post-leave publication
+    /// re-creating the pid's wait-set row and the straddling wave then
+    /// consuming a SUCCESSOR pipeline's credit (W1: pid is the process id,
+    /// shared across a process's consecutive pipelines).
+    fn quorum_pid(
+        policy: &quorum::WaitAllPolicy,
+        pipeline_id: Option<ProcessId>,
+        stamp: u64,
+    ) -> Option<ProcessId> {
+        pipeline_id.filter(|pid| policy.generation_of(*pid) == stamp)
+    }
+
     /// Returns a dropped request's readiness credit to the barrier, if it
     /// holds one. A fire that never published (still awaiting its pre-launch
     /// copy) or whose credit a dispatched wave already consumed has nothing
@@ -2455,7 +2509,8 @@ impl BatchScheduler {
     /// eating a sibling's credit (RV-20).
     fn drop_request_credit(policy: &mut quorum::WaitAllPolicy, request: &PendingRequest) {
         if request.credit_published {
-            policy.on_request_dropped(request.pipeline_id);
+            let qpid = Self::quorum_pid(policy, request.pipeline_id, request.quorum_generation);
+            policy.on_request_dropped(qpid);
         }
     }
 
@@ -3028,10 +3083,21 @@ impl BatchScheduler {
                         let accepted = in_flight_launches
                             .back()
                             .expect("accepted batch is present");
+                        // Consumption mirrors publication: a request whose
+                        // pipeline left after admission published untracked,
+                        // so it must consume untracked too — the row lookup
+                        // by bare pid would eat a successor pipeline's
+                        // credit (W1).
                         let participants = accepted
                             .requests
                             .iter()
-                            .map(|request| request.pipeline_id)
+                            .map(|request| {
+                                Self::quorum_pid(
+                                    policy,
+                                    request.pipeline_id,
+                                    request.quorum_generation,
+                                )
+                            })
                             .collect::<Vec<_>>();
                         let accepted_len = accepted.requests.len();
                         let epochs = policy.on_wave_dispatched(&participants, Instant::now());
@@ -3284,6 +3350,7 @@ impl BatchScheduler {
                 logical_completion,
                 pipeline_id,
                 credit_ready,
+                quorum_generation,
             } => {
                 *in_flight_control = Some(PendingControl {
                     state: ControlSlotState::Posted { token },
@@ -3292,6 +3359,7 @@ impl BatchScheduler {
                     tracked_completion: None,
                     operation: plan.label(),
                     credit_ready: *credit_ready,
+                    quorum_generation: *quorum_generation,
                 });
             }
             QueuedItem::CopyKv { .. } => {
@@ -3302,6 +3370,7 @@ impl BatchScheduler {
                     tracked_completion: None,
                     operation: "KV copy",
                     credit_ready: false,
+                    quorum_generation: 0,
                 });
             }
             QueuedItem::CopyKvTracked { completion, .. } => {
@@ -3312,6 +3381,7 @@ impl BatchScheduler {
                     tracked_completion: Some(completion.clone()),
                     operation: "tracked KV copy",
                     credit_ready: false,
+                    quorum_generation: 0,
                 });
             }
             QueuedItem::CopyState { .. } => {
@@ -3322,6 +3392,7 @@ impl BatchScheduler {
                     tracked_completion: None,
                     operation: "state copy",
                     credit_ready: false,
+                    quorum_generation: 0,
                 });
             }
             QueuedItem::ResizePool { .. } => {
@@ -3332,6 +3403,7 @@ impl BatchScheduler {
                     tracked_completion: None,
                     operation: "pool resize",
                     credit_ready: false,
+                    quorum_generation: 0,
                 });
             }
             _ => {}
@@ -3569,7 +3641,6 @@ impl BatchScheduler {
         pending: &mut VecDeque<QueuedItem>,
         stats: &Arc<SchedulerStats>,
         policy: &mut quorum::WaitAllPolicy,
-        departed_pipelines: &HashSet<ProcessId>,
         stopping: bool,
     ) -> bool {
         let mut progress = false;
@@ -3618,6 +3689,7 @@ impl BatchScheduler {
                         &vec!["launch_error"; snapshots.len()],
                         retired.batch_size,
                         retired.total_tokens,
+                        policy.untracked_ready_count(),
                     );
                 }
                 let message = format!("direct launch rejected: {message}");
@@ -3683,23 +3755,19 @@ impl BatchScheduler {
                                         );
                                     }
                                     if !Self::request_needs_prelaunch(&request) {
-                                        policy.on_pipeline_request(
+                                        // A RETRY of a left pipeline's fire
+                                        // must not re-arm the barrier on a
+                                        // ghost — the generation route
+                                        // publishes untracked (W1; covers
+                                        // Close, which the departed-set
+                                        // guard never did).
+                                        let qpid = Self::quorum_pid(
+                                            policy,
                                             request.pipeline_id,
-                                            Instant::now(),
+                                            request.quorum_generation,
                                         );
+                                        policy.on_pipeline_request(qpid, Instant::now());
                                         request.credit_published = true;
-                                        // A RETRY of a departed pipeline's
-                                        // fire must not re-arm the barrier on
-                                        // a ghost — the wave would hold one
-                                        // window for it every retry until
-                                        // demotion. Same guard as the other
-                                        // two credit sites (RV-20).
-                                        if let Some(pid) = request
-                                            .pipeline_id
-                                            .filter(|pid| departed_pipelines.contains(pid))
-                                        {
-                                            policy.on_pipeline_leave(pid);
-                                        }
                                         if let Some(timing) = request.timing.as_mut() {
                                             timing.ready_us = Some(super::fire_timing_now_us());
                                         }
@@ -3737,6 +3805,7 @@ impl BatchScheduler {
                             &outcomes,
                             retired.batch_size,
                             retired.total_tokens,
+                            policy.untracked_ready_count(),
                         );
                     }
                     stats::record_fire_stats(
@@ -3761,6 +3830,7 @@ impl BatchScheduler {
                             &vec!["completion_error"; snapshots.len()],
                             retired.batch_size,
                             retired.total_tokens,
+                            policy.untracked_ready_count(),
                         );
                     }
                     tracing::warn!(?err, "direct launch completion closed before callback");
@@ -3805,6 +3875,7 @@ impl BatchScheduler {
         outcomes: &[&str],
         batch_size: u64,
         total_tokens: usize,
+        untracked_ready: usize,
     ) {
         if requests.is_empty() {
             return;
@@ -3846,6 +3917,9 @@ impl BatchScheduler {
             "native_inflight_us": native_complete_us
                 .saturating_sub(timing.launch_returned_us),
             "retire_settle_us": settled_us.saturating_sub(native_complete_us),
+            // W1 leak gate: must be 0 whenever no untracked fires are in
+            // the gather (a monotonic climb here is the close-leave leak).
+            "untracked_ready": untracked_ready,
         });
         super::fire_timing_write(&record);
         for (index, request) in requests.iter().enumerate() {
@@ -3884,7 +3958,6 @@ impl BatchScheduler {
         in_flight_control: &mut Option<PendingControl>,
         pending: &mut VecDeque<QueuedItem>,
         policy: &mut quorum::WaitAllPolicy,
-        departed_pipelines: &HashSet<ProcessId>,
     ) -> bool {
         let operation = in_flight_control
             .as_ref()
@@ -3912,19 +3985,15 @@ impl BatchScheduler {
                 .as_ref()
                 .is_some_and(|pending| pending.credit_ready)
         {
-            let pipeline_id = in_flight_control
-                .as_ref()
-                .and_then(|pending| pending.pipeline_id);
-            policy.on_pipeline_join(pipeline_id);
-            policy.on_pipeline_request(pipeline_id, Instant::now());
             // A protected control retiring after its pipeline left must not
-            // re-arm the barrier on a ghost; its launch rides untracked
-            // (RV-20).
-            if let Some(pid) =
-                pipeline_id.filter(|pid| departed_pipelines.contains(pid))
-            {
-                policy.on_pipeline_leave(pid);
-            }
+            // re-arm the barrier on a ghost; the generation route publishes
+            // its coupled launch's credit untracked (W1; covers Close,
+            // which the departed-set guard never did).
+            let qpid = in_flight_control.as_ref().and_then(|pending| {
+                Self::quorum_pid(policy, pending.pipeline_id, pending.quorum_generation)
+            });
+            policy.on_pipeline_join(qpid);
+            policy.on_pipeline_request(qpid, Instant::now());
             if let Some(completion) = in_flight_control
                 .as_ref()
                 .and_then(|control| control.logical_completion.as_ref())
@@ -6749,6 +6818,7 @@ mod tests {
                 logical_completion: WorkItemCompletion::deferred_with_guard(None),
                 pipeline_id: Some(ProcessId::new_v4()),
                 credit_ready: false,
+                quorum_generation: 0,
             });
             pending
         };

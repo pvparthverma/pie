@@ -348,6 +348,22 @@ impl WaitAllPolicy {
         self.active.len()
     }
 
+    /// The pipeline's current identity generation. Bumped by every
+    /// [`Self::on_pipeline_leave`]; a request stamped with an older
+    /// generation belongs to a pipeline that has since left, and its
+    /// quorum accounting must route untracked (`quorum_pid` in the
+    /// worker) — the pid alone cannot distinguish a closed pipeline's
+    /// straggler from a successor pipeline of the same process.
+    pub fn generation_of(&self, pid: ProcessId) -> u64 {
+        self.generations.get(&pid).copied().unwrap_or(0)
+    }
+
+    /// Untracked readiness credits currently in the gather (probe/test
+    /// accessor; the W1 leak gate — must drain to 0 with the fleet).
+    pub fn untracked_ready_count(&self) -> usize {
+        self.untracked_ready
+    }
+
     pub fn candidate_state_counts(
         &self,
         candidate_pipelines: &HashSet<ProcessId>,
@@ -779,6 +795,92 @@ mod tests {
             resolve_wave_window(Some("not-a-number"), floor),
             (Duration::from_micros(WAVE_WINDOW_US), false)
         );
+    }
+
+    /// W1 regression: a pipeline that closes with fires straddling the
+    /// leave (one credited, one still preparing) must keep the books
+    /// balanced. The leave moves the credited fire's readiness to
+    /// `untracked_ready` and bumps the identity generation; the straggler
+    /// fire's post-leave publication carries a STALE stamp, so the worker
+    /// routes it untracked (`quorum_pid`) — no ghost row may re-form, and
+    /// consumption mirrors publication so everything drains to zero. A
+    /// successor pipeline of the same process re-arms legitimately under
+    /// the new generation.
+    #[test]
+    fn close_straddling_fires_route_untracked_and_balance() {
+        let mut policy = WaitAllPolicy::new(64, None);
+        let process = pid();
+        let now = Instant::now();
+        let admitted_generation = policy.generation_of(process);
+        // F_{n-1}: admitted and credited before the close.
+        policy.on_pipeline_request(Some(process), now);
+        // decode.close(): quorum-only leave.
+        policy.on_pipeline_leave(process);
+        assert_eq!(policy.untracked_ready_count(), 1);
+        assert_eq!(policy.active_pipelines(), 0);
+        assert_ne!(
+            policy.generation_of(process),
+            admitted_generation,
+            "a leave must bump the identity generation"
+        );
+        // F_n finishes preparation AFTER the leave: its stamp is stale, so
+        // the worker publishes it untracked (this call is `quorum_pid`'s
+        // routing outcome).
+        policy.on_pipeline_join(None);
+        policy.on_pipeline_request(None, now);
+        assert_eq!(policy.untracked_ready_count(), 2);
+        assert_eq!(policy.active_pipelines(), 0, "no ghost row may re-form");
+        // Both fires dispatch untracked; the books drain to zero.
+        let epochs = policy.on_wave_dispatched(&[None, None], now);
+        policy.on_wave_retired(&epochs);
+        assert_eq!(policy.untracked_ready_count(), 0);
+        // A successor pipeline of the SAME process is tracked again.
+        policy.on_pipeline_request(Some(process), now);
+        assert_eq!(policy.active_pipelines(), 1);
+        assert_eq!(policy.untracked_ready_count(), 0);
+    }
+
+    /// W1 consequence regression: once the books drain, the gather clock
+    /// re-arms. A fresh fleet starting long after the drained wave must
+    /// get a full window before any narrow fire — with the leak
+    /// (`untracked_ready` stuck above zero) the `wave_started` reset never
+    /// fired and the first decide after any >window lull fired narrow
+    /// instantly, marking healthy pipelines stragglers.
+    #[test]
+    fn drained_books_rearm_the_gather_clock() {
+        let mut policy = WaitAllPolicy::new(64, None);
+        let closer = pid();
+        let start = Instant::now();
+        // A full close-straddle cycle, fully drained.
+        policy.on_pipeline_request(Some(closer), start);
+        policy.on_pipeline_leave(closer);
+        policy.on_pipeline_request(None, start); // stale F_n, routed untracked
+        let epochs = policy.on_wave_dispatched(&[None, None], start);
+        policy.on_wave_retired(&epochs);
+        assert_eq!(policy.untracked_ready_count(), 0);
+        // Long after (>> wave window), a fresh fleet gathers: B is ready,
+        // C has joined but is not launch-ready yet.
+        let later = start + Duration::from_millis(50);
+        let ready = pid();
+        let joining = pid();
+        policy.on_pipeline_request(Some(ready), later);
+        policy.on_pipeline_join(Some(joining));
+        let candidates: HashSet<ProcessId> = [ready].into_iter().collect();
+        let empty: HashSet<ProcessId> = HashSet::new();
+        match policy.decide_candidate_wave_at(
+            1,
+            &candidates,
+            &empty,
+            &empty,
+            false,
+            later + Duration::from_micros(200),
+        ) {
+            WaveDecision::Wait(_) => {}
+            WaveDecision::Fire { missing } => panic!(
+                "the gather clock must start at the fresh fleet's arrival, \
+                 not the drained wave: fired narrow with missing={missing:?}"
+            ),
+        }
     }
 
     /// While the run-ahead depth cap holds, no participation can end the

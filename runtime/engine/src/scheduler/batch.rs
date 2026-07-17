@@ -230,6 +230,7 @@ mod tests {
             retry_classifier: None,
             preparation_retries: 0,
             credit_published: false,
+            quorum_generation: 0,
             timing: None,
         }
     }

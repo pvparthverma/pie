@@ -66,12 +66,16 @@ async fn main(_input: String) -> Result<String> {
     fwd_p
         .submit(&prefill)
         .map_err(|e| format!("prefill submit: {e}"))?;
+    // Close at the LAST submit, before the take: the wave barrier drops the
+    // pipeline while its fire still flies (close-at-last-submit, the
+    // documented usage since V6 iteration 62) — this e2e is the in-tree
+    // regression for the straddling-close quorum accounting (W1).
+    prefill.close();
     let g0 = g0_ch
         .take()
         .get::<i32>()
         .await
         .map_err(|e| format!("g0 take: {e}"))?[0];
-    prefill.close();
 
     let mut generated: Vec<u32> = Vec::with_capacity(MAX_TOKENS);
     generated.push(g0 as u32);
@@ -118,6 +122,11 @@ async fn main(_input: String) -> Result<String> {
             submitted += 1;
             inflight += 1;
         }
+        // Close at the last submit (see the prefill note): with the whole
+        // budget primed, "no further submissions" is already true here.
+        if submitted == budget {
+            decode.close();
+        }
         while inflight > 0 {
             let t = out
                 .take()
@@ -135,9 +144,11 @@ async fn main(_input: String) -> Result<String> {
                     .map_err(|e| format!("decode submit @{submitted}: {e}"))?;
                 submitted += 1;
                 inflight += 1;
+                if submitted == budget {
+                    decode.close();
+                }
             }
         }
-        decode.close();
     }
 
     let text = wit_model::decode(&generated);
