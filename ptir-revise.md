@@ -1543,3 +1543,34 @@ Next session: (a) park the idle clock for composer-deferred pids;
 (b) proper std pairs W2-vs-U; (c) prefix re-read; keep or revert by
 the numbers. Engines: `engine-W2-zerostrag.so` (this code),
 `engine-U-depth2.so` (installed default).
+
+### Iteration 36 — pure readiness quorum REFUTED; the synthesis is proven
+
+Tested the operator principle in its purest form: quorum = "every
+active pipeline is credited", batch membership irrelevant. Interleaved
+pairs vs U: **14,212/13,890 vs 16,566/15,912 (−14 %), ITL p99
+16.3/16.8 vs 11.0/11.6 ms**, prefix 10,301 w/ 236 demotions. Cause:
+firing the instant credits exist — without the ~1 ms wait for
+preparation-pending fires to become BUILDABLE — decoheres the fleet
+into narrow alternating wave trains (the same mechanism as the
+measured 2 ms-window failure: −35 %). Reverted; the tree returns to
+the W2 lineage (e609d672).
+
+What the three-way experiment proves (X vs W2 vs U):
+- Batch-membership quorum (U): dense waves, but 6 ms holds for
+  composition-deferred work.
+- Pure readiness quorum (X): no holds, decohered narrow waves, −14 %.
+- The synthesis (W2): quorum waits for BUILDABILITY of everything
+  except what the composer itself deferred (capacity/budget) —
+  0 stragglers, tput within noise of U. This is not a hack; it is
+  the principle with "the batch" defined as what can physically
+  co-launch, and composer-deferred work counted as scheduled.
+
+W2's one real bug, now understood: the preview STOPS scanning at
+the structurally-full/budget break, so queued launches BEYOND the
+break never enter the deferred set → on the prefix shape dozens of
+budget-queued prefills count missing → idle-clock → 356 demotions.
+Fix for next session: after the batch fills, continue scanning
+launches solely to classify their pids as deferred (cheap id sweep,
+no composition work). Then re-verify all three shapes; expected:
+zero stragglers everywhere with U-level tput.
