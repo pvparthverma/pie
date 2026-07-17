@@ -1863,3 +1863,57 @@ in the shared in-process interpreter is the standing suspect), plus
 one observability gap: a graced past-window narrow fire records as
 Quorum clause, indistinguishable from a dense fire in counters —
 worth a `grace_fires` counter next time the file is open.
+
+### Iteration 44 — the join cost was never the bind: allocator tails on the scheduler thread
+
+Three instrumentation layers, two exonerations, one conviction.
+
+- Layer 1 (`cuda_bind` sections inside `Dispatch::bind_instance`):
+  the driver bind is p50 **0.05 ms** — NOT the 5.7 ms the engine-side
+  `driver_bind_us` reports. That stage spans the full control round
+  trip, so ~5.6 ms of "bind latency" is scheduler QUEUE WAIT, not
+  driver work. (Also exonerates `Tier0Runner`'s 4-byte cudaMalloc —
+  suspected, measured, innocent.)
+- Layer 2 (occupancy distribution, not the one 3 ms sample):
+  `register_channels_bind` p50 0.16 ms / p90 1.9 / p99 7.4 / max
+  10.5 ms — 287 ms/run total, ALL TAIL. `close_instance` same shape
+  (p50 0.02, p99 3.3). The cost is not a steady per-join constant;
+  it is occasional multi-ms stalls.
+- Layer 3 (`cuda_channel_register` sections): registrations total
+  0.32 ms/join (pinned host-words alloc amortized by slot reuse —
+  also innocent) — BUT **50 % of registrations (2,308/4,644) pay a
+  cudaMalloc+cudaFree ring realloc**, because `alloc_slot` recycles
+  LIFO with no size awareness while the workload cycles ~8 distinct
+  channel shapes through the pool: a slot sized for a small channel
+  keeps getting handed the big one. Those allocator calls are what
+  stall 2–10 ms behind device activity (matching every tail above),
+  and `release_slot_storage` on budget-evicted retires adds
+  cudaFree×2+cudaFreeHost×2 on the close path — all ON the
+  scheduler worker thread, exactly the occupancy that gaps waves at
+  turnover (iteration 42: 66–88 ms/run of gap∩control overlap).
+
+**Lever (iteration 44): size-aware slot recycling.** `alloc_slot`
+takes the required ring bytes and picks, in order: the smallest
+retained ring that already fits (no allocator call), else a
+storage-released slot (cudaMalloc only, nothing to free), else the
+smallest ring (cheapest realloc). No new state, no constants, no
+program identity — byte size is structure. At steady state the free
+pool converges on the workload's shape classes and registration
+becomes allocation-free.
+
+**Verdict: KEPT (engine AD) on the attributed metric; tput null.**
+Instrumented pfx: cell_grew by run-quintile **98 % → 32 % → 27 % →
+5 % → 0 %** (the pool converges exactly as designed; the whole-run
+32 % average is warm-up minting, and fresh_words hits 0 from
+mid-run — the 64 MB inactive budget never binds). Registration work
+0.32 → 0.14 ms/join; `register_channels_bind` occupancy p90
+1.93 → 0.77 ms, total 287 → 237 ms/run. Solo sha 239c2329d59e4645 ✓
+(choice of slot cannot change outputs). Uninstrumented A/B
+(3 std + 3 pfx pairs vs AC): NULL — pairs split both ways inside an
+unusually noisy box (±9 % today, all readings depressed vs the
+16.2–17.5k band; expected lever effect ~1–2 % is below that floor).
+Kept because the attributed cost demonstrably moved, the engine
+does strictly less work (allocation-free steady state), and the
+change is a pure choice among free slots. `close_instance`'s own
+p99 3.3 ms tail (instance-close frees) is untouched — a separate
+site for a later lever if the worker-occupancy theme continues.

@@ -2273,9 +2273,24 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
                                 PieInstanceBinding* binding,
                                 std::string* err) {
     if (err) err->clear();
+    // Stage timing (diagnostic, `PIE_FIRE_TIMING`): the engine-side bind
+    // breakdown shows `driver_bind_us` — this whole call — at p50 5.7 ms /
+    // p90 11 ms under load; the sections below name the payer inside.
+    const bool bind_timing = fire_timing::enabled();
+    const auto bind_t0 = bind_timing ? fire_timing::Clock::now()
+                                     : fire_timing::Clock::time_point{};
+    auto bind_mark = bind_t0;
+    std::uint64_t bind_decode_us = 0;
+    std::uint64_t bind_instance_us = 0;
+    std::uint64_t bind_topology_us = 0;
     std::string derr;
     const Trace* trace = impl_->cache.get_or_decode(
         program_hash, nullptr, 0, nullptr, 0, &derr);
+    if (bind_timing) {
+        const auto now = fire_timing::Clock::now();
+        bind_decode_us = fire_timing::duration_us(bind_mark, now);
+        bind_mark = now;
+    }
     if (trace == nullptr) {
         if (err) *err = derr;
         return PIE_STATUS_INVALID_ARGUMENT;
@@ -2338,8 +2353,14 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
         }
     }
     std::string ierr;
+    if (bind_timing) bind_mark = fire_timing::Clock::now();
     auto inst = std::make_unique<PtirInstance>(
         *trace, &impl_->channels, channel_ids, copy_seed_values(seed_values), &ierr);
+    if (bind_timing) {
+        const auto now = fire_timing::Clock::now();
+        bind_instance_us = fire_timing::duration_us(bind_mark, now);
+        bind_mark = now;
+    }
     if (!inst->ok()) {
         if (err) *err = ierr;
         return PIE_STATUS_INVALID_ARGUMENT;
@@ -2367,6 +2388,11 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
             channel_alias_topology(stage, *bound.instance));
         bound.phase_plans[stage.stage].push_back(&stage);
     }
+    if (bind_timing) {
+        const auto now = fire_timing::Clock::now();
+        bind_topology_us = fire_timing::duration_us(bind_mark, now);
+        bind_mark = now;
+    }
     if (!impl_->available_publish_events.empty()) {
         bound.publish_done = impl_->available_publish_events.back();
         impl_->available_publish_events.pop_back();
@@ -2375,6 +2401,19 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
     }
     CUDA_CHECK(cudaEventRecord(
         bound.publish_done, sampling_ir::FrameCarrierEngine::instance().copy_stream()));
+    if (bind_timing) {
+        const auto now = fire_timing::Clock::now();
+        std::ostringstream record;
+        record << R"({"schema":1,"source":"cuda","event":"cuda_bind")"
+               << R"(,"instance_id":)" << instance_id
+               << R"(,"decode_us":)" << bind_decode_us
+               << R"(,"instance_us":)" << bind_instance_us
+               << R"(,"topology_us":)" << bind_topology_us
+               << R"(,"event_us":)" << fire_timing::duration_us(bind_mark, now)
+               << R"(,"total_us":)" << fire_timing::duration_us(bind_t0, now)
+               << '}';
+        fire_timing::write(record.str());
+    }
 
     if (binding != nullptr) {
         std::memset(binding, 0, sizeof(*binding));

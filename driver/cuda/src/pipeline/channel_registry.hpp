@@ -33,6 +33,7 @@
 #include <cuda_runtime.h>
 #include <pie_driver_abi.h>
 
+#include "batch/fire_timing.hpp"
 #include "pipeline/channels.hpp"  // kMaxRing + the (unchanged) ring kernels
 #include "pie_native/ptir/trace.hpp"
 #include "cuda_check.hpp"
@@ -128,35 +129,99 @@ class DeviceChannelRegistry {
             }
             return false;
         }
-        const std::uint32_t slot = alloc_slot();
+        // Section timing (diagnostic, `PIE_FIRE_TIMING`): the merged
+        // register+bind control occupies the scheduler thread ~3 ms per
+        // join and the bind FFI itself is 0.05 ms — these sections name
+        // the payer inside the per-channel registration.
+        const bool reg_timing = fire_timing::enabled();
+        const auto reg_t0 = reg_timing ? fire_timing::Clock::now()
+                                       : fire_timing::Clock::time_point{};
+        // Same ring geometry init_slot derives — computed here so the slot
+        // CHOICE can prefer a retained ring that already fits.
+        const std::uint32_t ring_cap1 = std::min<std::uint32_t>(
+            static_cast<std::uint32_t>(
+                static_cast<std::uint64_t>(desc.capacity) + 1),
+            kMaxRing);
+        std::uint64_t ring_numel = 1;
+        for (std::size_t i = 0; i < desc.shape.len; ++i) {
+            ring_numel *= desc.shape.ptr[i];
+        }
+        const std::size_t required_cell_bytes = static_cast<std::size_t>(
+            ring_numel * (desc.dtype == PIE_CHANNEL_DTYPE_BOOL ? 1 : 4) *
+            ring_cap1);
+        const std::uint32_t slot = alloc_slot(required_cell_bytes);
         if (slot == kBadSlot) {
             if (err) *err = "ptir: channel registry out of slots";
             return false;
         }
+        const std::size_t old_cell_capacity = cell_capacity_[slot];
+        const bool fresh_words = host_words_[slot] == nullptr;
+        auto reg_mark = reg_timing ? fire_timing::Clock::now()
+                                   : fire_timing::Clock::time_point{};
+        const std::uint64_t alloc_us =
+            reg_timing ? fire_timing::duration_us(reg_t0, reg_mark) : 0;
+        std::uint64_t init_us = 0;
+        std::uint64_t staging_us = 0;
+        std::uint64_t mirror_us = 0;
+        std::uint64_t words_us = 0;
         const std::size_t mirror_bytes = static_cast<std::size_t>(
             wire_bytes * (static_cast<std::uint64_t>(desc.capacity) + 1));
         host_mirror_bytes_[slot] = mirror_bytes;
         try {
             init_slot(slot, desc);
+            if (reg_timing) {
+                const auto now = fire_timing::Clock::now();
+                init_us = fire_timing::duration_us(reg_mark, now);
+                reg_mark = now;
+            }
             if (desc.dtype == PIE_CHANNEL_DTYPE_BOOL) {
                 ensure_device_capacity(
                     wire_staging_[slot],
                     wire_staging_capacity_[slot],
                     mirror_bytes);
             }
+            if (reg_timing) {
+                const auto now = fire_timing::Clock::now();
+                staging_us = fire_timing::duration_us(reg_mark, now);
+                reg_mark = now;
+            }
             ensure_host_capacity(
                 host_mirror_[slot],
                 host_mirror_capacity_[slot],
                 mirror_bytes);
+            if (reg_timing) {
+                const auto now = fire_timing::Clock::now();
+                mirror_us = fire_timing::duration_us(reg_mark, now);
+                reg_mark = now;
+            }
             if (host_words_[slot] == nullptr) {
                 CUDA_CHECK(cudaHostAlloc(
                     reinterpret_cast<void**>(&host_words_[slot]),
                     kHostWordBytes,
                     cudaHostAllocPortable));
             }
+            if (reg_timing) {
+                const auto now = fire_timing::Clock::now();
+                words_us = fire_timing::duration_us(reg_mark, now);
+            }
         } catch (...) {
             retire_slot(slot);
             throw;
+        }
+        if (reg_timing) {
+            std::ostringstream record;
+            record << R"({"schema":1,"source":"cuda","event":"cuda_channel_register")"
+                   << R"(,"slot":)" << slot
+                   << R"(,"cell_grew":)"
+                   << (cell_capacity_[slot] > old_cell_capacity ? "true" : "false")
+                   << R"(,"fresh_words":)" << (fresh_words ? "true" : "false")
+                   << R"(,"alloc_us":)" << alloc_us
+                   << R"(,"init_us":)" << init_us
+                   << R"(,"staging_us":)" << staging_us
+                   << R"(,"mirror_us":)" << mirror_us
+                   << R"(,"words_us":)" << words_us
+                   << '}';
+            fire_timing::write(record.str());
         }
         slot_of_.emplace(desc.channel_id, slot);
         id_of_[slot] = desc.channel_id;
@@ -640,9 +705,42 @@ class DeviceChannelRegistry {
             : numel * element_bytes;
     }
 
-    std::uint32_t alloc_slot() {
+    std::uint32_t alloc_slot(std::size_t required_cell_bytes) {
         if (!free_slots_.empty()) {
-            std::uint32_t s = free_slots_.back();
+            // Size-aware recycling: the free list mixes slots whose retained
+            // rings were sized for whatever channel they last held. A LIFO
+            // pick reallocs on every size mismatch (measured: 50 % of
+            // registrations paid a cudaMalloc+cudaFree, whose device-lock
+            // stalls tail out at 2–10 ms ON THE SCHEDULER THREAD). Choose
+            // instead, in order: (1) the smallest retained ring that already
+            // fits — no allocator call at all; (2) a storage-released slot —
+            // cudaMalloc only, nothing to free; (3) the smallest ring
+            // overall — the realloc frees the least. At steady state the
+            // pool converges on the workload's shape classes and
+            // registration becomes allocation-free.
+            std::size_t best_fit = free_slots_.size();
+            std::size_t best_released = free_slots_.size();
+            std::size_t best_smallest = 0;
+            for (std::size_t i = 0; i < free_slots_.size(); ++i) {
+                const std::uint32_t s = free_slots_[i];
+                const std::size_t cap = cell_capacity_[s];
+                if (cap >= required_cell_bytes) {
+                    if (best_fit == free_slots_.size() ||
+                        cap < cell_capacity_[free_slots_[best_fit]]) {
+                        best_fit = i;
+                    }
+                } else if (cap == 0) {
+                    best_released = i;
+                } else if (cap < cell_capacity_[free_slots_[best_smallest]]) {
+                    best_smallest = i;
+                }
+            }
+            const std::size_t pick = best_fit != free_slots_.size()
+                ? best_fit
+                : (best_released != free_slots_.size() ? best_released
+                                                       : best_smallest);
+            const std::uint32_t s = free_slots_[pick];
+            free_slots_[pick] = free_slots_.back();
             free_slots_.pop_back();
             if (retained_storage_[s] != 0) {
                 retained_storage_[s] = 0;
