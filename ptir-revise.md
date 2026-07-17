@@ -3279,3 +3279,58 @@ arrival-order catch-up riders. The foundation levers now unblocked:
 ramp overlap (instantiation span, entry waves), task #31 graph fold
 (with the W2 grow-vs-graph safety clause), W4 re-attempt on cheap
 thin waves, depth-3 re-ratification A/B on this engine.
+
+### Iteration 72 — F7–F9 surface cleanup: finish() verb, annotation-free cross-pass sharing, Copy-token channels
+
+**Operator work order** (interim R4 review): F7 `Pipeline::finish()`
+replaces `submit_final` (EOS is stream state; sequenced verb on the
+resource that owns it); F8 delete `Channel::chained()` + the auto-drain
+synthesis (attachment unconditional for device-only channels); F9
+Channel becomes a registry-backed Copy token, `ForwardPass` loses its
+lifetime, `bx()`/`Box::leak` die; plus the owed
+retry-after-final-dispatch regression.
+
+**Landed** (commit a7e962ccf): finish() rides the submission FIFO —
+end_seen lands after every prior admission with no per-fire stamp;
+`PendingRequest.end_of_stream` deleted; the 26 crates' submit forks
+collapse (budget==0 is submit-then-finish). The RETRY re-arm now
+re-stamps a stale non-cancelled retry to the current generation,
+re-admits the book, and restores end_seen — the row re-arms and leaves
+again cleanly; untracked stays 0 through the corner (new regression
+test locks it).
+
+**F8's audit refuted the "no customers" premise twice** — and the
+cleanup landed anyway, differently than ordered: (1) the synthesizer
+had 42 LIVE surviving customers (device-geometry peek-port
+loop-carries: klen/pages/page_indptr, mask-when-recomputed, 12
+crates) — not dead-code puts but read-modify-overwrite loop-carries;
+they now drain EXPLICITLY (`ch.take();` directly before the re-put),
+op-for-op what the synthesis emitted (the s6_2 golden hash pins the
+equivalence). (2) The terminal-output→Reader inference is the SOLE
+Reader source for the corpus's whole host-output surface (zero
+channels record host ops pre-build) — it stays. `chained()` still
+dies, via EAGER descriptor claims: port bindings record their
+endpoint claim at pass CONSTRUCTION, so building both passes before
+the first submit makes the shared channel's consumer visible to every
+pass's derivation — construction order replaces the annotation.
+After finish(), a consumerless blocked put is a decidable deadlock —
+the fire's retry classifier surfaces it loud.
+
+**F9**: Channel = gid + shape/dtype Copy token over thread-local
+registries; stage closures capture by value ('static); ForwardPass
+plain; 42 inferlet crates swept (the workspaces' only delta beyond bx
+removal was `move` on ~25 borrowing closures). Handle lifetime now
+registry-owned — the W2 endpoint-release follow-up (release at
+finish/close-settle, halving steady channel-slot demand) is POSSIBLE
+and flagged.
+
+**Verdict on the hard-default shape** (engine BA + wasm BA vs AX+AR):
+c1 bitwise `b3335f87f7c5dcad` both shapes; stop-token counts 128/128;
+untracked_ready 0 across all 352 waves (AX: max 15); steady density
+equal (bs p50 229 vs 235); exit p50 50 vs 16 (membership-tracked
+drain denser). Throughput: 4 paired samples pooled median −1.6%
+(pairs split 2/2 counting the gates pair, BA best 25,405 vs AX best
+26,550) — parity within the documented ±5–9% late-session box noise,
+as expected for a semantically-neutral surface change (identical
+containers). Suites: engine 354 green; both workspaces + ptir-dsl
+suite green; grep-clean per the gates.
