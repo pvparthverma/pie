@@ -3334,3 +3334,69 @@ drain denser). Throughput: 4 paired samples pooled median −1.6%
 as expected for a semantically-neutral surface change (identical
 containers). Suites: engine 354 green; both workspaces + ptir-dsl
 suite green; grep-clean per the gates.
+
+### Iteration 73 — depth-3 default re-ratified on the post-R4/F9 engine (3/3, +2.9%)
+
+The operator ordered the re-ratification A/B as part of the cheap
+verification bundle (with the W4 re-attempt, ahead of ramp overlap
+and #31). Method identical to iteration 65 but inverted arms: BA
+engine installed both sides, D3 = defaults (engine max-in-flight 3 +
+depth-3 wasm), D2 = `PIE_SCHED_MAX_IN_FLIGHT=2` + a depth-2 wasm
+(`let depth = 2` in the bench; capacity follows), 3 interleaved
+hard-default pairs.
+
+| pair | D3 | D2 |
+|---|---|---|
+| 1 | 24,671 | 24,475 |
+| 2 | 24,846 | 24,140 |
+| 3 | 25,269 | 24,019 |
+
+D3 wins 3/3; median 24,846 vs 24,140 (+2.9%). The margin is smaller
+than iteration 65's +8.5% — expected: R4's leave-at-last-dispatch and
+the F-series density work independently closed part of the gapped-
+transition loss that depth 3 was buying back. Direction unanimous;
+the depth-3 default stands. (Data: dab-*.json in the campaign
+scratchpad.)
+
+### Iteration 74 — W4 re-attempt KEPT: exit reaper wins +6.5% now that R4 paces the drain
+
+Iteration 68 refuted the exit reaper (engine AU, −8%) because the
+lane-blocking closes were accidentally PACKING the drain — the third
+accidental-densifier. The refutation record prescribed the re-attempt
+condition: "re-attempt W4/instant-closes when thinness is affordable."
+R4 delivered that: leave-at-last-dispatch is a *deliberate* density
+mechanism (membership leaves when the last fire dispatches, bounded
+by straggler demotion), so the accidental one is no longer load-
+bearing.
+
+Implementation recovered verbatim from the iteration-68 diff history
+(scratchpad `w4-reaper-recovered.txt`) and re-applied on the BB base:
+`close_bound_instance` splits into `wait_bound_instance_quiescent`
+(callback fence, publish event, shared publications event — runs on a
+reaper thread, touches no pool/registry state) and
+`reclaim_bound_instance` (pool returns + PtirInstance drop → registry
+refcounts, lane-only, via `reaped_ready` drained at begin/bind/close
+entry points). Shutdown path stays synchronous; dtor joins the reaper
+then drains both queues. Two adaptations vs AU: forward declarations
+ahead of the dtor (W6 moved it before the close-machinery namespace)
+and the drain hook after W6's prologue-timing head in `begin`.
+
+**Verdict (engine BB vs BA, same BA wasm, hard-default shape):**
+- c1 sha256 `b3335f87f7c5dcad` — bitwise identical.
+- BB wins 3/3: 27,129/27,525/26,868 vs 25,482/24,902/25,764; median
+  **27,129 vs 25,482 (+6.5%)**. Peak 27,525 = campaign best (82.9% of
+  vLLM's 33.2k).
+- The iteration-68 refuter is REVERSED, not just absent: exit-phase
+  bs p50 69/94/61 (BB) vs 19/48/45 (BA), exit mean 86 vs 65 — the
+  drain got DENSER with the lane stalls gone, because leaves are
+  paced by the R4 marker, and a stalled lane could only delay wave
+  N+1's begin (real GPU idle, per the iteration-65 correction).
+  Wall 1.43–1.49s vs 1.55–1.59s.
+- untracked_ready 0 on every wave of all three BB runs; engine suite
+  green (change is driver-only; the .cu is invisible to the Rust
+  suites — c1 identity is the correctness gate that sees it).
+
+KEPT; BB installed as the bench default. The two verdicts close the
+operator's cheap verification bundle — next per their ordering: ramp
+overlap (instantiation span; bind arena/pooling), then #31 with the
+grow-vs-captured-graphs clause intact.

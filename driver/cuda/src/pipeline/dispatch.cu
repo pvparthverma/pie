@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstddef>
+#include <condition_variable>
 #include <deque>
 #include <cstring>
 #include <functional>
@@ -19,6 +20,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -1180,6 +1182,25 @@ struct Dispatch::Impl {
     cudaEvent_t publications_done = nullptr;
     bool publications_recorded = false;
     std::vector<BoundInstance::CommitSnapshot> available_commit_snapshots;
+    // W4 exit reaper: a closed instance's resources may only be reclaimed
+    // after its callback fence drains and its publication events settle —
+    // waits that used to run ON THE LANE, serializing every exit close
+    // behind up to a full in-flight wave (measured: one close_instance
+    // held the lane 14.7 ms; exit phase = 46% of the run's gap). The
+    // reaper thread does ONLY the waiting; everything that touches the
+    // registry or the pools (PtirInstance drop -> channel refcounts,
+    // snapshot/event returns) comes back via `reaped_ready` and runs on
+    // the lane at its next entry point. No new thread-safety surface.
+    struct InstanceReapItem {
+        BoundInstance bound;
+        bool wait_publications = false;
+    };
+    std::thread instance_reaper;
+    std::mutex reaper_mutex;
+    std::condition_variable reaper_cv;
+    std::deque<InstanceReapItem> reaper_queue;
+    std::deque<BoundInstance> reaped_ready;
+    bool reaper_stop = false;
     std::vector<std::unique_ptr<NotifyContext>> settlement_arenas;
     std::mutex settlement_mutex;
     std::atomic<bool> shutting_down{false};
@@ -2087,9 +2108,42 @@ std::vector<std::uint32_t> Dispatch::mtp_draft_rows(
     return rows;
 }
 
+namespace {
+// W4 reaper helpers — defined with the close machinery further down; the
+// dtor needs them ahead of that block.
+void wait_bound_instance_quiescent(
+    Dispatch::Impl& s, BoundInstance& bound, bool wait_publications);
+void reclaim_bound_instance(
+    Dispatch::Impl& s, BoundInstance& bound, bool retain_resources);
+}  // namespace
+
 Dispatch::~Dispatch() {
     if (!impl_) return;
     impl_->shutting_down.store(true, std::memory_order_release);
+    // W4: retire the exit reaper before anything it references. Items it
+    // has not waited out yet are waited here (shutdown is synchronous by
+    // design); items it finished are reclaimed like any lane drain.
+    if (impl_->instance_reaper.joinable()) {
+        {
+            std::lock_guard<std::mutex> lock(impl_->reaper_mutex);
+            impl_->reaper_stop = true;
+        }
+        impl_->reaper_cv.notify_one();
+        impl_->instance_reaper.join();
+        while (!impl_->reaper_queue.empty()) {
+            Impl::InstanceReapItem item =
+                std::move(impl_->reaper_queue.front());
+            impl_->reaper_queue.pop_front();
+            wait_bound_instance_quiescent(
+                *impl_, item.bound, item.wait_publications);
+            reclaim_bound_instance(*impl_, item.bound, false);
+        }
+        while (!impl_->reaped_ready.empty()) {
+            BoundInstance bound = std::move(impl_->reaped_ready.front());
+            impl_->reaped_ready.pop_front();
+            reclaim_bound_instance(*impl_, bound, false);
+        }
+    }
     for (cudaStream_t stream : impl_->group_streams) {
         if (stream != nullptr) CUDA_CHECK(cudaStreamSynchronize(stream));
     }
@@ -2271,45 +2325,30 @@ BoundInstance::CommitSnapshot& commit_snapshot(
     return bound.commit_snapshots[index];
 }
 
-void close_bound_instance(
+// Lane-side reclamation of a WAITED-OUT instance (fence drained, events
+// settled): pool returns and the PtirInstance drop (channel-view refcount
+// release into the registry) — all single-enqueuer bookkeeping.
+void reclaim_bound_instance(
     Dispatch::Impl& s,
-    std::uint64_t instance_id,
+    BoundInstance& bound,
     bool retain_resources) {
-    auto it = s.instances.find(instance_id);
-    if (it == s.instances.end()) return;
-    for (std::uint32_t pending =
-             it->second.callback_fence->pending.load(std::memory_order_acquire);
-         pending != 0;
-         pending =
-             it->second.callback_fence->pending.load(std::memory_order_acquire)) {
-        it->second.callback_fence->pending.wait(
-            pending, std::memory_order_acquire);
-    }
-    if (it->second.publish_done != nullptr) {
-        CUDA_CHECK(cudaEventSynchronize(it->second.publish_done));
+    if (bound.publish_done != nullptr) {
         bool retained = false;
         if (retain_resources &&
             s.available_publish_events.size() <
                 Dispatch::Impl::kMaxRetainedInstanceResources) {
             try {
-                s.available_publish_events.push_back(
-                    it->second.publish_done);
+                s.available_publish_events.push_back(bound.publish_done);
                 retained = true;
             } catch (const std::bad_alloc&) {
             }
         }
         if (!retained) {
-            CUDA_CHECK(cudaEventDestroy(it->second.publish_done));
+            CUDA_CHECK(cudaEventDestroy(bound.publish_done));
         }
-        it->second.publish_done = nullptr;
+        bound.publish_done = nullptr;
     }
-    // After an instance's first completed wave its publications are ordered
-    // by the shared per-wave event; a close must not outrun them.
-    if (s.publications_recorded) {
-        CUDA_CHECK(cudaEventSynchronize(s.publications_done));
-    }
-    for (BoundInstance::CommitSnapshot& snapshot :
-         it->second.commit_snapshots) {
+    for (BoundInstance::CommitSnapshot& snapshot : bound.commit_snapshots) {
         bool retained = false;
         if (retain_resources &&
             s.available_commit_snapshots.size() <
@@ -2330,7 +2369,104 @@ void close_bound_instance(
         }
         snapshot = {};
     }
+    // `bound` drops at the caller: PtirInstance's ChannelView releases its
+    // registry refcounts there (lane-owned bookkeeping, cheap post-W2).
+}
+
+// The reaper's half: block until nothing references the instance's
+// resources. Runs OFF the lane; touches no registry or pool state.
+void wait_bound_instance_quiescent(
+    Dispatch::Impl& s,
+    BoundInstance& bound,
+    bool wait_publications) {
+    for (std::uint32_t pending =
+             bound.callback_fence->pending.load(std::memory_order_acquire);
+         pending != 0;
+         pending =
+             bound.callback_fence->pending.load(std::memory_order_acquire)) {
+        bound.callback_fence->pending.wait(pending, std::memory_order_acquire);
+    }
+    if (bound.publish_done != nullptr) {
+        CUDA_CHECK(cudaEventSynchronize(bound.publish_done));
+    }
+    // After an instance's first completed wave its publications are ordered
+    // by the shared per-wave event; a close must not outrun them. Syncing
+    // the shared handle while the lane re-records it is thread-safe and at
+    // worst conservative (waits for a later wave's record).
+    if (wait_publications) {
+        CUDA_CHECK(cudaEventSynchronize(s.publications_done));
+    }
+}
+
+void ensure_instance_reaper(Dispatch::Impl& s) {
+    if (s.instance_reaper.joinable()) return;
+    s.instance_reaper = std::thread([&s]() {
+        for (;;) {
+            Dispatch::Impl::InstanceReapItem item;
+            {
+                std::unique_lock<std::mutex> lock(s.reaper_mutex);
+                s.reaper_cv.wait(lock, [&s] {
+                    return s.reaper_stop || !s.reaper_queue.empty();
+                });
+                if (s.reaper_queue.empty()) {
+                    if (s.reaper_stop) return;
+                    continue;
+                }
+                item = std::move(s.reaper_queue.front());
+                s.reaper_queue.pop_front();
+            }
+            wait_bound_instance_quiescent(
+                s, item.bound, item.wait_publications);
+            {
+                std::lock_guard<std::mutex> lock(s.reaper_mutex);
+                s.reaped_ready.push_back(std::move(item.bound));
+            }
+        }
+    });
+}
+
+// Lane entry-point drain: destroy every instance the reaper has finished
+// waiting on. Called from begin/bind/close — a handful of pool pushes and
+// refcount releases per reaped instance, never a blocking wait.
+void drain_reaped_instances(Dispatch::Impl& s) {
+    for (;;) {
+        BoundInstance bound;
+        {
+            std::lock_guard<std::mutex> lock(s.reaper_mutex);
+            if (s.reaped_ready.empty()) return;
+            bound = std::move(s.reaped_ready.front());
+            s.reaped_ready.pop_front();
+        }
+        reclaim_bound_instance(s, bound, /*retain_resources=*/true);
+    }
+}
+
+void close_bound_instance(
+    Dispatch::Impl& s,
+    std::uint64_t instance_id,
+    bool retain_resources) {
+    auto it = s.instances.find(instance_id);
+    if (it == s.instances.end()) return;
+    if (retain_resources) {
+        // Steady/exit path (W4): logical retire NOW (the id leaves the
+        // map), the blocking waits go to the reaper, destruction returns
+        // via drain_reaped_instances. The lane never blocks on a close.
+        ensure_instance_reaper(s);
+        Dispatch::Impl::InstanceReapItem item{
+            std::move(it->second), s.publications_recorded};
+        s.instances.erase(it);
+        {
+            std::lock_guard<std::mutex> lock(s.reaper_mutex);
+            s.reaper_queue.push_back(std::move(item));
+        }
+        s.reaper_cv.notify_one();
+        return;
+    }
+    // Shutdown path: synchronous, as before.
+    BoundInstance bound = std::move(it->second);
     s.instances.erase(it);
+    wait_bound_instance_quiescent(s, bound, s.publications_recorded);
+    reclaim_bound_instance(s, bound, /*retain_resources=*/false);
 }
 
 }  // namespace
@@ -2499,6 +2635,7 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
                                 PieInstanceBinding* binding,
                                 std::string* err) {
     if (err) err->clear();
+    drain_reaped_instances(*impl_);
     // Stage timing (diagnostic, `PIE_FIRE_TIMING`): the engine-side bind
     // breakdown shows `driver_bind_us` — this whole call — at p50 5.7 ms /
     // p90 11 ms under load; the sections below name the payer inside.
@@ -2651,6 +2788,7 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
 }
 
 void Dispatch::close_instance(std::uint64_t instance_id) {
+    drain_reaped_instances(*impl_);
     close_bound_instance(*impl_, instance_id);
 }
 
@@ -3325,6 +3463,7 @@ void execute_declared_phase(
 std::unique_ptr<StagedLaunch> Dispatch::begin(
     const pie_native::LaunchView& view,
     cudaStream_t stream) {
+    drain_reaped_instances(*impl_);
     const bool prologue_timing = fire_timing::enabled();
     const auto prologue_mark = prologue_timing
         ? fire_timing::Clock::now()
