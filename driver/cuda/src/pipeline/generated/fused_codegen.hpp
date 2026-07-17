@@ -195,6 +195,27 @@ inline GeneratedKernelSource emit_fused_region_cuda(
         result.error = "fused stage value layout does not match normalized ops";
         return result;
     }
+    // Diagnostic (`PIE_STAGE_OP_DUMP`): print the lowered op list for each
+    // emitted region — the ground truth for why a pattern analysis (e.g.
+    // `analyze_direct_argmax`) accepts or skips a program's shape.
+    if (std::getenv("PIE_STAGE_OP_DUMP") != nullptr) {
+        std::fprintf(stderr, "[stage-op-dump] region entry=%s nodes=%zu\n",
+                     entry_name.c_str(), region.nodes.size());
+        for (const std::uint32_t node : region.nodes) {
+            const auto& op = stage.ops[node].op;
+            std::string args;
+            for (const std::uint32_t argument : op.args) {
+                args += std::to_string(argument);
+                args += ',';
+            }
+            std::fprintf(
+                stderr,
+                "[stage-op-dump]  node=%u base=%u tag=%u intr=%u results=%u args=[%s]\n",
+                node, bases[node], static_cast<unsigned>(op.tag),
+                static_cast<unsigned>(op.intr),
+                static_cast<unsigned>(op.results), args.c_str());
+        }
+    }
     std::vector<std::uint32_t> aliases(next_value);
     for (std::uint32_t value = 0; value < next_value; ++value) {
         aliases[value] = value;

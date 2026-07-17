@@ -2258,20 +2258,25 @@ graph-capture architecture (forward_graph.hpp constraints 1–3):
    29.7 µs, 496 instances each) and identify which contains the
    argmax; any emitted-source change bumps
    kCudaGeneratedEmitterVersion (→19).
-   DECODED (follow-up read): the region launches grid=lane_count ×
-   block_threads (fused_runtime.cuh:1953) and the 38.3 µs kernel is
-   AT ROOFLINE for what it reads — 64 lanes × 608 KB of
-   F32-CONVERTED logits ≈ 38.9 MB ≈ 38 µs. The waste is the f32
-   DETOUR: the 29.7 µs sibling kernel materializes f32 logits that
-   a direct-BF16 argmax path (analyze_direct_argmax +
-   direct_bf16_logits plumbing, already in the emitter) would skip
-   — but the bench program's lowered sample() shape defeats the
-   direct-pattern match (likely the temperature-0 fold leaves a
-   reshape/put between logits and argmax). Fix shape: widen
-   analyze_direct_argmax's accepted pattern to the
-   partial-evaluated greedy form. Expected: both epilogue kernels
-   68 µs → ~20 µs ≈ 1.7 % of cadence, and it stacks with the
-   machinery fold.
+   DECODED AND GROUND-TRUTHED (PIE_STAGE_OP_DUMP, new env-gated
+   diagnostic; note the module DISK cache suppresses emission — set
+   ~/.cache/pie/ptir-cuda aside to force a dump): the hot 38.3 µs
+   kernel ptir_fused_7b5681… IS the decode epilogue
+   [LOGITS → RESHAPE → ARGMAX → RESHAPE → PUT ×2], the
+   direct-argmax pattern MATCHES (runtime_single_row leg), and the
+   kernel already reads bf16. The f32-detour theory is RETRACTED.
+   38 µs = bf16 roofline × 2 because the fused execution model runs
+   ONE BLOCK PER LANE: 64 blocks on 128 SMs = half the GPU idle on
+   a memory-bound scan. Correct fix shape: a two-stage argmax
+   emission for argmax-dominant regions — stage 1 segments each
+   lane's vocab across many blocks writing (value, index) partials,
+   stage 2 reduces the partials (ties broken by lowest index to
+   keep outputs bit-identical); bump kCudaGeneratedEmitterVersion.
+   Worth ~19 µs/wave (~0.7 %); the machinery fold (~3.7 %) remains
+   the larger item. The 29.7 µs sibling (3d9582…) did not appear in
+   the solo dump (different lattice variant or the merged
+   prologue/cursor region f0697a6c… at c64) — identify it during
+   the fold work.
 3. Tail pipelining (mean-gap − p50-gap ≈ 300 µs/wave): the
    wake-burst contention item — lane reply batching or a
    graph-side wait primitive (enqueue N+1's graph gated on a device
