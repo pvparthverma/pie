@@ -2471,3 +2471,64 @@ depending on which one tripped a storm. Remaining gate-1 gap
 ≈ 9.6 %: turnover refill (feed-the-refill, operator question open),
 close_instance tail, argmax roofline, epilogue-in-graph under the
 operator's reusability constraint.)
+
+### Iteration 57 — engine-side fire chaining IMPLEMENTED (engine AK + chained bench wasm)
+
+The iteration-56 design is code (commit "Engine-side fire chaining
+for loop-carried passes"). Every load-bearing contract was resolved
+against the machinery rather than around it:
+
+- **WIT**: additive `forward-pass.submit-chain(on, count)`;
+  `submit-chain(p, 1)` IS `submit(p)`. SDK: `ForwardPass::submit_n`.
+  Vendored WIT copies synced (script also caught a stale
+  doc-comment drift in model.wit).
+- **Submit half (fire.rs)**: chain > 1 requires a decode-envelope
+  pass with no RS bindings (loud rejection otherwise — host-
+  resolved geometry changes per fire, RS publishes per fire). The
+  submit reserves the WHOLE chain extent up front: token bound,
+  containment envelope (the driver's lane check already called its
+  upper bound the "chain bound"), page growth + translation in ONE
+  deferred KV preparation, and channel tickets (monotonic
+  +1-per-fire sequence numbers — TicketReservation::new_chain
+  reserves count steps, LIFO-rolls back all of them on error).
+  Chains never hash canonically (only the seed is host-known; the
+  chain's slots draw opaque hashes). Graft/offload paths fall out
+  structurally ineligible.
+- **Scheduler half (worker.rs)**: `PendingRequest.chain:
+  Arc<FireChain>`. The spawn happens AT POST: when a link enters
+  the driver lane, its successor is built (plan clone with tickets
+  advanced by one, fresh native completion leased on the instance's
+  wait slots, no preparation/copies), quorum-credited, and queued —
+  so the next wave's fire is in hand while the predecessor
+  EXECUTES. That is the structural exit from the depth-2 host-chain
+  race: the re-arm point is dispatch, not retire (retire-time
+  re-arm would serialize fire k+1 behind fire k's completion and
+  re-open a ~0.3 ms gap every wave).
+- **Completion contract**: concurrent links cannot share a terminal
+  cell, so every link carries its own completion; the guest's
+  completion (the PendingFire the pipeline FIFO holds) is never
+  handed to the driver and settles from FireChain bookkeeping —
+  success at the last link's commit, failure on any link's
+  Failed/reject/settlement-error (recorded message), with a Drop
+  backstop so reject paths that only see the link can never hang
+  the guest. KV txn, ws fire-lease, and the FIFO op therefore span
+  the whole chain — the lone-fire invariants, chain-wide. Guest
+  cancel stops spawning and the retry arm honors it.
+- **Pacing**: unchanged machinery — the device-side ChanPut
+  backpressure RETRY. The worker unit test proved it for real: a
+  chain of 3 against a capacity-2 out channel with no host takes
+  retried to the limit (the chain CANNOT outrun the guest), and a
+  chain of 2 committed with zero host involvement, with the dummy
+  driver validating the engine-advanced tickets.
+- **Bench guest**: the decode loop is now ONE `submit_n(budget)` +
+  a drain loop; out-channel capacity depth+1 so a take hiccup
+  does not cost a fire a wave. retry-classifier Box→Arc (links
+  share their submitter's classifier).
+
+Verification so far: engine suite 312/312 (two new chain tests);
+solo sha 239c2329d59e4645 IDENTICAL (chained greedy decode is
+byte-exact); solo tput in family. Interleaved AK-vs-AI std+pfx A/B
+×3 with a fire-timing attribution run is IN FLIGHT — the gate-1
+claims to check: pipelined transitions 41 % → structural, gap
+p50 0.71 ms → lane-launch latency, std tput toward the ~2.55 ms
+cadence ceiling (134 %).
