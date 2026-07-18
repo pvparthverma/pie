@@ -1,0 +1,56 @@
+{
+  "schema": 1,
+  "written_before_arms": true,
+  "shape": {
+    "requests": 256,
+    "concurrency": 0,
+    "output_tokens_per_request": 128,
+    "runahead_depth": 2,
+    "repetitions": 3
+  },
+  "baseline_resolution": {
+    "host_visible_cpus": 32,
+    "source_worker_default": "available_parallelism capped at 64",
+    "resolved_worker_threads": 32,
+    "resolved_prewarm_width": 64,
+    "source_runahead_default_found": 3,
+    "operator_ground_truth_runahead_default": 2,
+    "standing_ruling_mismatch": "This worktree retained the older depth-3 source default. A0 restores the operator-ratified depth-2 default before measuring the pin.",
+    "n9_depth2_whole_tok_per_s": 29440.882643357287,
+    "matching_factorial_cell": "workers32/prewarm64",
+    "matching_factorial_whole_tok_per_s": 29169,
+    "matching_cell_difference_from_n9_fraction": -0.009234858610753218
+  },
+  "candidate": {
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "runahead_depth": 2
+  },
+  "predictions": {
+    "whole_tok_per_s": {
+      "point": 29781,
+      "accepted_range": [28887, 30674]
+    },
+    "steady_tok_per_s": {
+      "point": 40596,
+      "accepted_range": [39378, 41814]
+    },
+    "whole_gain_vs_fresh_workers32": {
+      "point_fraction": 0.02,
+      "accepted_range": [-0.02, 0.06]
+    },
+    "steady_gain_vs_fresh_workers32": {
+      "point_fraction": 0.03,
+      "accepted_range": [-0.01, 0.08]
+    },
+    "c1_first_request_sha256_prefix": "66fdcecbbed100f1",
+    "missing_per_wave_max": 15.486486486486486,
+    "deferred_per_wave_max": 13.685714285714285,
+    "absolute_demotions_max": 132
+  },
+  "decision_rules": {
+    "promotion": "The depth-2/workers16/prewarm64 default may land only if n=3 whole and steady reproduce the factorial point within +/-3%, both c1 shapes match 66fdcecbbed100f1, and missing/deferred/demotions remain at or below 2x the N9 depth-2 baseline.",
+    "stop": "Stop A0 if any production-shape run has missing per wave above 15.4865 or if either c1 shape differs.",
+    "provenance": "Every arm records the embedded engine SHA-256 and source commit."
+  }
+}
