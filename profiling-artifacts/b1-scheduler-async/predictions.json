@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "round": "B1 awaitable SchedulerHandle RPC surface",
+  "written_before_any_b1_measurement": true,
+  "date": "2026-07-18",
+  "provenance": {
+    "pre_b1_commit": "de54822a",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "b1_commit": null,
+    "b1_engine_sha256": null
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "compact_ledger": true,
+    "full_fire_timing": false
+  },
+  "implementation_scope": {
+    "scheduler_handle_response_transport": "tokio::sync::oneshot",
+    "scheduler_thread": "synchronous and unchanged",
+    "close_instance": "ordered fire-and-forget",
+    "close_channel": "ordered fire-and-forget, operator clarification because it is invoked from ChannelEndpoint::drop",
+    "untouched": [
+      "lane shutdown handshake and lane request queues",
+      "CUDA leader/follower channels",
+      "scheduler inbox",
+      "CompletionBroker and waker machinery",
+      "KV store mutex",
+      "session handling",
+      "ProgramService",
+      "guest wasm and engine runtime shape"
+    ]
+  },
+  "measurement": {
+    "interleaved_order": [
+      "baseline-r1",
+      "b1-r1",
+      "baseline-r2",
+      "b1-r2",
+      "baseline-r3",
+      "b1-r3"
+    ],
+    "repetitions_per_arm": 3,
+    "waterfall_order": [
+      "baseline-waterfall",
+      "b1-waterfall"
+    ],
+    "waterfall_repetitions_per_arm": 1
+  },
+  "reference": {
+    "source": "N12 Phase 0 provisional guest3/cap2 medians",
+    "whole_tok_per_s": 27097.833419731105,
+    "steady_tok_per_s": 39578.69060216259,
+    "device_first_full_ms": 283.40431,
+    "missing_per_wave": 0.5526315789473685,
+    "demotions": 367,
+    "waterfall_received_span_ms": 73.986,
+    "waterfall_task_span_ms": 141.477
+  },
+  "predictions": {
+    "P1": {
+      "metric": "median whole output tok/s",
+      "rule": "B1 >= baseline * 1.05",
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ]
+    },
+    "P2": {
+      "metric": "median device first-full",
+      "rule": "B1 <= 200 ms",
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ]
+    },
+    "P3": {
+      "metric": "median N5 steady",
+      "rule": "absolute B1 delta versus baseline <= 1.5%",
+      "verdicts": [
+        "WITHIN",
+        "FLAG"
+      ]
+    },
+    "P4": {
+      "metric": "median missing/wave and absolute demotions",
+      "rule": "neither B1 median exceeds baseline median by more than 20%",
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ]
+    },
+    "P5": {
+      "metric": "full-timing engine received span and task span",
+      "rule": "each B1 span shrinks at least 50% versus its paired baseline waterfall run",
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ],
+      "gate_status": "conditional because full PIE_FIRE_TIMING is a known throughput perturbator"
+    }
+  },
+  "stop_rules": [
+    "If P1 or P2 fails, report the numbers and waterfall without iterating or adding fixes.",
+    "If P4 fails, report queue evidence without tuning.",
+    "Stop on any request failure, output mismatch, or teardown failure."
+  ]
+}
