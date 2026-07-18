@@ -1,0 +1,115 @@
+{
+  "schema": 1,
+  "status": "verdict-round-complete",
+  "e1": {
+    "verdict": "CONFIRMED: P1 owner is pre-enqueue lead/depth structure",
+    "depth_summary": {
+      "1": {
+        "whole_tok_per_s": 24033.427763775577,
+        "steady_tok_per_s": 28947.12250570107,
+        "missing": 0.0,
+        "deferred": 1.3166666666666667,
+        "depth_capped": 0.0,
+        "demotions": 206,
+        "median_preenqueue_lead_us": -3492.0,
+        "preenqueued_fraction": 0.0,
+        "late_host_share": 0.3565053265609577,
+        "drain_idle_waves_median": 8.0
+      },
+      "2": {
+        "whole_tok_per_s": 29440.882643357287,
+        "steady_tok_per_s": 39421.069138244,
+        "missing": 7.743243243243243,
+        "deferred": 6.8428571428571425,
+        "depth_capped": 0.0,
+        "demotions": 66,
+        "median_preenqueue_lead_us": 1764.5,
+        "preenqueued_fraction": 0.65,
+        "late_host_share": 0.14256348405743668,
+        "drain_idle_waves_median": 18.0
+      },
+      "3": {
+        "whole_tok_per_s": 25313.583780554243,
+        "steady_tok_per_s": 33652.4351025511,
+        "missing": 45.65625,
+        "deferred": 27.568181818181817,
+        "depth_capped": 0.0,
+        "demotions": 212,
+        "median_preenqueue_lead_us": 2846.0,
+        "preenqueued_fraction": 0.6446280991735537,
+        "late_host_share": 0.15122508023226985,
+        "drain_idle_waves_median": 58.0
+      }
+    },
+    "decision_clauses": {
+      "missing_plus_deferred_monotone_all_runs": true,
+      "lead_shrinks_with_depth": true,
+      "lead_step_magnitude_note": "depth1->2 moves about one wave; depth2->3 moves only about 1.1 ms",
+      "depth2_steady_gain_3_of_3": [0.15261327793847723, 0.1960192614656744, 0.12068191943842788],
+      "transition_tradeoff": "confirmed strongly at depth1; depth2 and depth3 late-host shares are similar",
+      "drain_idle_component_monotone": true
+    },
+    "c1_sha_both_shapes_all_depths": "66fdcecbbed100f1",
+    "operator_decision_required": "Depth2 is the measured winner but is not self-ratified as the default."
+  },
+  "e2": {
+    "verdict": "CONFIRMED: P3 is admission/supply-bound, not composer-capacity-bound",
+    "runs": [
+      {"queued_ready_prefill_median": 0, "max": 1, "ready_span_ms": 232.658},
+      {"queued_ready_prefill_median": 0, "max": 7, "ready_span_ms": 236.572},
+      {"queued_ready_prefill_median": 0, "max": 0, "ready_span_ms": 224.5}
+    ],
+    "capacity_threshold": 20,
+    "waves_near_2048_token_budget": 0,
+    "lane_start_spans_ms": [241.532327, 246.570298, 227.912399],
+    "supply_curve_reconciliation": "ready spans reproduce lane-start spans within 10% in every run",
+    "confirming_intervention": "none by preregistered supply-bound rule"
+  },
+  "e3": {
+    "period_verdict": "REFUTED: join-absorption period premise",
+    "period_us_per_join": [11.189082003241332, 7.073692504308386, 4.522099664585949],
+    "period_95ci": [
+      [-51.190234477747225, 73.56839848422989],
+      [-36.132271421085534, 50.2796564297023],
+      [-45.66271851541706, 54.706917844588965]
+    ],
+    "demotion_verdict": "MIXED/STOP",
+    "demotions_per_join": [0.01143108375467135, -0.04635405463540546, 0.9376686402018828],
+    "n6_status": "Operator re-ruling required; no automatic change."
+  },
+  "e4": {
+    "verdict": "SYSTEM-LEVEL/RUNTIME SCHEDULING — PARKED",
+    "external_observer": "perf sched unavailable: no permission for sched_switch tracepoints",
+    "evidence": {
+      "production_settle_guest_p99_ms_shape_only": 25.407424,
+      "settlement_order_miss_correlation_range": [0.007786390155328327, 0.03469090914680659],
+      "depth2_missing_reduction_fraction": 0.8303921568627451,
+      "fleet128_missing_reduction_fraction": 1.0,
+      "workers128_missing_increase": "46.19 -> 69.05",
+      "lane_identity_cv": 0.12023384345562611
+    },
+    "owner": "CPU/runtime task scheduling contention at large fleet size; no deterministic lane or engine allocator owner",
+    "fix_attempted": false
+  },
+  "conservation": {
+    "e1_each_wave": "active = dispatched + missing + deferred + depth-capped; zero residual",
+    "e2_ramp": "ready first-fire span reproduces start spread; queued-capacity residual below threshold",
+    "e3": "regressions use every measured ramp wave; confidence intervals reported",
+    "new_unexplained_residual": "none beyond N8 A1 per-lane subreason residual already recorded"
+  },
+  "hypothesis_table": {
+    "p1_preenqueue_depth": "CONFIRMED",
+    "p1_credit_exhaustion": "REFUTED",
+    "p3_capacity_bound": "REFUTED",
+    "p3_supply_bound": "CONFIRMED",
+    "n6_join_period_absorption": "REFUTED",
+    "n6_join_demotion_absorption": "MIXED",
+    "latency_tail_engine_internal": "REFUTED",
+    "latency_tail_system_runtime": "PARKED"
+  },
+  "production_state": {
+    "experiment_builds_reverted": true,
+    "production_engine_rebuilt": true,
+    "production_source_clean": true
+  }
+}

@@ -3954,3 +3954,47 @@ bind capacity.
 Machine report: `profiling-artifacts/n8/final-report.json`. All experiment
 source and binaries were reverted; standing rulings are only flagged, not
 changed.
+
+### Iteration 85 — N9 verdict round: P1 depth CONFIRMED; P3 supply CONFIRMED; join-period premise REFUTED
+
+Predictions and numeric rules were committed before arms (`36723890`).
+
+**E1 n=3 depth dose-response — CONFIRMED.** Medians:
+
+| depth | whole | steady | missing | deferred | lead p50 | pre-enqueued | late-host share | drain idle waves |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 24.0k | 28.9k | 0.00 | 1.32 | −3.49 ms | 0% | 35.7% | 8 |
+| 2 | **29.4k** | **39.4k** | 7.74 | 6.84 | +1.76 ms | 65% | 14.3% | 18 |
+| 3 | 25.3k | 33.7k | 45.66 | 27.57 | +2.85 ms | 64% | 15.1% | 58 |
+
+Missing+deferred is monotone in every run; lead shrinks at shallow depth;
+depth2 beats depth3 steady **+15.3%, +19.6%, +12.1% (3/3)**. Depth1 proves
+the tradeoff: raggedness vanishes but no pre-enqueue remains and late-host
+exposure dominates. Prediction 3 is strong at depth1 but depth2/3 shares
+are similar; lead's second step is only ~1.1 ms, not a full wave. The
+preregistered owner rule nevertheless passes all clauses. P1 owner is
+pre-enqueue/depth structure. Depth2 whole = **29,441 tok/s**. C1 is
+bitwise `66fdcecbbed100f1` on both 256- and 128-request shapes at all depths.
+No default is self-ratified.
+
+**E2 — SUPPLY-BOUND CONFIRMED.** Queued-and-ready prefills at composition
+cutoff: median 0/wave in all runs, max 0/1/7 (threshold 20); zero waves near
+the 2,048-token budget. First-fire ready spans 232.7/236.6/224.5 ms versus
+lane-start spans 241.5/246.6/227.9 ms, within 10% every run. P3 is
+admission/conveyor supply, not composer capacity. Per preregistration no
+capacity intervention was run.
+
+**E3 n=3 — join-period absorption REFUTED.** Width-controlled slopes are
+11.19, 7.07, 4.52 µs/join, all below the 20 µs refutation threshold.
+95% CIs: [−51,74], [−36,50], [−46,55]. Demotion slopes 0.011, −0.046,
+0.938 are mixed; stop rule applies. N6 requires operator re-ruling—no
+automatic cancellation or redesign here.
+
+**E4 — system/runtime scheduling, PARKED.** `perf sched` was unavailable
+(no permission for `sched_switch`). Coarse evidence: depth2 reduces missing
+83%; 128-lane fleet reduces it 100%; 128 workers worsen missing 46.19→69.05;
+settlement order correlations are only 0.008–0.035; lane miss CV is 12%.
+The 25.4 ms tail belongs to large-fleet CPU/runtime scheduling contention,
+not a deterministic lane or allocator. No fix attempted.
+
+Machine report: `profiling-artifacts/n9/final-report.json`.

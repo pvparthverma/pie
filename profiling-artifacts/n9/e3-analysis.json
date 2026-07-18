@@ -1,0 +1,46 @@
+{
+  "runs": [
+    {
+      "stem": "01-2-pie",
+      "period_us_per_join": 11.189082003241332,
+      "period_95ci": [
+        -51.190234477747225,
+        73.56839848422989
+      ],
+      "demotions_per_join": 0.01143108375467135,
+      "demotion_95ci": [
+        -0.4592416073152554,
+        0.48210377482459804
+      ]
+    },
+    {
+      "stem": "02-1-pie",
+      "period_us_per_join": 7.073692504308386,
+      "period_95ci": [
+        -36.132271421085534,
+        50.2796564297023
+      ],
+      "demotions_per_join": -0.04635405463540546,
+      "demotion_95ci": [
+        -0.20614931779983425,
+        0.11344120852902334
+      ]
+    },
+    {
+      "stem": "03-2-pie",
+      "period_us_per_join": 4.522099664585949,
+      "period_95ci": [
+        -45.66271851541706,
+        54.706917844588965
+      ],
+      "demotions_per_join": 0.9376686402018828,
+      "demotion_95ci": [
+        -0.30483447391156115,
+        2.1801717543153267
+      ]
+    }
+  ],
+  "period_rule": "REFUTED: all three point estimates <20 us/join",
+  "demotion_rule": "MIXED: not all |slopes| <0.1; stop and report confidence intervals",
+  "n6_status": "operator re-ruling candidate; no automatic change"
+}
