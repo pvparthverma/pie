@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "round": "B2 assembly-aware quorum",
+  "written_before_any_b2_measurement": true,
+  "date": "2026-07-18",
+  "provenance": {
+    "source_commit_before_b2": "c06942f7",
+    "b1_implementation_commit": "ba9a78493fd3996e79f7b82b0ffd4447deee34e0",
+    "baseline_source_commit": "de54822a",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "b1_engine_sha256": "473b050949bac6cf94b9aeac577a2bab7c5e27c3390a36f5be377c9ddf721bcd",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "b2_commit": null,
+    "b2_engine_sha256": null
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "full_fire_timing": false,
+    "compact_ledger": true
+  },
+  "implementation_scope": {
+    "invariant": "A process with an enqueued, incomplete bind control is an active missing quorum member.",
+    "pending_bind_semantics": "Pending bind processes use the existing submitted-work exemption and are removed from that exemption on every bind completion or failure.",
+    "structural_full": "Structural capacity may bypass quorum only when no pending binds exist.",
+    "steady_state": "With no pending binds, the existing quorum decision is unchanged.",
+    "unchanged": [
+      "launch-versus-control priority",
+      "straggler demotion rules",
+      "KV store mutex",
+      "session and ProgramService paths",
+      "guest wasm",
+      "cap2, workers16, prewarm64",
+      "native bind implementation and batching"
+    ]
+  },
+  "measurement": {
+    "interleaved_order": [
+      "baseline-r1",
+      "b2-r1",
+      "baseline-r2",
+      "b2-r2",
+      "baseline-r3",
+      "b2-r3"
+    ],
+    "repetitions_per_arm": 3,
+    "waterfall_order": [
+      "baseline-waterfall",
+      "b2-waterfall"
+    ],
+    "waterfall_repetitions_per_arm": 1
+  },
+  "baseline_reference": {
+    "source": "B1 interleaved baseline medians",
+    "whole_tok_per_s": 29087.634201366316,
+    "steady_tok_per_s": 40735.82560732117,
+    "device_first_full_ms": 335.01752,
+    "missing_per_wave": 0.0,
+    "demotions": 159,
+    "full_timing_received_span_ms": 83.799,
+    "full_timing_task_span_ms": 241.022,
+    "full_timing_register_bind_occupancy_total_ms": 209.044
+  },
+  "predictions": {
+    "P1": {
+      "metric": "median whole output tok/s",
+      "rule": "B2 >= baseline * 1.05",
+      "required_b2_tok_per_s": 30542.01591143463,
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ]
+    },
+    "P2": {
+      "metric": "device first-full",
+      "rule": "B2 median <=270 ms and reached in 3/3 runs",
+      "stretch": "B2 median <=240 ms",
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ]
+    },
+    "P3": {
+      "metric": "median N5 steady",
+      "rule": "absolute B2 delta versus baseline <=1.5%",
+      "verdicts": [
+        "WITHIN",
+        "FLAG"
+      ]
+    },
+    "P4": {
+      "metric": "median missing/wave and demotions",
+      "rule": "missing/wave <= baseline + 0.5 and demotions <= baseline * 1.20",
+      "maximum_missing_per_wave": 0.5,
+      "maximum_demotions": 190.8,
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ]
+    },
+    "P5": {
+      "metric": "conditional full-timing assembly waterfall",
+      "rule": "received and task spans <=20 ms; dispatch span near 220 ms; register+bind occupancy near 209 ms",
+      "expected_driver_bind": "p50/p90/p99 return toward the pre-B1 distribution",
+      "gate_status": "conditional because full PIE_FIRE_TIMING is a known perturbator",
+      "verdicts": [
+        "PASS",
+        "FAIL"
+      ]
+    }
+  },
+  "stop_rules": [
+    "If P1 or P2 fails, report compact numbers, waterfall, and bind-queue evidence without iteration or tuning.",
+    "Stop on any request failure, output mismatch, teardown failure, or rollback firing."
+  ]
+}
