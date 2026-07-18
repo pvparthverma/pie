@@ -371,7 +371,10 @@ impl Session {
         inferlet: String,
         input: String,
         capture_outputs: bool,
+        enqueued_us: Option<u64>,
     ) {
+        let timing_enabled = crate::scheduler::n10_actor_timing_enabled();
+        let handle_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
         let program_name = match ProgramName::parse(&inferlet) {
             Ok(p) => p,
             Err(e) => {
@@ -379,11 +382,13 @@ impl Session {
                 return;
             }
         };
+        let parse_finished_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
 
         // Install program and dependencies (handles both uploaded and registry).
         // Uploaded programs are installed during add_program, so repeated hot
         // launches can skip the program-manager round trip in this session.
-        if !self.installed_programs.contains(&program_name) {
+        let installed_before_launch = self.installed_programs.contains(&program_name);
+        if !installed_before_launch {
             if let Err(e) = program::install(&program_name).await {
                 self.send_response(corr_id, false, e.to_string()).await;
                 return;
@@ -393,27 +398,49 @@ impl Session {
 
         // Launch the process
         let client_id = if capture_outputs { Some(self.id) } else { None };
-        match process::spawn(
+        let spawn_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
+        let spawned = process::spawn(
             self.username.clone(),
             program_name,
             input,
             client_id,
             capture_outputs,
             None,
-        ) {
+        );
+        let spawn_returned_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
+        let (process_id, ok, response) = match spawned {
             Ok(process_id) => {
                 if capture_outputs {
                     // Client mapping was pre-registered by process::spawn
                     self.attached_processes.push(process_id);
-                    self.send_response(corr_id, true, process_id.to_string())
-                        .await;
+                    (Some(process_id), true, process_id.to_string())
                 } else {
-                    self.send_response(corr_id, true, String::new()).await;
+                    (Some(process_id), true, String::new())
                 }
             }
-            Err(e) => {
-                self.send_response(corr_id, false, e.to_string()).await;
-            }
+            Err(e) => (None, false, e.to_string()),
+        };
+        let response_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
+        self.send_response(corr_id, ok, response).await;
+        if timing_enabled {
+            let handle_finished_us = crate::scheduler::fire_timing_now_us();
+            crate::scheduler::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "runtime",
+                "event": "session_launch_ledger",
+                "client_id": self.id,
+                "corr_id": corr_id,
+                "process_id": process_id,
+                "success": ok,
+                "installed_before_launch": installed_before_launch,
+                "enqueued_us": enqueued_us,
+                "handle_started_us": handle_started_us,
+                "parse_finished_us": parse_finished_us,
+                "spawn_started_us": spawn_started_us,
+                "spawn_returned_us": spawn_returned_us,
+                "response_started_us": response_started_us,
+                "handle_finished_us": handle_finished_us,
+            }));
         }
     }
 }

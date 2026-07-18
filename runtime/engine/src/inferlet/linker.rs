@@ -54,6 +54,8 @@ pub async fn instantiate(
 ) -> Result<(Store<ProcessCtx>, Instance)> {
     let timing_started =
         crate::scheduler::fire_timing_enabled().then(crate::scheduler::fire_timing_now_us);
+    let message_enqueued_us =
+        crate::scheduler::n10_actor_timing_enabled().then(crate::scheduler::fire_timing_now_us);
     let (tx, rx) = oneshot::channel();
     SERVICE.send(Message::Instantiate {
         process_id,
@@ -61,6 +63,7 @@ pub async fn instantiate(
         program_name: program_name.clone(),
         output,
         response: tx,
+        message_enqueued_us,
     })?;
     let result = rx.await?;
     if let Some(started_us) = timing_started {
@@ -83,6 +86,15 @@ pub async fn instantiate(
 // ---- State ------------------------------------------------------------------
 
 type InstancePreCache = Arc<Mutex<HashMap<(ProgramName, u64), InstancePre<ProcessCtx>>>>;
+
+#[derive(Default)]
+struct ProgramHopTiming {
+    hop_count: u64,
+    total_us: u64,
+    component_lookup_us: u64,
+    manifest_lookup_us: u64,
+    dependency_component_lookup_us: u64,
+}
 
 struct Linker {
     engine: Engine,
@@ -107,18 +119,28 @@ impl Linker {
         username: String,
         program_name: &ProgramName,
         output: OutputMode,
-    ) -> Result<(Store<ProcessCtx>, Instance)> {
+    ) -> Result<(Store<ProcessCtx>, Instance, ProgramHopTiming)> {
+        let timing_enabled = crate::scheduler::n10_actor_timing_enabled();
         // 1. Get the main component (with snapshot status + python-runtime decl)
+        let main_lookup_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
         let main = program::get_wasm_component(program_name)
             .await
             .ok_or_else(|| anyhow!("Component not found for program: {}", program_name))?;
+        let main_lookup_us = main_lookup_started_us
+            .map(|started| crate::scheduler::fire_timing_now_us().saturating_sub(started))
+            .unwrap_or(0);
 
         // 2. Resolve dependencies and reconcile the python-runtime requirement
         //    across the main program and its direct dependencies. Also tracks
         //    whether any Python component in the graph was snapshotted — that
         //    determines which shared-module variant we use for instantiation.
-        let (dependency_components, python_runtime, any_snapshotted) =
+        let (dependency_components, python_runtime, any_snapshotted, mut program_timing) =
             Self::resolve_dependencies_and_runtime(program_name, &main).await?;
+        if timing_enabled {
+            program_timing.hop_count += 1;
+            program_timing.total_us += main_lookup_us;
+            program_timing.component_lookup_us += main_lookup_us;
+        }
         let component = main.component;
         let cacheable_instance_pre = dependency_components.is_empty()
             && python_runtime.is_none()
@@ -218,13 +240,8 @@ impl Linker {
 
         // 6. Instantiate library dependencies (dynamic linking)
         if !dependency_components.is_empty() {
-            dynamic::instantiate_libraries(
-                &engine,
-                &mut linker,
-                &mut store,
-                dependency_components,
-            )
-            .await?;
+            dynamic::instantiate_libraries(&engine, &mut linker, &mut store, dependency_components)
+                .await?;
         }
 
         // 7. Instantiate the main component
@@ -258,7 +275,7 @@ impl Linker {
                 .map_err(|e| anyhow!("Instantiation error: {e}"))?
         };
 
-        Ok((store, instance))
+        Ok((store, instance, program_timing))
     }
 
     /// Resolve dependency components for a program and reconcile the
@@ -270,10 +287,19 @@ impl Linker {
     async fn resolve_dependencies_and_runtime(
         program_name: &ProgramName,
         main: &InstalledComponent,
-    ) -> Result<(Vec<Component>, Option<String>, bool)> {
+    ) -> Result<(Vec<Component>, Option<String>, bool, ProgramHopTiming)> {
+        let timing_enabled = crate::scheduler::n10_actor_timing_enabled();
+        let mut program_timing = ProgramHopTiming::default();
+        let manifest_lookup_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
         let manifest = program::fetch_manifest(program_name)
             .await
             .ok_or_else(|| anyhow!("Manifest not found for: {}", program_name))?;
+        if let Some(started) = manifest_lookup_started_us {
+            let elapsed = crate::scheduler::fire_timing_now_us().saturating_sub(started);
+            program_timing.hop_count += 1;
+            program_timing.total_us += elapsed;
+            program_timing.manifest_lookup_us += elapsed;
+        }
 
         let mut python_runtime: Option<String> = main.python_runtime.clone();
         let mut any_snapshotted = main.snapshotted;
@@ -282,9 +308,17 @@ impl Linker {
         let mut components = Vec::with_capacity(dep_names.len());
 
         for dep_name in dep_names {
+            let lookup_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
             let dep = program::get_wasm_component(&dep_name)
                 .await
                 .ok_or_else(|| anyhow!("Dependency component not found: {}", dep_name))?;
+            if let Some(started) = lookup_started_us {
+                let elapsed = crate::scheduler::fire_timing_now_us().saturating_sub(started);
+                program_timing.hop_count += 1;
+                program_timing.total_us += elapsed;
+                program_timing.component_lookup_us += elapsed;
+                program_timing.dependency_component_lookup_us += elapsed;
+            }
 
             if dep.snapshotted {
                 any_snapshotted = true;
@@ -310,7 +344,7 @@ impl Linker {
             components.push(dep.component);
         }
 
-        Ok((components, python_runtime, any_snapshotted))
+        Ok((components, python_runtime, any_snapshotted, program_timing))
     }
 }
 
@@ -337,6 +371,7 @@ enum Message {
         program_name: ProgramName,
         output: OutputMode,
         response: oneshot::Sender<Result<(Store<ProcessCtx>, Instance)>>,
+        message_enqueued_us: Option<u64>,
     },
 }
 
@@ -351,7 +386,10 @@ impl ServiceHandler for Linker {
                 program_name,
                 output,
                 response,
+                message_enqueued_us,
             } => {
+                let actor_started_us = crate::scheduler::n10_actor_timing_enabled()
+                    .then(crate::scheduler::fire_timing_now_us);
                 // Spawn, do not await (W3): the actor loop must never
                 // serialize link work — a fleet entry queues hundreds of
                 // instantiations at once and each is 2-3 ms of CPU. The
@@ -360,10 +398,14 @@ impl ServiceHandler for Linker {
                 let engine = self.engine.clone();
                 let policy = self.policy.clone();
                 let cache = Arc::clone(&self.instance_pre_cache);
-                tokio::task::spawn(async move {
+                let task_spawned_us = crate::scheduler::n10_actor_timing_enabled()
+                    .then(crate::scheduler::fire_timing_now_us);
+                super::spawn_birth(async move {
+                    let task_first_poll_us = crate::scheduler::n10_actor_timing_enabled()
+                        .then(crate::scheduler::fire_timing_now_us);
                     let link_started_us = crate::scheduler::fire_timing_enabled()
                         .then(crate::scheduler::fire_timing_now_us);
-                    let result = Linker::instantiate(
+                    let result_with_timing = Linker::instantiate(
                         engine,
                         policy,
                         cache,
@@ -373,6 +415,10 @@ impl ServiceHandler for Linker {
                         output,
                     )
                     .await;
+                    let (result, program_timing) = match result_with_timing {
+                        Ok((store, instance, timing)) => (Ok((store, instance)), Some(timing)),
+                        Err(error) => (Err(error), None),
+                    };
                     if let Some(started_us) = link_started_us {
                         // Splits the public wrapper's `instantiate_us`
                         // (queue + link) into its link-work part — the W3
@@ -387,6 +433,24 @@ impl ServiceHandler for Linker {
                             "link_started_us": started_us,
                             "link_us": crate::scheduler::fire_timing_now_us()
                                 .saturating_sub(started_us),
+                            "message_enqueued_us": message_enqueued_us,
+                            "actor_started_us": actor_started_us,
+                            "actor_mailbox_wait_us": message_enqueued_us.zip(actor_started_us)
+                                .map(|(enqueued, started)| started.saturating_sub(enqueued)),
+                            "task_spawned_us": task_spawned_us,
+                            "task_first_poll_us": task_first_poll_us,
+                            "spawn_to_first_poll_us": task_spawned_us.zip(task_first_poll_us)
+                                .map(|(spawned, polled)| polled.saturating_sub(spawned)),
+                            "program_hop_count": program_timing.as_ref()
+                                .map(|timing| timing.hop_count),
+                            "program_hop_total_us": program_timing.as_ref()
+                                .map(|timing| timing.total_us),
+                            "program_component_lookup_us": program_timing.as_ref()
+                                .map(|timing| timing.component_lookup_us),
+                            "program_manifest_lookup_us": program_timing.as_ref()
+                                .map(|timing| timing.manifest_lookup_us),
+                            "program_dependency_component_lookup_us": program_timing.as_ref()
+                                .map(|timing| timing.dependency_component_lookup_us),
                         }));
                     }
                     let _ = response.send(result);

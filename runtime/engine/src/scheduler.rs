@@ -226,6 +226,15 @@ pub(crate) fn fire_timing_enabled() -> bool {
     fire_timing_full() || ledger_timing_enabled()
 }
 
+pub(crate) fn n10_actor_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    fire_timing_enabled()
+        && *ENABLED.get_or_init(|| {
+            std::env::var("PIE_N10_ACTOR_TIMING")
+                .is_ok_and(|value| !value.is_empty() && value != "0")
+        })
+}
+
 pub(crate) fn fire_timing_request_enabled(
     pipeline_id: Option<crate::inferlet::process::ProcessId>,
 ) -> bool {

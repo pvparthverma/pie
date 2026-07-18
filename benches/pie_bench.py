@@ -355,12 +355,12 @@ async def python_pie_client(args: argparse.Namespace):
         # so client-interpreter interference can be isolated and measured.
         from pie_client import PieClient
 
-        client = PieClient(url)
-        await client.connect()
+        clients = [PieClient(url) for _ in range(args.launch_connections)]
+        await asyncio.gather(*(client.connect() for client in clients))
         try:
-            yield client, {**engine_config, **engine_identity}
+            yield clients, {**engine_config, **engine_identity}
         finally:
-            await client.close()
+            await asyncio.gather(*(client.close() for client in clients))
         return
     async with Server(cfg) as server:
         if os.environ.get("PIE_BENCH_SERVE_ONLY") == "1":
@@ -369,7 +369,11 @@ async def python_pie_client(args: argparse.Namespace):
             # invocation with PIE_BENCH_SERVER_URL runs the workload.
             print(f"PIE_BENCH_SERVER_URL={server.url}", flush=True)
             await asyncio.Event().wait()
-        yield await server.connect(), {**engine_config, **engine_identity}
+        clients = [
+            await server.connect()
+            for _ in range(args.launch_connections)
+        ]
+        yield clients, {**engine_config, **engine_identity}
 
 
 @asynccontextmanager
@@ -490,12 +494,15 @@ async def cli_pie_client(args: argparse.Namespace):
             )
 
         drain_task = asyncio.create_task(drain_stdout())
-        client = PieClient(f"ws://127.0.0.1:{cfg.server.port}")
-        await client.connect()
+        clients = [
+            PieClient(f"ws://127.0.0.1:{cfg.server.port}")
+            for _ in range(args.launch_connections)
+        ]
+        await asyncio.gather(*(client.connect() for client in clients))
         try:
-            yield client, {**engine_config, "pie_bin": str(pie_bin)}
+            yield clients, {**engine_config, "pie_bin": str(pie_bin)}
         finally:
-            await client.close()
+            await asyncio.gather(*(client.close() for client in clients))
     finally:
         if proc.returncode is None:
             proc.terminate()
@@ -534,8 +541,10 @@ async def run(args: argparse.Namespace):
         )
     wasm, manifest, pkg = bench_inferlet_paths(args.inferlet_dir)
 
-    async with pie_client(args) as (client, engine_config):
-        await client.install_program(wasm, manifest, force_overwrite=True)
+    async with pie_client(args) as (clients, engine_config):
+        for client in clients:
+            await client.install_program(wasm, manifest, force_overwrite=True)
+        client = clients[0]
 
         first_output_text: list[str | None] = [None]
         measured_epoch: float | None = None
@@ -561,6 +570,13 @@ async def run(args: argparse.Namespace):
                 ),
             }
 
+        def launch_client(i: int):
+            if len(clients) == 1 or i < args.warmup:
+                return clients[i % len(clients)]
+            measured_index = i - args.warmup
+            shard_size = (n + len(clients) - 1) // len(clients)
+            return clients[min(measured_index // shard_size, len(clients) - 1)]
+
         async def launch_one(i: int, *, max_tokens: int | None = None):
             if max_tokens is None and getattr(args, "mixed_phase", False):
                 max_tokens = request_max_tokens(args, i)
@@ -576,11 +592,15 @@ async def run(args: argparse.Namespace):
                 (send_monotonic_ns - measured_epoch_monotonic_ns)
                 / 1_000_000_000.0
                 if measured_epoch_monotonic_ns is not None
-                and (args.report_timing or args.report_arrivals)
+                and (
+                    args.report_timing
+                    or args.report_arrivals
+                    or args.report_wall_clock
+                )
                 else None
             )
             try:
-                proc = await client.launch_process(pkg, input=inp)
+                proc = await launch_client(i).launch_process(pkg, input=inp)
                 return i, start, proc, client_send_s
             except Exception as e:
                 return RequestResult(False, time.perf_counter() - start, 0, error=f"{type(e).__name__}: {e}")
@@ -1066,6 +1086,7 @@ async def run(args: argparse.Namespace):
             "top_p": args.top_p,
             "ignore_eos": args.ignore_eos,
             "unique_prompts": args.unique_prompts,
+            "launch connections": args.launch_connections,
             "cuda profiler capture": args.cuda_profiler_capture,
             **(
                 {
@@ -1121,6 +1142,12 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
         )
         sp.add_argument("--worker-threads", type=int, default=None)
+        sp.add_argument(
+            "--launch-connections",
+            type=int,
+            default=1,
+            help="Diagnostic launch sharding across independent client sessions.",
+        )
         sp.add_argument(
             "--speculation-depth",
             type=int,
@@ -1249,6 +1276,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main() -> None:
     args = build_parser().parse_args()
+    if args.launch_connections < 1:
+        raise ValueError("--launch-connections must be at least 1")
     summary, results = asyncio.run(run(args))
     finish(summary, results, args.json_out)
 

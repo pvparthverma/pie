@@ -436,13 +436,16 @@ impl Process {
     ) -> Self {
         let result_tx: SharedResultTx = Arc::new(Mutex::new(result_tx));
 
-        let handle = tokio::spawn(Self::run(
+        let task_spawned_us =
+            crate::scheduler::n10_actor_timing_enabled().then(crate::scheduler::fire_timing_now_us);
+        let handle = super::spawn_birth(Self::run(
             process_id,
             username.clone(),
             program.clone(),
             input.clone(),
             capture_outputs,
             result_tx.clone(),
+            task_spawned_us,
         ));
 
         Process {
@@ -503,7 +506,10 @@ impl Process {
         input: String,
         capture_outputs: bool,
         result_tx: SharedResultTx,
+        task_spawned_us: Option<u64>,
     ) {
+        let task_first_poll_us =
+            crate::scheduler::n10_actor_timing_enabled().then(crate::scheduler::fire_timing_now_us);
         // Prewarm admission: a bounded next cohort instantiates (and may
         // compile/register its hash-deduped program) while the active cohort
         // executes. The REAL concurrency permit is acquired lazily by
@@ -535,6 +541,10 @@ impl Process {
                 "launched_unix_us": launched_unix_us,
                 "prewarm_admitted_us": acquired_us,
                 "prewarm_wait_us": acquired_us.saturating_sub(launched_us),
+                "task_spawned_us": task_spawned_us,
+                "task_first_poll_us": task_first_poll_us,
+                "spawn_to_first_poll_us": task_spawned_us.zip(task_first_poll_us)
+                    .map(|(spawned, polled)| polled.saturating_sub(spawned)),
             }));
         }
         let mut admission_wait_us = 0u64;

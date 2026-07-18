@@ -98,7 +98,12 @@ pub fn close_session(client_id: ClientId) {
 
 /// Submit one client message to a live in-process session.
 pub fn send_client_message(client_id: ClientId, msg: ClientMessage) -> Result<()> {
-    CLIENT_SERVICES.send(&client_id, SessionMessage::ClientRequest(msg))
+    let enqueued_us =
+        crate::scheduler::n10_actor_timing_enabled().then(crate::scheduler::fire_timing_now_us);
+    CLIENT_SERVICES.send(
+        &client_id,
+        SessionMessage::ClientRequest { msg, enqueued_us },
+    )
 }
 
 /// Long-poll outgoing server messages for a session.
@@ -225,7 +230,10 @@ enum SessionMessage {
     /// Binary file to push to the client.
     File { process_id: ProcessId, data: Bytes },
     /// WebSocket message received from client.
-    ClientRequest(ClientMessage),
+    ClientRequest {
+        msg: ClientMessage,
+        enqueued_us: Option<u64>,
+    },
     /// Register a file waiter for a process (client → process delivery).
     ReceiveFile {
         process_id: ProcessId,
@@ -297,8 +305,8 @@ impl ServiceHandler for Session {
 
     async fn handle(&mut self, msg: SessionMessage) {
         match msg {
-            SessionMessage::ClientRequest(client_msg) => {
-                self.handle_client_message(client_msg).await;
+            SessionMessage::ClientRequest { msg, enqueued_us } => {
+                self.handle_client_message(msg, enqueued_us).await;
             }
             SessionMessage::Event {
                 process_id,
@@ -358,7 +366,7 @@ impl Session {
 // =============================================================================
 
 impl Session {
-    async fn handle_client_message(&mut self, message: ClientMessage) {
+    async fn handle_client_message(&mut self, message: ClientMessage, enqueued_us: Option<u64>) {
         match message {
             ClientMessage::AuthIdentify { corr_id, .. } => {
                 self.send_response(corr_id, true, "Already authenticated".to_string())
@@ -410,7 +418,7 @@ impl Session {
                 input,
                 capture_outputs,
             } => {
-                self.handle_launch_process(corr_id, inferlet, input, capture_outputs)
+                self.handle_launch_process(corr_id, inferlet, input, capture_outputs, enqueued_us)
                     .await
             }
 
