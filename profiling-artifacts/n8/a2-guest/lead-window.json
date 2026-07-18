@@ -1,0 +1,17 @@
+{
+  "count": 32000,
+  "ready_proxy_to_composition_us": {
+    "mean": 5718.383349718751,
+    "p50": 4429.2585,
+    "p90": 12713.383,
+    "p99": 23718.481
+  },
+  "intervening_waves": {
+    "mean": 0.47365625,
+    "p50": 0.0,
+    "fraction_any": 0.31025,
+    "p90": 2
+  },
+  "preenqueue_lead_reference_us": 4794,
+  "verdict": "ready proxy is guest drain; shape-only because A2 arm perturbed"
+}

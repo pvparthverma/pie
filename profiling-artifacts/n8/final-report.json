@@ -1,0 +1,151 @@
+{
+  "schema": 1,
+  "status": "partial-completion-with-a1-fail-stop",
+  "a_attribution_table_lanes_per_wave": {
+    "quorum_missing_parent": 46.19,
+    "composer_deferred_parent": 29.44,
+    "depth_capped": 0.0,
+    "total_idle": 75.63,
+    "parent_accounting_residual": 0.0,
+    "subreason_residual": 75.63,
+    "subreason_status": "Per-lane reason classifier failed perturbation and is not quoted."
+  },
+  "a2_latency_shape_only": {
+    "perturbation": "+4.2% whole rate; distribution/order shape only",
+    "settle_to_guest_us": {
+      "mean": 1554.9419734497071,
+      "p50": 546.4615,
+      "p90": 2774.688,
+      "p99": 25407.424
+    },
+    "settlement_order_correlations": {
+      "latency": 0.010364876980454843,
+      "miss_next_wave": 0.03469090914680659,
+      "miss_two_waves": 0.007786390155328327,
+      "miss_three_waves": 0.017176213673105047
+    },
+    "verdict": "Latency-driven/random tail, not sequential settlement-order tail."
+  },
+  "a3_lead_window_shape_only": {
+    "guest_ready_proxy_to_composition_us": {
+      "mean": 5718.383349718751,
+      "p50": 4429.2585,
+      "p90": 12713.383,
+      "p99": 23718.481
+    },
+    "reference_preenqueue_lead_us": 4794,
+    "fraction_skipping_at_least_one_wave": 0.31025,
+    "verdict": "Ready proxy clusters inside the pre-enqueue lead; structural lead-window deferral supported."
+  },
+  "a4_identity": {
+    "idle_waves_per_lane_mean": 54.65234375,
+    "stdev": 6.571061342920566,
+    "coefficient_of_variation": 0.12023384345562611,
+    "range": [36, 83],
+    "verdict": "Rotating-uniform; no concentrated slow cohort."
+  },
+  "a5_arms_directional": {
+    "depth_2": {
+      "missing": 4.52112676056338,
+      "deferred": 2.183098591549296,
+      "steady_tok_per_s": 39833.310065004494
+    },
+    "depth_3": {
+      "missing": 46.19,
+      "deferred": 29.44,
+      "steady_tok_per_s": 33337.23721453614
+    },
+    "depth_4_experiment_reverted": {
+      "missing": 46.53763440860215,
+      "deferred": 32.97849462365591,
+      "steady_tok_per_s": 31740.783181541283
+    },
+    "workers_32": {
+      "missing": 43.752808988764045,
+      "deferred": 25.696629213483146,
+      "steady_tok_per_s": 34508.15811359148
+    },
+    "workers_128": {
+      "missing": 69.05454545454545,
+      "deferred": 43.88181818181818,
+      "steady_tok_per_s": 26987.83602573424
+    },
+    "shape_128_requests": {
+      "missing": 0.0,
+      "deferred": 0.0,
+      "steady_tok_per_s": 32676.457978776543
+    },
+    "verdicts": {
+      "credit_exhaustion": "refuted",
+      "host_order_parallelism": "refuted",
+      "preenqueue_depth_cost": "confirmed directionally",
+      "fleet_threshold": "confirmed directionally"
+    }
+  },
+  "b_ramp_table_ms": {
+    "pie_first_token_onset": 7.911963,
+    "pie_lane_start_spread": 241.532327,
+    "pie_ramp_total": 249.44429,
+    "pie_residual": 0.0,
+    "vllm_first_token_onset": 41.112906,
+    "vllm_lane_start_spread": 60.833821,
+    "vllm_ramp_total": 101.946727,
+    "vllm_residual": 0.0,
+    "gap": {
+      "pie_onset_advantage": -33.200943,
+      "extra_pie_start_spread": 180.698506,
+      "total": 147.497563,
+      "residual": 0.0
+    }
+  },
+  "b1_b3_ramp_movie": {
+    "pie": {
+      "waves": 40,
+      "mean_width": 87.225,
+      "mean_period_us": 6235.51282051282,
+      "prefill_rows_per_wave": 6.4,
+      "mixed_prefill_decode_waves": 37
+    },
+    "vllm": {
+      "steps": 6,
+      "mean_width": 99.33333333333333,
+      "mean_period_us": 11068.8844,
+      "prefill_rows_per_step": 42.666666666666664,
+      "mixed_prefill_decode_steps": 4
+    },
+    "verdict": "Pie loses ramp on prefill/entry spread across 40 waves, not slower wave periods. Prefill capacity/admission is a separate owner."
+  },
+  "b2_join_marginal_directional": {
+    "period_us_per_join_controlled_width": [11.189082003241332, 7.073692504308386, 4.522099664585949],
+    "demotions_per_join": [0.01143108375467135, -0.04635405463540546, 0.9376686402018828],
+    "verdict": "Period marginal is near zero and demotion marginal unstable. This provisionally contradicts a large join-absorption marginal; n=3 reproduction is required before operator re-ruling."
+  },
+  "b4_drain_table_ms": {
+    "entry_mirror_component": 220.47631149819155,
+    "idle_wave_component": 37.94968593572505,
+    "final_unowned_residual": 20.42954656427497,
+    "pie_drain_total": 278.85554399819157,
+    "residual": 0.0,
+    "entry_only_r_squared": 0.7365487959492826,
+    "entry_plus_idle_r_squared": 0.8649787388348946,
+    "idle_wave_ms_per_count": 3.790680173218375
+  },
+  "b5_cohort_release": {
+    "experiment": "MAX_PREWARM_PROCESSES=256 plus defer-start; source and binary reverted afterward",
+    "whole_tok_per_s": 27406.936863667164,
+    "steady_tok_per_s": 38766.83116549601,
+    "missing": 31.49425287356322,
+    "deferred": 11.425287356321839,
+    "ramp_to_full_s": 0.372520878,
+    "start_spread_s": 0.302630695,
+    "verdict": "Simultaneous post-instantiation release improves steady density but worsens ramp through a bind/setup herd. It does not support ramp collapse from join absorption alone; arm is confounded between bind herd and prefill capacity."
+  },
+  "standing_ruling_flags": [
+    "B2 near-zero period marginal provisionally contradicts large join-absorption cost; operator re-ruling requires n=3.",
+    "A1 per-lane reason conservation remains unmeasured because every live classifier vantage exceeded perturbation limits."
+  ],
+  "production_state": {
+    "all_experiment_source_changes_reverted": true,
+    "production_engine_rebuilt": true
+  }
+}

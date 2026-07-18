@@ -3900,3 +3900,57 @@ not a slow cohort. Adding idle count to entry time raises drain R² from
 still unowned.
 
 Exploratory record: `profiling-artifacts/n8/scalar-exploratory.json`.
+
+### Iteration 84 — N8 continued through A2–B5; partial report, A1 remains blocked
+
+Per operator instruction, work continued after A1's stop using engine-wave
+membership and experiment-only arms. No perturbed A1 reason codes are
+promoted. The parent eligibility table still conserves exactly:
+46.19 quorum-missing + 29.44 composer-deferred + 0 depth-capped = 75.63;
+the full 75.63 subreason split remains an explicit measurement residual.
+
+**A2 (shape only, guest clock arm +4.2%, rates void):** settle→guest p50
+546 µs, p90 2.775 ms, p99 25.4 ms. Settlement order correlation is ~0.01
+with latency and 0.008–0.035 with miss probability over the next 1–3 waves.
+This refutes sequential lane-order tails and supports random latency tails.
+
+**A3:** guest-ready proxy→composition p50 4.43 ms against the 4.794 ms
+pre-enqueue lead; 31.0% skip at least one intervening wave. Lead-window
+deferral is supported directionally.
+
+**A4:** per-lane combined idle-wave counts are rotating-uniform (mean 54.65,
+CV 12%, range 36–83), no slow cohort. Adding idle count to entry raises
+drain R² 0.737→0.865, coefficient 3.79 ms/miss, leaving 20.4 ms median
+unowned.
+
+**A5 scalar arms:** depth 2 gives missing/deferred 4.52/2.18 and 39.8k
+steady; depth 4 gives 46.54/32.98 and 31.7k (experiment reverted).
+Credit-exhaustion is refuted; structural pre-enqueue depth cost confirmed.
+Workers 128 worsen to 69.05/43.88; host-order parallelism refuted.
+128-request fleet gives 0/0, a fleet/depth threshold.
+
+**B1/B3:** Pie reaches full width through ~40 waves, 6.4 prefills/wave,
+6.24 ms period; vLLM uses 6–7 steps, 42.7 prefills/step, 11.1 ms. Pie's
+waves are faster; the 147.5 ms gap is entry/prefill spread, not wave speed.
+Ramp conservation: Pie 7.912 ms first-token onset + 241.532 ms start spread
+=249.444; vLLM 41.113+60.834=101.947; gap −33.201 onset advantage +
+180.699 spread =147.498, zero residual.
+
+**B2:** controlled period marginal is only 4.5–11.2 µs/join; demotion
+marginal is unstable. This provisionally contradicts a large join-absorption
+marginal and is flagged for operator re-ruling only after n=3.
+
+**B4:** Pie drain 278.9 ms = 220.5 entry-mirror + 38.0 miss-count component
++20.4 unowned residual, zero arithmetic residual.
+
+**B5:** the original 64-slot defer arm deadlocked (64 guests held prewarm
+permits while the client awaited 256 ready). Correct experiment raised only
+the experiment conveyor to 256, then reverted it. Simultaneous release:
+27.4k whole /38.8k steady, missing/deferred 31.49/11.43, but ramp worsened
+to 372.5 ms with 302.6 ms start spread—a bind/setup herd. It does not
+confirm ramp collapse from absorption alone and is confounded with prefill/
+bind capacity.
+
+Machine report: `profiling-artifacts/n8/final-report.json`. All experiment
+source and binaries were reverted; standing rulings are only flagged, not
+changed.
