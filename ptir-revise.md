@@ -4226,3 +4226,26 @@ change lands. A successor must put release control before `process::spawn`,
 combining A2's density benefit with A3's upstream-envelope benefit; that
 combined surgery was not preregistered. Report:
 `profiling-artifacts/pre-engine-ingest/final-report.json`.
+
+### Iteration 93 — B1 N3 delta finds the named host-value dependency already absent
+
+`ptir-n3-delta.md` was written before code and stops B2 on a standing-premise
+contradiction. The production c0 decode path already carries tokens device-side:
+the guest's unseeded device-only `tok_in` is written by prefill/decode; pending
+fixed-decode descriptors point directly at the pending device cell; and
+`compose_fixed_decode` reads that token on stream before the graph. The
+host-visible `out` mirror controls guest replenishment, not the token value of
+an already pre-enqueued wave.
+
+The requested per-slot scaffold exists historically but was not a dormant win:
+`MachineryUploadArena` (`abc8a2b6`) used `kUploadStagingDepth` rotating pointers
+and was reverted after n=3 showed a throughput wash and slightly worse
+settlement (iteration 61). The generic next-input injector was deleted when
+PTIR device channels superseded it. Standing K>2 would require implicit
+successor creation, reintroducing operator-removed chain semantics.
+
+**Verdict: B2 PARKED, no build.** Before re-scoping N3, an aggregate-only census
+must show the fraction of steady waves that are device-composed and source
+tokens from pending cells. If >=95%, the host-value premise is refuted and the
+ledger line must be renamed replenishment/launch dependency. Flag-don't-
+improvise applies.
