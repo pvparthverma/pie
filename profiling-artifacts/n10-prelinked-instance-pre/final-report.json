@@ -1,0 +1,210 @@
+{
+  "schema": 1,
+  "status": "stopped-n1",
+  "provenance": {
+    "predictions_commit": "3b319672",
+    "source_commit": "3b319672",
+    "embedded_engine_sha256": "efb91061859b2b458a498241f22ca3705b812c57717fc57844fdaf53a4504363",
+    "source_clean_before_arms": true
+  },
+  "runs": [
+    {
+      "arm": "off",
+      "repetition": 1,
+      "whole_tok_per_s": 25769.643678215496,
+      "steady_tok_per_s": 35239.79898745228,
+      "steady_waves": 82,
+      "steady_mean_batch": 218.59756097560975,
+      "steady_missing_per_wave": 28.914634146341463,
+      "steady_deferred_per_wave": 8.329268292682928,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 495,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "efb91061859b2b458a498241f22ca3705b812c57717fc57844fdaf53a4504363",
+      "source_commit": null,
+      "ramp_end_s": 0.296872706,
+      "drain_start_s": 0.998835301,
+      "wall_s": 1.2715736550017027,
+      "spreads_ms": {
+        "engine_receipt": 152.618,
+        "task_start": 168.451,
+        "prewarm_admitted": 175.332,
+        "instantiated": 272.526,
+        "first_ready": 280.028
+      },
+      "spread_added_ms": {
+        "engine_receipt_to_task_start": 15.832999999999998,
+        "task_start_to_prewarm_admitted": 6.881,
+        "prewarm_admitted_to_instantiated": 97.19400000000002,
+        "instantiated_to_first_ready": 7.5020000000000095,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 12.243,
+        "p90": 95.755,
+        "p99": 218.44044999999983
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 12.2405,
+        "p90": 95.752,
+        "p99": 218.43744999999984
+      },
+      "link_work_ms": {
+        "p50": 12.235,
+        "p90": 95.7425,
+        "p99": 218.42809999999986
+      }
+    },
+    {
+      "arm": "on",
+      "repetition": 1,
+      "whole_tok_per_s": 27797.905036462857,
+      "steady_tok_per_s": 39572.228246716346,
+      "steady_waves": 74,
+      "steady_mean_batch": 255.6081081081081,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 0.3918918918918919,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 389,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "efb91061859b2b458a498241f22ca3705b812c57717fc57844fdaf53a4504363",
+      "source_commit": null,
+      "ramp_end_s": 0.281458384,
+      "drain_start_s": 0.873937975,
+      "wall_s": 1.1787938679917715,
+      "spreads_ms": {
+        "engine_receipt": 100.572,
+        "task_start": 107.589,
+        "prewarm_admitted": 197.72,
+        "instantiated": 257.124,
+        "first_ready": 272.36
+      },
+      "spread_added_ms": {
+        "engine_receipt_to_task_start": 7.016999999999996,
+        "task_start_to_prewarm_admitted": 90.131,
+        "prewarm_admitted_to_instantiated": 59.404000000000025,
+        "instantiated_to_first_ready": 15.23599999999999,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 26.2215,
+        "p90": 74.694,
+        "p99": 138.1918
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 26.2175,
+        "p90": 74.6895,
+        "p99": 138.18925
+      },
+      "link_work_ms": {
+        "p50": 15.289,
+        "p90": 68.097,
+        "p99": 137.9794
+      }
+    }
+  ],
+  "arms": {
+    "off": {
+      "whole_tok_per_s": 25769.643678215496,
+      "steady_tok_per_s": 35239.79898745228,
+      "steady_missing_per_wave": 28.914634146341463,
+      "steady_deferred_per_wave": 8.329268292682928,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 495,
+      "first_ready_span_ms": 280.028,
+      "prewarm_admitted_to_instantiated_spread_added_ms": 97.19400000000002,
+      "engine_receipt_to_task_start_spread_added_ms": 15.832999999999998,
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 12.243,
+        "p90": 95.755,
+        "p99": 218.44044999999983
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 12.2405,
+        "p90": 95.752,
+        "p99": 218.43744999999984
+      },
+      "link_work_ms": {
+        "p50": 12.235,
+        "p90": 95.7425,
+        "p99": 218.42809999999986
+      },
+      "embedded_engine_sha256es": [
+        "efb91061859b2b458a498241f22ca3705b812c57717fc57844fdaf53a4504363"
+      ],
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "max_abs_residual_ms": 0.0
+    },
+    "on": {
+      "whole_tok_per_s": 27797.905036462857,
+      "steady_tok_per_s": 39572.228246716346,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 0.3918918918918919,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 389,
+      "first_ready_span_ms": 272.36,
+      "prewarm_admitted_to_instantiated_spread_added_ms": 59.404000000000025,
+      "engine_receipt_to_task_start_spread_added_ms": 7.016999999999996,
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 26.2215,
+        "p90": 74.694,
+        "p99": 138.1918
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 26.2175,
+        "p90": 74.6895,
+        "p99": 138.18925
+      },
+      "link_work_ms": {
+        "p50": 15.289,
+        "p90": 68.097,
+        "p99": 137.9794
+      },
+      "embedded_engine_sha256es": [
+        "efb91061859b2b458a498241f22ca3705b812c57717fc57844fdaf53a4504363"
+      ],
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "max_abs_residual_ms": 0.0
+    }
+  },
+  "paired_change_fraction": {
+    "whole_tok_per_s": [
+      0.07870738856827741
+    ],
+    "steady_tok_per_s": [
+      0.1229413726453632
+    ],
+    "first_ready": [
+      -0.027382975988115454
+    ]
+  },
+  "paired_median_change_fraction": {
+    "whole_tok_per_s": 0.07870738856827741,
+    "steady_tok_per_s": 0.1229413726453632,
+    "first_ready": -0.027382975988115454
+  },
+  "paired_median_stage_delta_ms": {
+    "engine_receipt_to_task_start_spread_added": -8.816000000000003,
+    "prewarm_admitted_to_instantiated_spread_added": -37.78999999999999,
+    "prewarm_to_instantiated_service_p50": 13.978499999999999,
+    "prewarm_to_instantiated_service_p90": -21.060999999999993,
+    "prewarm_to_instantiated_service_p99": -80.24864999999983
+  },
+  "median_change_fraction": {
+    "whole_tok_per_s": 0.07870738856827741,
+    "steady_tok_per_s": 0.1229413726453632,
+    "first_ready_span": -0.027382975988115454
+  },
+  "decision": {
+    "promotable_n3": false,
+    "meaningful_effect": false,
+    "null_effect": false,
+    "stop_rule_triggered": true,
+    "verdict": "STOPPED_BEFORE_N3"
+  },
+  "interpretation_limit": "Warm no-dependency/no-Python cache hits skip WasmLinker and host-binding construction, but this n=1 pair is not promotable because the control crossed the missing stop threshold."
+}

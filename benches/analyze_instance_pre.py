@@ -64,14 +64,17 @@ def analyze_run(run_dir: Path, battery: dict[str, Any]) -> dict[str, Any]:
     instantiate_us: list[float] = []
     link_us: list[float] = []
     for process_id in process_ids:
+        spawned = one(by_event, "process_spawned", process_id)
         launch = one(by_event, "process_launch", process_id)
         instantiated = one(by_event, "process_instantiated", process_id)
         link = one(by_event, "process_link_work", process_id)
         fire = first_fire_record(records, process_id)
+        received_us = float(spawned["spawned_us"])
         launched_us = float(launch["launched_us"])
         prewarm_us = float(launch["prewarm_admitted_us"])
         instantiated_us = float(instantiated["instantiate_finished_us"])
         ready_us = float(fire["ready_us"])
+        boundaries["engine_receipt"].append(received_us)
         boundaries["task_start"].append(launched_us)
         boundaries["prewarm_admitted"].append(prewarm_us)
         boundaries["instantiated"].append(instantiated_us)
@@ -88,6 +91,9 @@ def analyze_run(run_dir: Path, battery: dict[str, Any]) -> dict[str, Any]:
         **battery,
         "spreads_ms": spreads_ms,
         "spread_added_ms": {
+            "engine_receipt_to_task_start": (
+                spreads_ms["task_start"] - spreads_ms["engine_receipt"]
+            ),
             "task_start_to_prewarm_admitted": (
                 spreads_ms["prewarm_admitted"] - spreads_ms["task_start"]
             ),
@@ -99,7 +105,8 @@ def analyze_run(run_dir: Path, battery: dict[str, Any]) -> dict[str, Any]:
             ),
             "residual": (
                 spreads_ms["first_ready"]
-                - spreads_ms["task_start"]
+                - spreads_ms["engine_receipt"]
+                - (spreads_ms["task_start"] - spreads_ms["engine_receipt"])
                 - (spreads_ms["prewarm_admitted"] - spreads_ms["task_start"])
                 - (
                     spreads_ms["instantiated"]
@@ -141,6 +148,10 @@ def aggregate(rows: list[dict[str, Any]]) -> dict[str, Any]:
             row["spread_added_ms"]["prewarm_admitted_to_instantiated"]
             for row in rows
         ),
+        "engine_receipt_to_task_start_spread_added_ms": statistics.median(
+            row["spread_added_ms"]["engine_receipt_to_task_start"]
+            for row in rows
+        ),
         "prewarm_to_instantiated_service_ms": {
             quantile: statistics.median(
                 row["prewarm_to_instantiated_service_ms"][quantile]
@@ -177,6 +188,17 @@ def main() -> None:
     parser.add_argument("run_dir", type=Path)
     parser.add_argument("--ab", type=Path, required=True)
     parser.add_argument("--json-out", type=Path, required=True)
+    parser.add_argument("--repetitions", type=int, default=3)
+    parser.add_argument("--predictions-commit", default="e8fec125")
+    parser.add_argument("--source-commit", default="e8fec125")
+    parser.add_argument(
+        "--interpretation-limit",
+        default=(
+            "The full WasmLinker is still constructed before the InstancePre "
+            "lookup, so this is an end-to-end flag result, not an isolated "
+            "linker-work measurement."
+        ),
+    )
     args = parser.parse_args()
 
     battery = json.loads(args.ab.read_text())
@@ -202,7 +224,7 @@ def main() -> None:
                 if row["arm"] == "off" and row["repetition"] == repetition
             )
             - 1.0
-            for repetition in range(1, 4)
+            for repetition in range(1, args.repetitions + 1)
         ]
         for field in ("whole_tok_per_s", "steady_tok_per_s", "first_ready")
     }
@@ -222,6 +244,19 @@ def main() -> None:
         for field, values in paired.items()
     }
     paired_stage_delta_ms = {
+        "engine_receipt_to_task_start_spread_added": statistics.median(
+            next(
+                row["spread_added_ms"]["engine_receipt_to_task_start"]
+                for row in runs
+                if row["arm"] == "on" and row["repetition"] == repetition
+            )
+            - next(
+                row["spread_added_ms"]["engine_receipt_to_task_start"]
+                for row in runs
+                if row["arm"] == "off" and row["repetition"] == repetition
+            )
+            for repetition in range(1, args.repetitions + 1)
+        ),
         "prewarm_admitted_to_instantiated_spread_added": statistics.median(
             next(
                 row["spread_added_ms"]["prewarm_admitted_to_instantiated"]
@@ -233,7 +268,7 @@ def main() -> None:
                 for row in runs
                 if row["arm"] == "off" and row["repetition"] == repetition
             )
-            for repetition in range(1, 4)
+            for repetition in range(1, args.repetitions + 1)
         ),
         **{
             f"prewarm_to_instantiated_service_{quantile}": statistics.median(
@@ -249,17 +284,21 @@ def main() -> None:
                     if row["arm"] == "off"
                     and row["repetition"] == repetition
                 )
-                for repetition in range(1, 4)
+                for repetition in range(1, args.repetitions + 1)
             )
             for quantile in ("p50", "p90", "p99")
         },
     }
     output = {
         "schema": 1,
-        "status": "complete-no-production-change",
+        "status": (
+            "complete-no-production-change"
+            if args.repetitions >= 3
+            else f"stopped-n{args.repetitions}"
+        ),
         "provenance": {
-            "predictions_commit": "e8fec125",
-            "source_commit": "e8fec125",
+            "predictions_commit": args.predictions_commit,
+            "source_commit": args.source_commit,
             "embedded_engine_sha256": arms["off"][
                 "embedded_engine_sha256es"
             ][0],
@@ -276,8 +315,10 @@ def main() -> None:
             "first_ready_span": ready_change,
         },
         "decision": {
+            "promotable_n3": args.repetitions >= 3,
             "meaningful_effect": (
-                paired_median["first_ready"] <= -0.10
+                args.repetitions >= 3
+                and paired_median["first_ready"] <= -0.10
                 and paired_median["steady_tok_per_s"] >= -0.01
                 and all(
                     row["steady_missing_per_wave"] <= 15.486486486486486
@@ -285,7 +326,8 @@ def main() -> None:
                 )
             ),
             "null_effect": (
-                abs(paired_median["first_ready"]) < 0.05
+                args.repetitions >= 3
+                and abs(paired_median["first_ready"]) < 0.05
                 and abs(paired_median["whole_tok_per_s"]) < 0.02
             ),
             "stop_rule_triggered": any(
@@ -294,9 +336,11 @@ def main() -> None:
             ),
             "verdict": None,
         },
-        "interpretation_limit": "The full WasmLinker is still constructed before the InstancePre lookup, so this is an end-to-end flag result, not an isolated linker-work measurement.",
+        "interpretation_limit": args.interpretation_limit,
     }
-    if output["decision"]["meaningful_effect"]:
+    if args.repetitions < 3:
+        output["decision"]["verdict"] = "STOPPED_BEFORE_N3"
+    elif output["decision"]["meaningful_effect"]:
         output["decision"]["verdict"] = "MEANINGFUL"
     elif output["decision"]["null_effect"]:
         output["decision"]["verdict"] = "NULL"

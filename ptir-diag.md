@@ -58,6 +58,12 @@ win: paired-median ready span -5.53%, whole -0.58%, steady -2.12%, while
 prewarm-to-instantiated fleet spread worsened by 11.817 ms. The full
 per-instance linker remains constructed before the cache lookup.
 
+A subsequent true prelinked fast path moved the cache lookup before
+per-launch `WasmLinker` construction. Its first pair was promising (+7.87%
+whole, +12.29% steady, -37.790 ms prewarm-to-instantiated spread, -8.816 ms
+receipt-to-task spread), but the off control hit 28.91 missing/wave and
+triggered the stop rule. It remains an experiment pending a stable n=3 rerun.
+
 ## Open steady lines
 
 - N3 is reopened. The fixed-path token payload is device-carried, but

@@ -4413,3 +4413,28 @@ lookups in place.
 **Verdict: regression/inconclusive; keep default off.** No production change.
 Report: `ptir-n10-instance-pre-report.md`; machine result:
 `profiling-artifacts/n10-instance-pre/final-report.json`.
+
+### Iteration 101 — true prelinked cache is promising but stop-blocked
+
+The operator approved moving the `(ProgramName, generation)` cache lookup
+ahead of all per-launch `WasmLinker`/WASI/Pie host-binding construction for
+the no-dependency/no-Python path. Predictions and the delta were committed
+before implementation (`b8f00048`), then refined before arms (`3b319672`) to
+expect 2-3 ms/lane (512-768 ms aggregate) CPU removal and possible adjacent
+receipt-to-task relief.
+
+The first off/on pair on engine `efb91061...` moved whole
+25,770→27,798 (+7.87%), steady 35,240→39,572 (+12.29%), and ready span
+280.028→272.360 ms (-2.74%). Missing/deferred moved 28.91/8.33→0/0.39 and
+demotions 495→389.
+
+The mechanism decomposition showed prewarm-to-instantiated fleet spread
+-37.790 ms and receipt-to-task spread -8.816 ms. Long tails compressed
+(`link_work` p90/p99 -27.646/-80.449 ms), but p50 worsened 3.054 ms, failing
+the preregistered direct p50 check.
+
+**Stop:** the off control's 28.91 missing/wave exceeded the 15.49 threshold.
+No n=3 claim is accepted. The implementation is preserved only on
+`experiments/n10-prelinked-instance-pre`; production is restored unchanged.
+Report: `ptir-n10-prelinked-instance-pre-report.md`; machine result:
+`profiling-artifacts/n10-prelinked-instance-pre/final-report.json`.
