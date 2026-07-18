@@ -510,6 +510,16 @@ impl Process {
     ) {
         let task_first_poll_us =
             crate::scheduler::n10_actor_timing_enabled().then(crate::scheduler::fire_timing_now_us);
+        if let (Some(task_spawned_us), Some(task_first_poll_us)) =
+            (task_spawned_us, task_first_poll_us)
+        {
+            super::record_n10_process_task(super::N10ProcessTaskLedger {
+                process_id,
+                task_spawned_us,
+                task_first_poll_us,
+                spawn_to_first_poll_us: task_first_poll_us.saturating_sub(task_spawned_us),
+            });
+        }
         // Prewarm admission: a bounded next cohort instantiates (and may
         // compile/register its hash-deduped program) while the active cohort
         // executes. The REAL concurrency permit is acquired lazily by
@@ -541,10 +551,6 @@ impl Process {
                 "launched_unix_us": launched_unix_us,
                 "prewarm_admitted_us": acquired_us,
                 "prewarm_wait_us": acquired_us.saturating_sub(launched_us),
-                "task_spawned_us": task_spawned_us,
-                "task_first_poll_us": task_first_poll_us,
-                "spawn_to_first_poll_us": task_spawned_us.zip(task_first_poll_us)
-                    .map(|(spawned, polled)| polled.saturating_sub(spawned)),
             }));
         }
         let mut admission_wait_us = 0u64;

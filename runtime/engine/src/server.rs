@@ -22,7 +22,7 @@ pub use data_transfer::InFlightUpload;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -178,15 +178,16 @@ struct N10SessionLaunchLedger {
     handle_finished_us: u64,
 }
 
-static N10_SESSION_LAUNCH_LEDGER: LazyLock<Mutex<Vec<N10SessionLaunchLedger>>> =
-    LazyLock::new(|| Mutex::new(Vec::new()));
+static N10_SESSION_LAUNCH_LEDGER: LazyLock<
+    crossbeam_queue::SegQueue<N10SessionLaunchLedger>,
+> = LazyLock::new(crossbeam_queue::SegQueue::new);
 
 fn record_n10_session_launch(row: N10SessionLaunchLedger) {
-    N10_SESSION_LAUNCH_LEDGER.lock().unwrap().push(row);
+    N10_SESSION_LAUNCH_LEDGER.push(row);
 }
 
-fn n10_session_launch_ledger() -> Vec<N10SessionLaunchLedger> {
-    N10_SESSION_LAUNCH_LEDGER.lock().unwrap().clone()
+fn take_n10_session_launch_ledger() -> Vec<N10SessionLaunchLedger> {
+    std::iter::from_fn(|| N10_SESSION_LAUNCH_LEDGER.pop()).collect()
 }
 
 /// Sends a typed process event to a client.

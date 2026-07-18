@@ -1068,7 +1068,7 @@ async def run(args: argparse.Namespace):
             ok, body = await client.query("n10_actor_ledger", "")
             if not ok:
                 raise RuntimeError(f"failed to fetch N10 actor ledger: {body}")
-            engine_config["n10 session launch ledger"] = json.loads(body)
+            engine_config["n10 actor ledger"] = json.loads(body)
 
     if args.dump_first_text and first_output_text[0] is not None:
         import hashlib

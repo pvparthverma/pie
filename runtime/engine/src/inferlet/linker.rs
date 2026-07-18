@@ -419,6 +419,37 @@ impl ServiceHandler for Linker {
                         Ok((store, instance, timing)) => (Ok((store, instance)), Some(timing)),
                         Err(error) => (Err(error), None),
                     };
+                    if let (
+                        Some(message_enqueued_us),
+                        Some(actor_started_us),
+                        Some(task_spawned_us),
+                        Some(task_first_poll_us),
+                        Some(program_timing),
+                    ) = (
+                        message_enqueued_us,
+                        actor_started_us,
+                        task_spawned_us,
+                        task_first_poll_us,
+                        program_timing.as_ref(),
+                    ) {
+                        super::record_n10_linker_task(super::N10LinkerTaskLedger {
+                            process_id,
+                            message_enqueued_us,
+                            actor_started_us,
+                            actor_mailbox_wait_us: actor_started_us
+                                .saturating_sub(message_enqueued_us),
+                            task_spawned_us,
+                            task_first_poll_us,
+                            spawn_to_first_poll_us: task_first_poll_us
+                                .saturating_sub(task_spawned_us),
+                            program_hop_count: program_timing.hop_count,
+                            program_hop_total_us: program_timing.total_us,
+                            program_component_lookup_us: program_timing.component_lookup_us,
+                            program_manifest_lookup_us: program_timing.manifest_lookup_us,
+                            program_dependency_component_lookup_us: program_timing
+                                .dependency_component_lookup_us,
+                        });
+                    }
                     if let Some(started_us) = link_started_us {
                         // Splits the public wrapper's `instantiate_us`
                         // (queue + link) into its link-work part — the W3
@@ -433,24 +464,6 @@ impl ServiceHandler for Linker {
                             "link_started_us": started_us,
                             "link_us": crate::scheduler::fire_timing_now_us()
                                 .saturating_sub(started_us),
-                            "message_enqueued_us": message_enqueued_us,
-                            "actor_started_us": actor_started_us,
-                            "actor_mailbox_wait_us": message_enqueued_us.zip(actor_started_us)
-                                .map(|(enqueued, started)| started.saturating_sub(enqueued)),
-                            "task_spawned_us": task_spawned_us,
-                            "task_first_poll_us": task_first_poll_us,
-                            "spawn_to_first_poll_us": task_spawned_us.zip(task_first_poll_us)
-                                .map(|(spawned, polled)| polled.saturating_sub(spawned)),
-                            "program_hop_count": program_timing.as_ref()
-                                .map(|timing| timing.hop_count),
-                            "program_hop_total_us": program_timing.as_ref()
-                                .map(|timing| timing.total_us),
-                            "program_component_lookup_us": program_timing.as_ref()
-                                .map(|timing| timing.component_lookup_us),
-                            "program_manifest_lookup_us": program_timing.as_ref()
-                                .map(|timing| timing.manifest_lookup_us),
-                            "program_dependency_component_lookup_us": program_timing.as_ref()
-                                .map(|timing| timing.dependency_component_lookup_us),
                         }));
                     }
                     let _ = response.send(result);

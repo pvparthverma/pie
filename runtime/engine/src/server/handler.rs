@@ -36,7 +36,12 @@ impl Session {
     pub(super) async fn handle_query(&mut self, corr_id: u32, subject: String, _record: String) {
         match subject.as_str() {
             "n10_actor_ledger" if crate::scheduler::n10_actor_timing_enabled() => {
-                let body = serde_json::to_string(&super::n10_session_launch_ledger())
+                let ledger = serde_json::json!({
+                    "session": super::take_n10_session_launch_ledger(),
+                    "process_tasks": crate::inferlet::take_n10_process_tasks(),
+                    "linker_tasks": crate::inferlet::take_n10_linker_tasks(),
+                });
+                let body = serde_json::to_string(&ledger)
                     .expect("N10 Session ledger must serialize");
                 self.send_response(corr_id, true, body).await;
             }

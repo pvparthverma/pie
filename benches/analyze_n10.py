@@ -140,13 +140,21 @@ def summarize_one(
     linker_delay_us: list[float] = []
     singleton_hop_us: list[float] = []
     launch_rows: list[dict[str, Any]] = []
-    session_ledger = payload["summary"]["config"].get(
-        "n10 session launch ledger",
-        [],
-    )
+    actor_ledger = payload["summary"]["config"].get("n10 actor ledger", {})
+    session_ledger = actor_ledger.get("session", [])
     session_rows_by_process = {
         str(row["process_id"]): row
         for row in session_ledger
+        if str(row.get("process_id")) in request_by_process
+    }
+    process_task_by_process = {
+        str(row["process_id"]): row
+        for row in actor_ledger.get("process_tasks", [])
+        if str(row.get("process_id")) in request_by_process
+    }
+    linker_task_by_process = {
+        str(row["process_id"]): row
+        for row in actor_ledger.get("linker_tasks", [])
         if str(row.get("process_id")) in request_by_process
     }
 
@@ -178,10 +186,12 @@ def summarize_one(
         for boundary, value in values.items():
             boundary_values[boundary].append(value)
 
-        process_delay = launch.get("spawn_to_first_poll_us")
-        linker_delay = linker.get("spawn_to_first_poll_us")
-        linker_mailbox = linker.get("actor_mailbox_wait_us")
-        program_hops = linker.get("program_hop_total_us")
+        process_task = process_task_by_process.get(process_id, {})
+        linker_task = linker_task_by_process.get(process_id, {})
+        process_delay = process_task.get("spawn_to_first_poll_us")
+        linker_delay = linker_task.get("spawn_to_first_poll_us")
+        linker_mailbox = linker_task.get("actor_mailbox_wait_us")
+        program_hops = linker_task.get("program_hop_total_us")
         if require_actor_timing:
             if not all(
                 isinstance(value, int)
