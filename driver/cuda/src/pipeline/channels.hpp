@@ -218,11 +218,13 @@ inline constexpr std::uint32_t kTicketRequireInput = 1u << 4;
         ref.store(value, cuda::memory_order_release);
     }
 
-    // Body shared by the classic batch kernel and the graph-folded slot
-    // variant (N3 increment 1): one block validates+pulls one lane.
-    __device__ inline void pull_validate_lane_body(
+    __global__ void k_pull_validate_host_channels_batch(
         const DeviceHostChannelTicket* tickets,
-        const PullValidateHostChannelLane lane) {
+        const PullValidateHostChannelLane* lanes,
+        std::uint32_t lane_count) {
+        const std::uint32_t lane_index = blockIdx.x;
+        if (lane_index >= lane_count) return;
+        const PullValidateHostChannelLane lane = lanes[lane_index];
         __shared__ std::uint32_t valid;
         if (threadIdx.x == 0) {
             *lane.pass_commit = lane.initial_commit;
@@ -294,32 +296,6 @@ inline constexpr std::uint32_t kTicketRequireInput = 1u << 4;
             }
             __syncthreads();
         }
-    }
-
-    __global__ void k_pull_validate_host_channels_batch(
-        const DeviceHostChannelTicket* tickets,
-        const PullValidateHostChannelLane* lanes,
-        std::uint32_t lane_count) {
-        const std::uint32_t lane_index = blockIdx.x;
-        if (lane_index >= lane_count) return;
-        pull_validate_lane_body(tickets, lanes[lane_index]);
-    }
-
-    // Graph-folded variant (N3): the lane count is DEVICE state in the
-    // slot header, so a captured launch with a lattice-padded grid
-    // absorbs every wave shape without exec-param updates. All slot
-    // pointers are baked once per (bucket, staging-slot) exec.
-    struct PullSlotHeader {
-        std::uint32_t graph_lane_count = 0;
-    };
-
-    __global__ void k_pull_validate_slot(
-        const PullSlotHeader* header,
-        const DeviceHostChannelTicket* tickets,
-        const PullValidateHostChannelLane* lanes) {
-        const std::uint32_t lane_index = blockIdx.x;
-        if (lane_index >= header->graph_lane_count) return;
-        pull_validate_lane_body(tickets, lanes[lane_index]);
     }
 
     struct HostChannelSettlementLane {

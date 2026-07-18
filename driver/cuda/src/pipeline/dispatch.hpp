@@ -140,52 +140,12 @@ struct DecodeEnvelopeDeviceBuffers {
     std::uint32_t page_size = 0;
 };
 
-// N3 machinery fold: the kernel funcs the forward-graph capture uses to
-// discover its front-matter nodes after `cudaStreamEndCapture`.
-struct FrontMatterFuncs {
-    const void* pull_kernel = nullptr;
-    const void* compose_kernel = nullptr;
-};
-
 class Dispatch {
   public:
     Dispatch();
     ~Dispatch();
     Dispatch(const Dispatch&) = delete;
     Dispatch& operator=(const Dispatch&) = delete;
-
-    // ---- N3 machinery fold (operator ruling A, corrections C1/C2) ----
-    // The pull-validate and fixed-decode compose kernels join the FRONT
-    // of the forward graph capture. Grids/threads/shmem are lattice-
-    // padded; lane counts are DEVICE state in per-slot headers; slot
-    // pointers and the constant outputs struct are baked ONCE per
-    // (bucket, staging-slot) exec — nothing updates per replay. A zeroed
-    // header no-ops a node. NO registry pointer is ever captured as a
-    // fixed param (tables re-upload per wave into the slot), so channel-
-    // registry grow() needs no graph rebuild — the safety clause holds
-    // by construction.
-    // Launch placeholder front-matter kernels inside a stream capture.
-    void capture_front_matter_placeholders(cudaStream_t stream);
-    // One-time bake of `slot_index`'s pointers + constant outputs into
-    // an instantiated exec's front nodes.
-    void bake_front_matter(cudaGraphExec_t exec,
-                           cudaGraphNode_t pull_node,
-                           cudaGraphNode_t compose_node,
-                           std::size_t slot_index,
-                           const FixedDecodeDeviceBuffers& buffers,
-                           std::uint32_t page_size,
-                           std::uint32_t device_pages);
-    // Kernel identities for node discovery after capture.
-    static FrontMatterFuncs front_matter_funcs();
-    // Standalone launches for a DEFERRED wave that runs off-graph
-    // (graphs disabled, capture-ineligible): same kernels, same order.
-    void launch_front_matter(StagedLaunch& launch, cudaStream_t stream);
-    // Post-launch bookkeeping for a deferred wave (chain-kill mirror).
-    void finish_front_matter(StagedLaunch& launch, cudaStream_t stream);
-    // == kUploadStagingDepth (correction C1 invariant).
-    static std::size_t fold_slot_count();
-    static std::size_t fold_slot_of(const StagedLaunch& launch);
-    static bool fold_deferred(const StagedLaunch& launch);
 
     // W2: size the channel registry for the fleet at model load (before
     // any registration traffic) so grow() never fires mid-ramp.

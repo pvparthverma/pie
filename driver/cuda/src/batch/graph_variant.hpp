@@ -22,13 +22,9 @@ namespace pie_cuda_driver {
 // layout above ALL flags and `static_assert`s the masks can't overlap.
 inline constexpr std::uint32_t kGvSmallSpec   = 1u << 0;
 inline constexpr std::uint32_t kGvRsVerify    = 1u << 1;
-// N3 fold: graphs captured WITHOUT the machinery front nodes (waves with
-// no staged PTIR launch). The folded shape is the default.
-inline constexpr std::uint32_t kGvUnfolded    = 1u << 2;
-inline constexpr int           kGvLayoutShift = 3;
+inline constexpr int           kGvLayoutShift = 2;
 
-inline constexpr std::uint32_t kGvFlagMask =
-    kGvSmallSpec | kGvRsVerify | kGvUnfolded;
+inline constexpr std::uint32_t kGvFlagMask = kGvSmallSpec | kGvRsVerify;
 
 // By construction: every flag is below the layout field, so no `graph_layout`
 // value can ever alias a flag bit.
@@ -37,11 +33,9 @@ static_assert(kGvFlagMask < (1u << kGvLayoutShift),
 
 constexpr std::uint32_t make_graph_variant(bool small_spec,
                                            bool rs_verify,
-                                           std::uint32_t graph_layout,
-                                           bool unfolded = false) {
+                                           std::uint32_t graph_layout) {
     return (small_spec  ? kGvSmallSpec  : 0u) |
            (rs_verify   ? kGvRsVerify   : 0u) |
-           (unfolded    ? kGvUnfolded   : 0u) |
            (graph_layout << kGvLayoutShift);
 }
 

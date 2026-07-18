@@ -102,23 +102,6 @@ struct ForwardGraphKeyHash {
     }
 };
 
-// One captured forward shape (N3 fold): the source graph stays alive —
-// its node handles address the machinery front nodes inside every exec —
-// plus the instantiated execs. Folded entries carry one exec per
-// upload-staging slot (correction C1: each exec's params bake that
-// slot's arena addresses at instantiation; NOTHING updates per replay;
-// replay selects the exec by the wave's slot). Unfolded entries (waves
-// with no staged PTIR launch, TP path) carry a single exec and no
-// front nodes.
-struct ForwardGraphEntry {
-    // Source graphs are destroyed right after instantiation+bake (execs
-    // are self-contained; node params never update post-bake), so the
-    // entry owns only the execs.
-    cudaGraph_t graph = nullptr;
-    std::vector<cudaGraphExec_t> execs;
-    bool folded = false;
-};
-
 // Cache of executable graphs keyed by shape. Owned by BatchEngine;
 // graphs are destroyed in the destructor. Wide, page-limited serving can
 // create many decode batch sizes, and cudaGraphExec_t objects retain
@@ -133,60 +116,48 @@ public:
     };
     ForwardGraphCache() = default;
     ~ForwardGraphCache() noexcept {
-        for (auto& [_, entry] : entries_) destroy(entry);
+        for (auto& [_, exec] : execs_) cudaGraphExecDestroy(exec);
     }
     ForwardGraphCache(const ForwardGraphCache&) = delete;
     ForwardGraphCache& operator=(const ForwardGraphCache&) = delete;
 
-    // Returns the captured entry for `key`, or nullptr if none cached.
-    ForwardGraphEntry* get(const ForwardGraphKey& key) noexcept {
-        auto it = entries_.find(key);
-        if (it == entries_.end()) {
+    // Returns a captured graph for `key`, or nullptr if none cached.
+    cudaGraphExec_t get(const ForwardGraphKey& key) const noexcept {
+        auto it = execs_.find(key);
+        if (it == execs_.end()) {
             ++metrics_.misses;
             return nullptr;
         }
         ++metrics_.hits;
-        return &it->second;
+        return it->second;
     }
 
-    // Stores a captured entry. Takes ownership.
-    void put(const ForwardGraphKey& key, ForwardGraphEntry&& entry) {
-        if (auto it = entries_.find(key); it != entries_.end()) {
-            destroy(it->second);
-            it->second = std::move(entry);
+    // Stores a captured graph. Caller transfers ownership.
+    void put(const ForwardGraphKey& key, cudaGraphExec_t exec) {
+        if (auto it = execs_.find(key); it != execs_.end()) {
+            cudaGraphExecDestroy(it->second);
+            it->second = exec;
             ++metrics_.captures;
             return;
         }
 
-        if (entries_.size() >= kMaxEntries && !entries_.empty()) {
-            auto victim = entries_.begin();
-            destroy(victim->second);
-            entries_.erase(victim);
+        if (execs_.size() >= kMaxEntries && !execs_.empty()) {
+            auto victim = execs_.begin();
+            cudaGraphExecDestroy(victim->second);
+            execs_.erase(victim);
             ++metrics_.evictions;
         }
-        entries_.emplace(key, std::move(entry));
+        execs_.emplace(key, exec);
         ++metrics_.captures;
     }
 
-    std::size_t size() const noexcept { return entries_.size(); }
+    std::size_t size() const noexcept { return execs_.size(); }
     Metrics metrics() const noexcept { return metrics_; }
 
 private:
     static constexpr std::size_t kMaxEntries = 128;
-
-    static void destroy(ForwardGraphEntry& entry) noexcept {
-        for (cudaGraphExec_t exec : entry.execs) {
-            if (exec != nullptr) cudaGraphExecDestroy(exec);
-        }
-        entry.execs.clear();
-        if (entry.graph != nullptr) {
-            cudaGraphDestroy(entry.graph);
-            entry.graph = nullptr;
-        }
-    }
-
-    std::unordered_map<ForwardGraphKey, ForwardGraphEntry,
-                       ForwardGraphKeyHash> entries_;
+    std::unordered_map<ForwardGraphKey, cudaGraphExec_t,
+                       ForwardGraphKeyHash> execs_;
     mutable Metrics metrics_;
 };
 

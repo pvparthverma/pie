@@ -404,13 +404,7 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine);
 // shape). Shared by `capture_forward_graph_lattice` (batch/forward.cpp) and
 // `tp_follower_serve` (batch/tp.cpp) so TP followers replay the identical
 // kernel sequence rank 0's own graph engine would.
-// N3 fold: folded captures carry the machinery front nodes (pull-validate
-// + fixed-decode compose) and one exec per upload-staging slot; unfolded
-// captures (TP followers, waves without a staged PTIR launch) carry a
-// single plain exec.
-struct ForwardGraphEntry;
-ForwardGraphEntry capture_forward_graph_entry(
-    bool folded,
+cudaGraphExec_t capture_forward_graph_exec(
     BatchEngine& engine,
     const std::uint32_t* qo_indptr_h,
     const std::uint32_t* kv_page_indices_h,
@@ -431,10 +425,6 @@ ForwardGraphEntry capture_forward_graph_entry(
     const std::uint32_t* w_off_d,
     bool has_write_desc,
     int runtime_window_left);
-
-namespace pipeline {
-class StagedLaunch;
-}  // namespace pipeline
 
 // Env-gated (`PIE_STEP_PROFILE`) forward-body wall-clock timer. Declared here
 // (not private to batch/forward.cpp) because `handle_fire_batch` in
@@ -561,10 +551,6 @@ struct ForwardDispatchInputs {
     int                  num_clips = 0;
     PrecomputedEmbeddingInputs precomputed_embeddings;
     const model::StageHooks* stage_hooks = nullptr;
-    // N3 fold: the wave's staged PTIR launch (slot index + deferral
-    // state). Null for waves with no PTIR machinery — those replay
-    // UNFOLDED graphs (kGvUnfolded variant).
-    pipeline::StagedLaunch* staged_launch = nullptr;
 };
 
 // Whether a dispatch with these properties replays/captures a forward CUDA

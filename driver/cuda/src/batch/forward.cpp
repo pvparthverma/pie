@@ -1,6 +1,5 @@
 #include "batch/forward.hpp"
 #include "batch/graph_variant.hpp"
-#include "pipeline/dispatch.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -102,11 +101,6 @@ class CudaStreamOwner {
         CudaGraphOwner(const CudaGraphOwner&) = delete;
         CudaGraphOwner& operator=(const CudaGraphOwner&) = delete;
         cudaGraph_t get() const noexcept { return graph_; }
-        cudaGraph_t release() noexcept {
-            cudaGraph_t graph = graph_;
-            graph_ = nullptr;
-            return graph;
-        }
 
       private:
         cudaGraph_t graph_ = nullptr;
@@ -223,8 +217,7 @@ bool step_profile_take() {
     return seq.fetch_add(1, std::memory_order_relaxed) < step_profile_limit();
 }
 
-ForwardGraphEntry capture_forward_graph_entry(
-    bool folded,
+cudaGraphExec_t capture_forward_graph_exec(
     BatchEngine& engine,
     const std::uint32_t* qo_indptr_h,
     const std::uint32_t* kv_page_indices_h,
@@ -245,149 +238,55 @@ ForwardGraphEntry capture_forward_graph_entry(
 {
     auto& pi = engine.inputs;
 
-    ForwardGraphEntry entry;
-    entry.folded = folded;
-    // Correction C1: folded entries carry ONE exec per upload-staging
-    // slot, each with that slot's arena addresses baked at instantiation.
-    // The forward capture contains allocation nodes (library-internal
-    // async allocs), and CUDA supports at most ONE live instantiation of
-    // such a graph — so each slot gets its OWN capture. The source graph
-    // is destroyed after baking: nothing ever updates node params again,
-    // so the exec is self-contained.
-    const std::size_t exec_count = folded
-        ? pie_cuda_driver::pipeline::Dispatch::fold_slot_count()
-        : 1;
-    const pie_cuda_driver::pipeline::FixedDecodeDeviceBuffers
-        bake_buffers{
-            .token_ids = pi.tokens.data(),
-            .position_ids = pi.positions.data(),
-            .qo_indptr = pi.qo_indptr.data(),
-            .kv_page_indices = pi.kv_page_indices.data(),
-            .kv_page_indptr = pi.kv_page_indptr.data(),
-            .kv_last_page_lens = pi.kv_last_page_lens.data(),
-            .w_page = pi.w_page.data(),
-            .w_off = pi.w_off.data(),
-            .row_valid = pi.row_valid.data(),
-            .rs_slot_ids = slot_ids_d != nullptr
-                ? pi.slot_ids.data()
-                : nullptr,
-            .sample_indices = pi.sample_idx.data(),
-            .token_capacity = pi.tokens.size(),
-            .request_capacity = pi.kv_last_page_lens.size(),
-            .page_capacity = pi.kv_page_indices.size(),
-            .dummy_page = engine.graph_pad_page >= 0
-                ? static_cast<std::uint32_t>(engine.graph_pad_page)
-                : 0u,
-        };
-
-    for (std::size_t slot = 0; slot < exec_count; ++slot) {
-        CUDA_CHECK(cudaStreamSynchronize(nullptr));
-        CudaStreamOwner capture_stream;
-        const cudaStream_t cstream = capture_stream.get();
-        CublasStreamScope cublas_stream(engine.cublas);
-        cublas_stream.bind(cstream);
-        StreamCaptureGuard capture_guard(cstream);
-        // N3 fold: the machinery front matter records FIRST inside the
-        // capture, preserving today's stream order [pull -> compose ->
-        // forward body] as graph-internal dependencies.
-        if (folded) {
-            engine.dispatch->capture_front_matter_placeholders(cstream);
-        }
-        {
-            pie_cuda_driver::ForwardFn::ForwardInputs fwd_in;
-            fwd_in.token_ids =
-                reinterpret_cast<const std::int32_t*>(pi.tokens.data());
-            fwd_in.positions =
-                reinterpret_cast<const std::int32_t*>(pi.positions.data());
-            fwd_in.qo_indptr_d         = pi.qo_indptr.data();
-            fwd_in.kv_page_indices_d   = pi.kv_page_indices.data();
-            fwd_in.kv_page_indptr_d    = pi.kv_page_indptr.data();
-            fwd_in.kv_last_page_lens_d = pi.kv_last_page_lens.data();
-            fwd_in.qo_indptr_h         = qo_indptr_h;
-            fwd_in.kv_page_indices_h   = kv_page_indices_h;
-            fwd_in.kv_page_indptr_h    = kv_page_indptr_h;
-            fwd_in.kv_last_page_lens_h = kv_last_page_lens_h;
-            fwd_in.total_tokens        = N;
-            fwd_in.num_requests        = R;
-            fwd_in.is_pure_decode      = is_pure_decode;
-            fwd_in.slot_ids_h          = slot_ids_h;
-            fwd_in.is_fresh_h          = is_fresh_h;
-            fwd_in.slot_ids_d          = slot_ids_d;
-            fwd_in.is_fresh_d          = pi.is_fresh.data();
-            fwd_in.logit_row_indices_d = logit_row_indices_d;
-            fwd_in.num_logit_rows      = num_logit_rows;
-            fwd_in.w_page_d = w_page_d;
-            fwd_in.w_off_d = w_off_d;
-            fwd_in.row_valid_d = pi.row_valid.data();
-            fwd_in.has_write_desc = has_write_desc;
-            fwd_in.runtime_window_left = runtime_window_left;
-            engine.forward_fn.invoke_body(
-                engine.ws, engine.kv_cache, engine.attn_ws, engine.cublas,
-                fwd_in);
-        }
-        CudaGraphOwner graph(capture_guard.end());
-        if (engine.tp_comm != nullptr &&
-            engine.tp_comm->custom_all_reduce() != nullptr) {
-            engine.tp_comm->custom_all_reduce()
-                ->register_graph_buffers(*engine.tp_comm);
-        }
-        cublas_stream.restore();
-
-        cudaGraphNode_t pull_node = nullptr;
-        cudaGraphNode_t compose_node = nullptr;
-        if (folded) {
-            // Discover the front-matter nodes by kernel identity. Nodes
-            // from driver-API launches (cuBLAS/flashinfer internals) can
-            // refuse a runtime-API param query — skip those.
-            std::size_t node_count = 0;
-            CUDA_CHECK(cudaGraphGetNodes(
-                graph.get(), nullptr, &node_count));
-            std::vector<cudaGraphNode_t> nodes(node_count);
-            CUDA_CHECK(cudaGraphGetNodes(
-                graph.get(), nodes.data(), &node_count));
-            const pie_cuda_driver::pipeline::FrontMatterFuncs funcs =
-                pie_cuda_driver::pipeline::Dispatch::front_matter_funcs();
-            for (cudaGraphNode_t node : nodes) {
-                cudaGraphNodeType type{};
-                CUDA_CHECK(cudaGraphNodeGetType(node, &type));
-                if (type != cudaGraphNodeTypeKernel) continue;
-                cudaKernelNodeParams params{};
-                if (cudaGraphKernelNodeGetParams(node, &params) !=
-                    cudaSuccess) {
-                    static_cast<void>(cudaGetLastError());
-                    continue;
-                }
-                if (params.func == funcs.pull_kernel) {
-                    pull_node = node;
-                } else if (params.func == funcs.compose_kernel) {
-                    compose_node = node;
-                }
-            }
-            if (pull_node == nullptr || compose_node == nullptr) {
-                throw std::runtime_error(
-                    "N3 fold: machinery front-matter nodes not found in "
-                    "the captured forward graph");
-            }
-        }
-
-        CudaGraphExecOwner exec;
-        CUDA_CHECK(cudaGraphInstantiate(
-            exec.out(), graph.get(), nullptr, nullptr, 0));
-        CUDA_CHECK(cudaGraphUpload(exec.get(), nullptr));
-        if (folded) {
-            engine.dispatch->bake_front_matter(
-                exec.get(),
-                pull_node,
-                compose_node,
-                slot,
-                bake_buffers,
-                static_cast<std::uint32_t>(engine.kv_cache.page_size()),
-                static_cast<std::uint32_t>(engine.kv_cache.num_pages()));
-        }
-        entry.execs.push_back(exec.release());
-        // `graph` destroys at scope exit — the exec never needs it again.
+    CUDA_CHECK(cudaStreamSynchronize(nullptr));
+    CudaStreamOwner capture_stream;
+    const cudaStream_t cstream = capture_stream.get();
+    CublasStreamScope cublas_stream(engine.cublas);
+    cublas_stream.bind(cstream);
+    StreamCaptureGuard capture_guard(cstream);
+    {
+        pie_cuda_driver::ForwardFn::ForwardInputs fwd_in;
+        fwd_in.token_ids = reinterpret_cast<const std::int32_t*>(pi.tokens.data());
+        fwd_in.positions = reinterpret_cast<const std::int32_t*>(pi.positions.data());
+        fwd_in.qo_indptr_d         = pi.qo_indptr.data();
+        fwd_in.kv_page_indices_d   = pi.kv_page_indices.data();
+        fwd_in.kv_page_indptr_d    = pi.kv_page_indptr.data();
+        fwd_in.kv_last_page_lens_d = pi.kv_last_page_lens.data();
+        fwd_in.qo_indptr_h         = qo_indptr_h;
+        fwd_in.kv_page_indices_h   = kv_page_indices_h;
+        fwd_in.kv_page_indptr_h    = kv_page_indptr_h;
+        fwd_in.kv_last_page_lens_h = kv_last_page_lens_h;
+        fwd_in.total_tokens        = N;
+        fwd_in.num_requests        = R;
+        fwd_in.is_pure_decode      = is_pure_decode;
+        fwd_in.slot_ids_h          = slot_ids_h;
+        fwd_in.is_fresh_h          = is_fresh_h;
+        fwd_in.slot_ids_d          = slot_ids_d;
+        fwd_in.is_fresh_d          = pi.is_fresh.data();
+        fwd_in.logit_row_indices_d = logit_row_indices_d;
+        fwd_in.num_logit_rows      = num_logit_rows;
+        fwd_in.w_page_d = w_page_d;
+        fwd_in.w_off_d = w_off_d;
+        fwd_in.row_valid_d = pi.row_valid.data();
+        fwd_in.has_write_desc = has_write_desc;
+        fwd_in.runtime_window_left = runtime_window_left;
+        engine.forward_fn.invoke_body(
+            engine.ws, engine.kv_cache, engine.attn_ws, engine.cublas,
+            fwd_in);
     }
-    return entry;
+    CudaGraphOwner graph(capture_guard.end());
+    if (engine.tp_comm != nullptr &&
+        engine.tp_comm->custom_all_reduce() != nullptr) {
+        engine.tp_comm->custom_all_reduce()
+            ->register_graph_buffers(*engine.tp_comm);
+    }
+    cublas_stream.restore();
+
+    CudaGraphExecOwner exec;
+    CUDA_CHECK(cudaGraphInstantiate(
+        exec.out(), graph.get(), nullptr, nullptr, 0));
+    CUDA_CHECK(cudaGraphUpload(exec.get(), nullptr));
+    return exec.release();
 }
 
 // W8: an upfront-capture skip is a real performance decision, never a
@@ -502,19 +401,14 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
             });
         const std::uint32_t graph_layout =
             engine.forward_fn.invoke_graph_layout();
-        // N3 fold: the upfront lattice captures the FOLDED shape — the
-        // production PTIR decode path. Unfolded variants (no staged
-        // launch; TP followers) capture lazily on first use.
-        const bool folded = engine.dispatch != nullptr;
         const std::uint32_t graph_variant =
             make_graph_variant(/*small_spec=*/false, /*rs_verify=*/false,
-                               graph_layout, /*unfolded=*/!folded);
+                               graph_layout);
         const ForwardGraphKey key{R, N, graph_variant};
         if (engine.graph_cache->get(key) != nullptr) continue;
 
         tp_graph_capture_barrier(engine);
-        ForwardGraphEntry entry = capture_forward_graph_entry(
-            folded,
+        cudaGraphExec_t exec = capture_forward_graph_exec(
             engine, qo.data(), kvpi.data(), kvpp.data(), kvlpl.data(),
             N, R, /*is_pure_decode=*/true,
             /*slot_ids_h=*/nullptr, /*is_fresh_h=*/nullptr,
@@ -524,7 +418,7 @@ std::size_t capture_forward_graph_lattice(BatchEngine& engine) {
             pi.w_page.data(), pi.w_off.data(),
             /*has_write_desc=*/true,
             /*runtime_window_left=*/-2);
-        engine.graph_cache->put(key, std::move(entry));
+        engine.graph_cache->put(key, exec);
         ++captured;
         tp_graph_capture_barrier(engine);
     }
@@ -623,32 +517,21 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
         in.num_clips,
         in.stage_hooks != nullptr);
     if (graph_eligible) {
-        // N3 fold: waves with a staged PTIR launch replay FOLDED graphs
-        // (machinery front nodes; exec selected by the wave's staging
-        // slot — correction C1). Waves without one replay UNFOLDED
-        // variants. Non-deferred staged waves already launched their
-        // machinery standalone; their slot headers are zero, so the
-        // front nodes no-op in-graph (correction C2 needs no function
-        // swap anywhere).
-        const bool folded = in.staged_launch != nullptr &&
-                            engine.dispatch != nullptr;
         const std::uint32_t graph_layout =
             engine.forward_fn.invoke_graph_layout();
         const std::uint32_t graph_variant =
             make_graph_variant(
                 /*small_spec=*/false,
                 /*rs_verify=*/false,
-                graph_layout,
-                /*unfolded=*/!folded);
+                graph_layout);
         const ForwardGraphKey key{
             in.forward_R,
             in.forward_N,
             graph_variant,
         };
-        ForwardGraphEntry* entry = engine.graph_cache->get(key);
-        if (entry == nullptr) {
-            ForwardGraphEntry captured = capture_forward_graph_entry(
-                folded,
+        cudaGraphExec_t exec = engine.graph_cache->get(key);
+        if (exec == nullptr) {
+            exec = capture_forward_graph_exec(
                 engine,
                 in.h_qo_forward,
                 in.h_kvpi_forward,
@@ -666,40 +549,10 @@ void run_forward_dispatch(BatchEngine& engine, const ForwardDispatchInputs& in) 
                 pi.w_off.data(),
                 /*has_write_desc=*/true,
                 in.structured_window_left);
-            engine.graph_cache->put(key, std::move(captured));
-            entry = engine.graph_cache->get(key);
+            engine.graph_cache->put(key, exec);
         }
-        std::size_t exec_slot = 0;
-        if (entry->folded) {
-            exec_slot = pie_cuda_driver::pipeline::Dispatch::fold_slot_of(
-                *in.staged_launch);
-            // Correction C1 invariant: one exec per staging slot.
-            if (entry->execs.size() !=
-                    pie_cuda_driver::pipeline::Dispatch::fold_slot_count() ||
-                exec_slot >= entry->execs.size()) {
-                throw std::runtime_error(
-                    "N3 fold: exec/slot count mismatch (C1 invariant)");
-            }
-        }
-        CUDA_CHECK(cudaGraphLaunch(
-            entry->execs[exec_slot], cublas.stream()));
-        if (entry->folded &&
-            pie_cuda_driver::pipeline::Dispatch::fold_deferred(
-                *in.staged_launch)) {
-            engine.dispatch->finish_front_matter(
-                *in.staged_launch, cublas.stream());
-        }
+        CUDA_CHECK(cudaGraphLaunch(exec, cublas.stream()));
         return;
-    }
-
-    // N3 fold fallback: a deferred wave that runs off-graph launches its
-    // machinery standalone here — same kernels, same stream order as the
-    // classic path (this branch is what the prefill-shape tests pin).
-    if (in.staged_launch != nullptr && engine.dispatch != nullptr &&
-        pie_cuda_driver::pipeline::Dispatch::fold_deferred(
-            *in.staged_launch)) {
-        engine.dispatch->launch_front_matter(
-            *in.staged_launch, cublas.stream());
     }
 
     pie_cuda_driver::ForwardFn::ForwardInputs fwd_in;
