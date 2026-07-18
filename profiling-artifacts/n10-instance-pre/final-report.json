@@ -1,0 +1,388 @@
+{
+  "schema": 1,
+  "status": "complete-no-production-change",
+  "provenance": {
+    "predictions_commit": "e8fec125",
+    "source_commit": "e8fec125",
+    "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+    "source_clean_before_arms": true
+  },
+  "runs": [
+    {
+      "arm": "off",
+      "repetition": 1,
+      "whole_tok_per_s": 26573.95375768163,
+      "steady_tok_per_s": 38348.8720189322,
+      "steady_waves": 76,
+      "steady_mean_batch": 252.23684210526315,
+      "steady_missing_per_wave": 2.8815789473684212,
+      "steady_deferred_per_wave": 0.881578947368421,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 597,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+      "source_commit": null,
+      "ramp_end_s": 0.25435001,
+      "drain_start_s": 0.911392768,
+      "wall_s": 1.2330871160083916,
+      "spreads_ms": {
+        "task_start": 148.331,
+        "prewarm_admitted": 210.897,
+        "instantiated": 226.85,
+        "first_ready": 246.448
+      },
+      "spread_added_ms": {
+        "task_start_to_prewarm_admitted": 62.566,
+        "prewarm_admitted_to_instantiated": 15.953000000000003,
+        "instantiated_to_first_ready": 19.598000000000013,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 12.4315,
+        "p90": 95.148,
+        "p99": 134.8982
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 12.4295,
+        "p90": 95.145,
+        "p99": 134.8963
+      },
+      "link_work_ms": {
+        "p50": 12.013,
+        "p90": 89.3345,
+        "p99": 134.88864999999998
+      }
+    },
+    {
+      "arm": "on",
+      "repetition": 1,
+      "whole_tok_per_s": 26692.754859599896,
+      "steady_tok_per_s": 37536.68652131236,
+      "steady_waves": 78,
+      "steady_mean_batch": 239.6153846153846,
+      "steady_missing_per_wave": 10.217948717948717,
+      "steady_deferred_per_wave": 6.166666666666667,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 495,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+      "source_commit": null,
+      "ramp_end_s": 0.242734815,
+      "drain_start_s": 0.935657284,
+      "wall_s": 1.2275990309863118,
+      "spreads_ms": {
+        "task_start": 57.019,
+        "prewarm_admitted": 205.817,
+        "instantiated": 212.354,
+        "first_ready": 232.818
+      },
+      "spread_added_ms": {
+        "task_start_to_prewarm_admitted": 148.798,
+        "prewarm_admitted_to_instantiated": 6.537000000000006,
+        "instantiated_to_first_ready": 20.464,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 10.299,
+        "p90": 116.5275,
+        "p99": 188.11554999999998
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 10.296,
+        "p90": 116.525,
+        "p99": 188.11309999999997
+      },
+      "link_work_ms": {
+        "p50": 9.3625,
+        "p90": 88.527,
+        "p99": 188.10655
+      }
+    },
+    {
+      "arm": "off",
+      "repetition": 2,
+      "whole_tok_per_s": 28013.646024419457,
+      "steady_tok_per_s": 39828.05585213139,
+      "steady_waves": 74,
+      "steady_mean_batch": 255.3108108108108,
+      "steady_missing_per_wave": 0.12162162162162163,
+      "steady_deferred_per_wave": 0.5675675675675675,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 462,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+      "source_commit": null,
+      "ramp_end_s": 0.278640588,
+      "drain_start_s": 0.85019502,
+      "wall_s": 1.169715643991367,
+      "spreads_ms": {
+        "task_start": 156.852,
+        "prewarm_admitted": 247.235,
+        "instantiated": 249.272,
+        "first_ready": 271.773
+      },
+      "spread_added_ms": {
+        "task_start_to_prewarm_admitted": 90.38300000000001,
+        "prewarm_admitted_to_instantiated": 2.0369999999999777,
+        "instantiated_to_first_ready": 22.501000000000033,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 12.9975,
+        "p90": 112.9035,
+        "p99": 233.35629999999998
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 12.995,
+        "p90": 112.9005,
+        "p99": 233.35209999999998
+      },
+      "link_work_ms": {
+        "p50": 12.8815,
+        "p90": 112.8905,
+        "p99": 233.34654999999998
+      }
+    },
+    {
+      "arm": "on",
+      "repetition": 2,
+      "whole_tok_per_s": 25981.383262274107,
+      "steady_tok_per_s": 38342.124667523814,
+      "steady_waves": 77,
+      "steady_mean_batch": 254.4935064935065,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 1.5064935064935066,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 533,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+      "source_commit": null,
+      "ramp_end_s": 0.299790675,
+      "drain_start_s": 0.924669746,
+      "wall_s": 1.2612107549939537,
+      "spreads_ms": {
+        "task_start": 200.312,
+        "prewarm_admitted": 200.311,
+        "instantiated": 273.765,
+        "first_ready": 289.148
+      },
+      "spread_added_ms": {
+        "task_start_to_prewarm_admitted": -0.0010000000000047748,
+        "prewarm_admitted_to_instantiated": 73.45399999999998,
+        "instantiated_to_first_ready": 15.383000000000038,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 15.2565,
+        "p90": 84.4315,
+        "p99": 175.03209999999973
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 15.2555,
+        "p90": 84.428,
+        "p99": 175.03064999999975
+      },
+      "link_work_ms": {
+        "p50": 15.125,
+        "p90": 79.4505,
+        "p99": 175.02609999999976
+      }
+    },
+    {
+      "arm": "off",
+      "repetition": 3,
+      "whole_tok_per_s": 28265.853689913783,
+      "steady_tok_per_s": 40195.255045036545,
+      "steady_waves": 73,
+      "steady_mean_batch": 255.42465753424656,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 0.5753424657534246,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 336,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+      "source_commit": null,
+      "ramp_end_s": 0.282069448,
+      "drain_start_s": 0.87363916,
+      "wall_s": 1.1592786249966593,
+      "spreads_ms": {
+        "task_start": 29.544,
+        "prewarm_admitted": 241.35,
+        "instantiated": 258.301,
+        "first_ready": 273.109
+      },
+      "spread_added_ms": {
+        "task_start_to_prewarm_admitted": 211.80599999999998,
+        "prewarm_admitted_to_instantiated": 16.950999999999993,
+        "instantiated_to_first_ready": 14.807999999999993,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 11.484,
+        "p90": 96.2505,
+        "p99": 215.37904999999998
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 11.48,
+        "p90": 96.243,
+        "p99": 215.37715
+      },
+      "link_work_ms": {
+        "p50": 4.132,
+        "p90": 80.883,
+        "p99": 197.62534999999997
+      }
+    },
+    {
+      "arm": "on",
+      "repetition": 3,
+      "whole_tok_per_s": 28102.430498108377,
+      "steady_tok_per_s": 40580.34530927256,
+      "steady_waves": 74,
+      "steady_mean_batch": 255.77027027027026,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 0.22972972972972974,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 249,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+      "source_commit": null,
+      "ramp_end_s": 0.25744198,
+      "drain_start_s": 0.908678218,
+      "wall_s": 1.1660201420017984,
+      "spreads_ms": {
+        "task_start": 60.748,
+        "prewarm_admitted": 196.209,
+        "instantiated": 224.977,
+        "first_ready": 243.214
+      },
+      "spread_added_ms": {
+        "task_start_to_prewarm_admitted": 135.461,
+        "prewarm_admitted_to_instantiated": 28.768,
+        "instantiated_to_first_ready": 18.236999999999995,
+        "residual": 0.0
+      },
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 19.8685,
+        "p90": 85.766,
+        "p99": 153.71575
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 19.8655,
+        "p90": 85.7605,
+        "p99": 153.7113
+      },
+      "link_work_ms": {
+        "p50": 13.657,
+        "p90": 56.634,
+        "p99": 137.9667
+      }
+    }
+  ],
+  "arms": {
+    "off": {
+      "whole_tok_per_s": 28013.646024419457,
+      "steady_tok_per_s": 39828.05585213139,
+      "steady_missing_per_wave": 0.12162162162162163,
+      "steady_deferred_per_wave": 0.5753424657534246,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 462,
+      "first_ready_span_ms": 271.773,
+      "prewarm_admitted_to_instantiated_spread_added_ms": 15.953000000000003,
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 12.4315,
+        "p90": 96.2505,
+        "p99": 215.37904999999998
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 12.4295,
+        "p90": 96.243,
+        "p99": 215.37715
+      },
+      "link_work_ms": {
+        "p50": 12.013,
+        "p90": 89.3345,
+        "p99": 197.62534999999997
+      },
+      "embedded_engine_sha256es": [
+        "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215"
+      ],
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "max_abs_residual_ms": 0.0
+    },
+    "on": {
+      "whole_tok_per_s": 26692.754859599896,
+      "steady_tok_per_s": 38342.124667523814,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 1.5064935064935066,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 495,
+      "first_ready_span_ms": 243.214,
+      "prewarm_admitted_to_instantiated_spread_added_ms": 28.768,
+      "prewarm_to_instantiated_service_ms": {
+        "p50": 15.2565,
+        "p90": 85.766,
+        "p99": 175.03209999999973
+      },
+      "instantiate_wrapper_ms": {
+        "p50": 15.2555,
+        "p90": 85.7605,
+        "p99": 175.03064999999975
+      },
+      "link_work_ms": {
+        "p50": 13.657,
+        "p90": 79.4505,
+        "p99": 175.02609999999976
+      },
+      "embedded_engine_sha256es": [
+        "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215"
+      ],
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "max_abs_residual_ms": 0.0
+    }
+  },
+  "paired_change_fraction": {
+    "whole_tok_per_s": [
+      0.004470584354950402,
+      -0.07254545732368534,
+      -0.00578164712795215
+    ],
+    "steady_tok_per_s": [
+      -0.02117886276339176,
+      -0.03730865473635847,
+      0.009580490627675964
+    ],
+    "first_ready": [
+      -0.05530578458741797,
+      0.06393203151159232,
+      -0.10946178998128941
+    ]
+  },
+  "paired_median_change_fraction": {
+    "whole_tok_per_s": -0.00578164712795215,
+    "steady_tok_per_s": -0.02117886276339176,
+    "first_ready": -0.05530578458741797
+  },
+  "paired_median_stage_delta_ms": {
+    "prewarm_admitted_to_instantiated_spread_added": 11.817000000000007,
+    "prewarm_to_instantiated_service_p50": 2.2590000000000003,
+    "prewarm_to_instantiated_service_p90": -10.484499999999997,
+    "prewarm_to_instantiated_service_p99": -58.324200000000246
+  },
+  "median_change_fraction": {
+    "whole_tok_per_s": -0.04715170469663754,
+    "steady_tok_per_s": -0.03730865473635847,
+    "first_ready_span": -0.10508402232745717
+  },
+  "decision": {
+    "meaningful_effect": false,
+    "null_effect": false,
+    "stop_rule_triggered": false,
+    "verdict": "REGRESSION_OR_INCONCLUSIVE"
+  },
+  "interpretation_limit": "The full WasmLinker is still constructed before the InstancePre lookup, so this is an end-to-end flag result, not an isolated linker-work measurement."
+}

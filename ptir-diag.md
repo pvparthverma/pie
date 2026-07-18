@@ -53,6 +53,11 @@ The fresh workers16/prewarm64 control was itself unstable (26,725 whole /
 38,670 steady median; 246.0-298.9 ms ready span; one run at 31.79
 missing/wave), so no counterfactual verdict was promoted.
 
+The operator-requested `PIE_LINKER_PREINSTANTIATE=1` follow-up was also not a
+win: paired-median ready span -5.53%, whole -0.58%, steady -2.12%, while
+prewarm-to-instantiated fleet spread worsened by 11.817 ms. The full
+per-instance linker remains constructed before the cache lookup.
+
 ## Open steady lines
 
 - N3 is reopened. The fixed-path token payload is device-carried, but

@@ -4389,3 +4389,27 @@ Strict outcome: actor attribution remains blocked; both counterfactuals are
 n=1 stop-rule observations only. No remedy or production tuning was attempted.
 Report: `ptir-n10-birth-actor-report.md`; machine result:
 `profiling-artifacts/n10/final-report.json`.
+
+### Iteration 100 — InstancePre tail compression does not improve throughput
+
+The operator explicitly requested the previously parked
+`PIE_LINKER_PREINSTANTIATE` flag arm. Predictions were committed first
+(`e8fec125`), with the interpretation limited to an end-to-end flag result:
+the full per-instance `WasmLinker` is still constructed before the cache
+lookup.
+
+Paired off/on n=3 on the restored production engine (`aa7ad124...`) produced
+paired-median changes of -0.58% whole, -2.12% steady, and -5.53% first-ready
+span. Ready changed -5.53%/+6.39%/-10.95% across pairs, so the ramp result was
+mixed and below the preregistered meaningful threshold. No run crossed the
+15.49 missing stop threshold.
+
+The stage check explains why the flag is not a clean win: paired-median
+prewarm-to-instantiated fleet spread worsened 11.817 ms and service p50
+worsened 2.259 ms, although p90/p99 improved 10.484/58.324 ms. InstancePre
+compresses a tail but leaves the full linker construction and singleton
+lookups in place.
+
+**Verdict: regression/inconclusive; keep default off.** No production change.
+Report: `ptir-n10-instance-pre-report.md`; machine result:
+`profiling-artifacts/n10-instance-pre/final-report.json`.

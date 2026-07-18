@@ -167,3 +167,12 @@ withheld.
 
 Machine report: `profiling-artifacts/n10/final-report.json`. Per-run waterfall
 and queue-growth CSVs are under `profiling-artifacts/n10/derived/`.
+
+## Operator-requested InstancePre follow-up
+
+The later explicit flag arm superseded this round's original do-not-run note
+for that experiment only. `PIE_LINKER_PREINSTANTIATE=1` improved first-ready
+span by a paired median 5.53%, but steady regressed 2.12% and whole regressed
+0.58%. Prewarm→instantiated fleet spread worsened by 11.817 ms. Verdict:
+regression/inconclusive, no production change. Full report:
+`ptir-n10-instance-pre-report.md`.
