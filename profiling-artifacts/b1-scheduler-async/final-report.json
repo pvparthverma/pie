@@ -1,0 +1,422 @@
+{
+  "artifacts": {
+    "b1_binary": "profiling-artifacts/b1-scheduler-async/binaries/b1/_engine.cpython-312-x86_64-linux-gnu.so",
+    "baseline_binary": "profiling-artifacts/b1-scheduler-async/binaries/baseline/_engine.cpython-312-x86_64-linux-gnu.so",
+    "compact": "profiling-artifacts/b1-scheduler-async/arms/compact",
+    "predictions": "profiling-artifacts/b1-scheduler-async/predictions.json",
+    "smoke": "profiling-artifacts/b1-scheduler-async/smoke",
+    "waterfall": "profiling-artifacts/b1-scheduler-async/arms/waterfall"
+  },
+  "blocking_recv_exceptions": [],
+  "close_failure_count": 0,
+  "compact_medians": {
+    "b1": {
+      "deferred_per_wave": 2.7604166666666665,
+      "demotions": 218,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": null,
+      "missing_per_wave": 11.85897435897436,
+      "steady_tok_per_s": 29221.82349771893,
+      "whole_tok_per_s": 24087.027878341134
+    },
+    "baseline": {
+      "deferred_per_wave": 1.1944444444444444,
+      "demotions": 159,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": 335.01752,
+      "missing_per_wave": 0.0,
+      "steady_tok_per_s": 40735.82560732117,
+      "whole_tok_per_s": 29087.634201366316
+    }
+  },
+  "compact_runs": {
+    "b1": [
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 2.7604166666666665,
+        "demotions": 210,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": null,
+        "engine_sha256": "473b050949bac6cf94b9aeac577a2bab7c5e27c3390a36f5be377c9ddf721bcd",
+        "ledger": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r1.fire-timing.ndjson",
+        "log": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r1.log",
+        "missing_per_wave": 6.635416666666667,
+        "name": "b1-r1",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r1.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 26321.296714895634,
+        "whole_tok_per_s": 24087.027878341134
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 3.8777777777777778,
+        "demotions": 218,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": null,
+        "engine_sha256": "473b050949bac6cf94b9aeac577a2bab7c5e27c3390a36f5be377c9ddf721bcd",
+        "ledger": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r2.fire-timing.ndjson",
+        "log": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r2.log",
+        "missing_per_wave": 12.544444444444444,
+        "name": "b1-r2",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r2.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 29221.82349771893,
+        "whole_tok_per_s": 23941.51049814362
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 2.08974358974359,
+        "demotions": 240,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": null,
+        "engine_sha256": "473b050949bac6cf94b9aeac577a2bab7c5e27c3390a36f5be377c9ddf721bcd",
+        "ledger": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r3.fire-timing.ndjson",
+        "log": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r3.log",
+        "missing_per_wave": 11.85897435897436,
+        "name": "b1-r3",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b1-scheduler-async/arms/compact/b1-r3.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 31442.098165617703,
+        "whole_tok_per_s": 24860.823374336993
+      }
+    ],
+    "baseline": [
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 1.1944444444444444,
+        "demotions": 256,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 343.878412,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "ledger": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r1.fire-timing.ndjson",
+        "log": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r1.log",
+        "missing_per_wave": 0.0,
+        "name": "baseline-r1",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r1.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 40624.83538894255,
+        "whole_tok_per_s": 29024.192870922696
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 1.5810810810810811,
+        "demotions": 69,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 335.01752,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "ledger": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r2.fire-timing.ndjson",
+        "log": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r2.log",
+        "missing_per_wave": 0.16216216216216217,
+        "name": "baseline-r2",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r2.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 41909.73014514938,
+        "whole_tok_per_s": 29195.812647276212
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 1.0555555555555556,
+        "demotions": 159,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 313.121384,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "ledger": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r3.fire-timing.ndjson",
+        "log": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r3.log",
+        "missing_per_wave": 0.0,
+        "name": "baseline-r3",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b1-scheduler-async/arms/compact/baseline-r3.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 40735.82560732117,
+        "whole_tok_per_s": 29087.634201366316
+      }
+    ]
+  },
+  "environment": {
+    "compact": {
+      "PIE_FIRE_TIMING": "unset",
+      "PIE_KV_CACHE_ROOTS_MAX": "0",
+      "PIE_LEDGER_TIMING": "1",
+      "PIE_SCHED_MAX_IN_FLIGHT": "unset"
+    },
+    "waterfall": {
+      "PIE_FIRE_TIMING": "1",
+      "PIE_KV_CACHE_ROOTS_MAX": "0",
+      "PIE_LEDGER_TIMING": "unset",
+      "PIE_SCHED_MAX_IN_FLIGHT": "unset"
+    }
+  },
+  "fixed": {
+    "concurrency": 0,
+    "driver": "cuda_native",
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "model": "Qwen/Qwen3-0.6B",
+    "output_tokens": 128,
+    "prewarm_width": 64,
+    "requests": 256,
+    "warmup_requests": 2,
+    "worker_threads": 16
+  },
+  "grep_proof": {
+    "remaining_worker_blocking_receives": [
+      {
+        "justification": "Out-of-scope lane shutdown handshake after lane_inflight reaches zero.",
+        "site": "DriverLane::shutdown response_rx.recv"
+      },
+      {
+        "justification": "Dedicated synchronous preparation thread job queue, not a Tokio caller.",
+        "site": "spawn_preparation_worker rx.recv"
+      },
+      {
+        "justification": "Out-of-scope scheduler inbox on the plain scheduler thread.",
+        "site": "BatchScheduler::run rx.recv/recv_timeout"
+      },
+      {
+        "justification": "cfg(test) driver-lane synchronization helper.",
+        "site": "tests::pump_lane_reply recv_timeout"
+      }
+    ],
+    "scheduler_handle_rx_recv_count": 0
+  },
+  "interleaved_order": [
+    "baseline-r1",
+    "b1-r1",
+    "baseline-r2",
+    "b1-r2",
+    "baseline-r3",
+    "b1-r3"
+  ],
+  "provenance": {
+    "b1_commit": "ba9a78493fd3996e79f7b82b0ffd4447deee34e0",
+    "b1_engine_sha256": "473b050949bac6cf94b9aeac577a2bab7c5e27c3390a36f5be377c9ddf721bcd",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "baseline_source_commit": "de54822a",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "predictions_commit": "9b6901c1"
+  },
+  "queue_evidence": {
+    "b1": {
+      "bind_us": {
+        "max": 695743.0,
+        "p50": 111580.5,
+        "p90": 666673.6,
+        "p99": 683029.0599999999
+      },
+      "control_summary": {
+        "close_channel": {
+          "count": 4644,
+          "occupancy_total_ms": 7.405,
+          "start_span_ms": 1404.506
+        },
+        "close_instance": {
+          "count": 516,
+          "occupancy_total_ms": 9.605,
+          "start_span_ms": 1404.386
+        },
+        "register_channels_bind": {
+          "count": 516,
+          "occupancy_total_ms": 655.68,
+          "start_span_ms": 1080.353
+        }
+      },
+      "driver_bind_us": {
+        "max": 695730.0,
+        "p50": 111569.0,
+        "p90": 666659.8,
+        "p99": 683015.0599999999
+      },
+      "enqueue_to_prepare_start_us": {
+        "max": 88.0,
+        "p50": 10.0,
+        "p90": 15.0,
+        "p99": 75.89999999999998
+      },
+      "first_fire_submit_span_ms": 136.179
+    },
+    "baseline": {
+      "bind_us": {
+        "max": 23518.0,
+        "p50": 5879.0,
+        "p90": 11983.700000000006,
+        "p99": 20057.24999999999
+      },
+      "control_summary": {
+        "close_channel": {
+          "count": 4644,
+          "occupancy_total_ms": 9.962,
+          "start_span_ms": 1111.23
+        },
+        "close_instance": {
+          "count": 516,
+          "occupancy_total_ms": 9.323,
+          "start_span_ms": 1111.002
+        },
+        "pre_launch_copy": {
+          "count": 4,
+          "occupancy_total_ms": 0.382,
+          "start_span_ms": 24.921
+        },
+        "register_channels_bind": {
+          "count": 516,
+          "occupancy_total_ms": 209.044,
+          "start_span_ms": 562.05
+        }
+      },
+      "driver_bind_us": {
+        "max": 23498.0,
+        "p50": 5864.0,
+        "p90": 11972.100000000006,
+        "p99": 20040.469999999987
+      },
+      "enqueue_to_prepare_start_us": {
+        "max": 7536.0,
+        "p50": 69.5,
+        "p90": 1407.5,
+        "p99": 5318.749999999998
+      },
+      "first_fire_submit_span_ms": 265.744
+    }
+  },
+  "rollback_rule_firing_count": 0,
+  "round": "B1 awaitable SchedulerHandle RPC surface",
+  "schema": 1,
+  "status": "complete-stopped-after-P1-P2-failure",
+  "stop_rule": "P1 and P2 failed; no iteration, tuning, or additional fix was attempted.",
+  "verdicts": {
+    "P1": {
+      "b1_median_tok_per_s": 24087.027878341134,
+      "baseline_median_tok_per_s": 29087.634201366316,
+      "delta_fraction": -0.17191519559161295,
+      "required_b1_tok_per_s": 30542.01591143463,
+      "verdict": "FAIL"
+    },
+    "P2": {
+      "b1_median_device_first_full_ms": null,
+      "baseline_median_device_first_full_ms": 335.01752,
+      "reason": "No B1 compact run reached a 256-row settled wave.",
+      "verdict": "FAIL"
+    },
+    "P3": {
+      "b1_median_steady_tok_per_s": 29221.82349771893,
+      "baseline_median_steady_tok_per_s": 40735.82560732117,
+      "delta_fraction": -0.2826505155582978,
+      "verdict": "FLAG"
+    },
+    "P4": {
+      "b1_median_demotions": 218,
+      "b1_median_missing_per_wave": 11.85897435897436,
+      "baseline_median_demotions": 159,
+      "baseline_median_missing_per_wave": 0.0,
+      "demotions_delta_fraction": 0.371069182389937,
+      "demotions_passed": false,
+      "missing_passed": false,
+      "verdict": "FAIL"
+    },
+    "P5": {
+      "b1_received_span_ms": 10.187,
+      "b1_task_span_ms": 11.074,
+      "gate_status": "conditional",
+      "n11_reference_received_span_ms": 73.986,
+      "n11_reference_task_span_ms": 141.477,
+      "paired_baseline_received_span_ms": 83.799,
+      "paired_baseline_task_span_ms": 241.022,
+      "received_shrink_fraction": 0.8784353035239084,
+      "task_shrink_fraction": 0.9540539867729917,
+      "verdict": "PASS"
+    }
+  },
+  "waterfall_runs": {
+    "b1": {
+      "close_failures": 0,
+      "deferred_per_wave": 2.203883495145631,
+      "demotions": 256,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": null,
+      "engine_sha256": "473b050949bac6cf94b9aeac577a2bab7c5e27c3390a36f5be377c9ddf721bcd",
+      "ledger": "profiling-artifacts/b1-scheduler-async/arms/waterfall/b1-waterfall.fire-timing.ndjson",
+      "log": "profiling-artifacts/b1-scheduler-async/arms/waterfall/b1-waterfall.log",
+      "missing_per_wave": 2.7766990291262137,
+      "name": "b1-waterfall",
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "result": "profiling-artifacts/b1-scheduler-async/arms/waterfall/b1-waterfall.json",
+      "rollback_rule_firings": 0,
+      "steady_tok_per_s": 24998.725261505737,
+      "whole_tok_per_s": 22797.13989755848
+    },
+    "baseline": {
+      "close_failures": 0,
+      "deferred_per_wave": 1.178082191780822,
+      "demotions": 236,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": 295.131673,
+      "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+      "ledger": "profiling-artifacts/b1-scheduler-async/arms/waterfall/baseline-waterfall.fire-timing.ndjson",
+      "log": "profiling-artifacts/b1-scheduler-async/arms/waterfall/baseline-waterfall.log",
+      "missing_per_wave": 1.643835616438356,
+      "name": "baseline-waterfall",
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "result": "profiling-artifacts/b1-scheduler-async/arms/waterfall/baseline-waterfall.json",
+      "rollback_rule_firings": 0,
+      "steady_tok_per_s": 40676.84806745221,
+      "whole_tok_per_s": 28847.504760832682
+    }
+  },
+  "waterfalls": {
+    "b1": {
+      "ready_to_dispatch_ms": 3.75,
+      "residual_ms": 0.0,
+      "spans_ms": {
+        "dispatch": 139.841,
+        "execution_admitted": 12.836,
+        "guest_main": 12.827,
+        "instantiated": 12.823,
+        "prep_complete": 136.093,
+        "prewarm_admitted": 11.074,
+        "ready": 136.091,
+        "received": 10.187,
+        "task_start": 11.074
+      },
+      "spread_added_ms": {
+        "execution_admitted_to_prep_complete": 123.25699999999999,
+        "guest_main_to_execution_admitted": 0.009000000000000341,
+        "instantiated_to_guest_main": 0.0039999999999995595,
+        "prep_complete_to_ready": -0.001999999999981128,
+        "prewarm_admitted_to_instantiated": 1.7490000000000006,
+        "ready_to_dispatch": 3.75,
+        "received_to_task_start": 0.8870000000000005,
+        "task_start_to_prewarm_admitted": 0.0
+      }
+    },
+    "baseline": {
+      "ready_to_dispatch_ms": 1.9519999999999982,
+      "residual_ms": 0.0,
+      "spans_ms": {
+        "dispatch": 275.822,
+        "execution_admitted": 251.769,
+        "guest_main": 251.626,
+        "instantiated": 251.623,
+        "prep_complete": 273.26,
+        "prewarm_admitted": 241.023,
+        "ready": 273.87,
+        "received": 83.799,
+        "task_start": 241.022
+      },
+      "spread_added_ms": {
+        "execution_admitted_to_prep_complete": 21.490999999999985,
+        "guest_main_to_execution_admitted": 0.14300000000000068,
+        "instantiated_to_guest_main": 0.0030000000000143245,
+        "prep_complete_to_ready": 0.6100000000000136,
+        "prewarm_admitted_to_instantiated": 10.599999999999994,
+        "ready_to_dispatch": 1.9519999999999982,
+        "received_to_task_start": 157.22299999999998,
+        "task_start_to_prewarm_admitted": 0.0010000000000047748
+      }
+    }
+  }
+}
