@@ -66,7 +66,8 @@
       "roundtrip_records": [
         "process spawn to Process::run first poll",
         "get_component send to response received",
-        "fetch_manifest send to response received"
+        "fetch_manifest send to response received",
+        "Session::send await duration, message kind, capacity before send"
       ],
       "storage": "fixed-capacity in-memory queues, serialized by a post-wall query"
     }
@@ -99,6 +100,12 @@
     "R1_amplifier_weakened": "tail releases are scattered independently",
     "R2_common_cause_confirmed": "top-quartile Jaccard >=0.5 or Spearman rho >=0.6",
     "R2_distinct_mechanisms": "Jaccard <=0.25 and rho <=0.3",
+    "S1_arithmetic_acquitted": "measured-wall WireServerMessage traffic <500",
+    "S1_confirmed": "total launch-window Session::send await time >=10% of launch-to-receipt span",
+    "S1_await_acquitted": "Session::send p99 <=50 us",
+    "S2_confirmed": "sleeping main workers during birth cluster in filesystem/inode/mkdir/rwsem wchans",
+    "S2_acquitted": "filesystem/inode-family wchans are absent from top sleeping-worker wchans",
+    "S2_tail_only": "existing ProcessCtx/Store p99 is below 1 ms",
     "offcpu_escalation": "only if A median device envelope >=180 ms and sleeping-worker anomaly exists"
   },
   "predictions": {
@@ -119,13 +126,17 @@
     "D": {
       "get_component_p90_ms": 10,
       "manifest_p90_ms": 10,
-      "whole_delta_vs_A_fraction": 0
+      "whole_delta_vs_A_fraction": 0,
+      "measured_wall_wire_messages": 512,
+      "session_send_p99_us": 20
     }
   },
   "discipline": {
     "same_binary_sha_all_arms": true,
     "no_fire_timing_fix": true,
     "no_program_service_bypass": true,
+    "no_outbox_resize": true,
+    "no_fs_path_change": true,
     "no_design_proposals": true,
     "hard_stop": [
       "first-output SHA differs from 66fdcecbbed100f1",
