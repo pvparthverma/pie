@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "written_before_arms": true,
+  "shape": "depth2, 256 requests, concurrency0, 128 output tokens",
+  "arms": {
+    "worker_threads": [16, 32, 64, 128],
+    "prewarm_width": [16, 32, 64, 128],
+    "repetitions": 3
+  },
+  "predictions": {
+    "workers_16_32": "receipt-to-task spread remains >=80 ms; increasing prewarm above 32 changes first-ready span by <10%.",
+    "workers_64_prewarm_16_32": "task spread falls, task-to-prewarm becomes the largest line; widening 16->32 reduces ready span >=15%.",
+    "workers_64_prewarm_64": "near production knee; prewarm occupancy reaches limit transiently and service p90 begins rising.",
+    "workers_128_prewarm_16_32": "runtime task queue is small but permit queue dominates.",
+    "workers_128_prewarm_64_128": "guest-to-admission and admission-to-prep spreads rise >=50 ms from herd service inflation; throughput falls.",
+    "global_optimum": "workers 32-64 and prewarm 32-64; no corner with both axes maximal wins."
+  },
+  "decision_rules": {
+    "runtime_queue_owned": "receipt-to-task is the largest positive spread line in all prewarm widths at a worker setting.",
+    "conveyor_width_owned": "task-to-prewarm is largest and widening prewarm cuts first-ready spread >=15% without increasing downstream spread >=20 ms.",
+    "herd_owned": "widening cuts permit spread but increases guest-to-admission plus admission-to-prep by >=50 ms or service time by >=2x.",
+    "service_limited": "Little-law average concurrency remains <70% of configured width while first-ready span does not improve.",
+    "promotion": "Cell medians use n=3; ties within 3% throughput are decided by smaller ready span and lower p99 service."
+  },
+  "discipline": {
+    "experiment_env": "PIE_EXPERIMENT_MAX_PREWARM_PROCESSES",
+    "production_default": 64,
+    "experiment_reverted_after": true,
+    "no_default_change": true
+  }
+}
