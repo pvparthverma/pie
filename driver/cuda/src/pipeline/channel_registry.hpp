@@ -152,7 +152,7 @@ class DeviceChannelRegistry {
         // register+bind control occupies the scheduler thread ~3 ms per
         // join and the bind FFI itself is 0.05 ms — these sections name
         // the payer inside the per-channel registration.
-        const bool reg_timing = fire_timing::enabled();
+        const bool reg_timing = fire_timing::full();
         const auto reg_t0 = reg_timing ? fire_timing::Clock::now()
                                        : fire_timing::Clock::time_point{};
         // Same ring geometry init_slot derives — computed here so the slot

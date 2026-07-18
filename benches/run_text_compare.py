@@ -191,14 +191,20 @@ def extract_fire_timing(
         )
     )
     events = Counter(str(record.get("event")) for record in records)
-    required = (
+    compact_ledger = any(
+        record.get("event") == "scheduler_wave"
+        and isinstance(record.get("token_instance_ids"), list)
+        for record in records
+    )
+    required = [
         "process_instantiated",
         "forward_pass_bound",
         "scheduler_wave",
         "scheduler_fire",
-        "cuda_submit",
         "cuda_settled",
-    )
+    ]
+    if not compact_ledger:
+        required.append("cuda_submit")
     missing_events = [event for event in required if events[event] == 0]
     if missing_events:
         raise RuntimeError(
@@ -247,7 +253,9 @@ def extract_fire_timing(
                 if isinstance(value, (int, float)):
                     stage_values.setdefault(field, []).append(float(value))
 
-    wave_events = ("scheduler_wave", "cuda_submit", "cuda_settled")
+    wave_events = ["scheduler_wave", "cuda_settled"]
+    if events["cuda_submit"]:
+        wave_events.append("cuda_submit")
     wave_records: dict[str, dict[int, dict[str, Any]]] = {}
     for event in wave_events:
         selected = [
@@ -267,7 +275,7 @@ def extract_fire_timing(
         if record.get("cuda_submitted", True)
     }
     correlation = {}
-    for event in ("cuda_submit", "cuda_settled"):
+    for event in wave_events[1:]:
         event_waves = set(wave_records[event])
         missing = cuda_scheduler_waves - event_waves
         extra = event_waves - cuda_scheduler_waves
@@ -323,7 +331,7 @@ def extract_fire_timing(
             raise RuntimeError(
                 f"scheduler fire membership does not match wave {wave_id}"
             )
-        for event in ("cuda_submit", "cuda_settled"):
+        for event in wave_events[1:]:
             if not scheduler_wave.get("cuda_submitted", True):
                 continue
             cuda_wave = wave_records[event][wave_id]
@@ -659,7 +667,6 @@ def common_arguments(args: argparse.Namespace) -> list[str]:
         args.cpu_affinity,
         "--ignore-eos" if args.ignore_eos else "--no-ignore-eos",
         "--unique-prompts" if args.unique_prompts else "--no-unique-prompts",
-        *(["--report-arrivals"] if args.collect_client_timing else []),
     ]
 
 
@@ -819,6 +826,7 @@ def main() -> None:
     engine_args = {
         "vllm": [
             *common,
+            *(["--report-arrivals"] if args.collect_client_timing else []),
             prefix_flag,
             "--max-num-batched-tokens",
             str(args.vllm_max_num_batched_tokens),
@@ -831,6 +839,7 @@ def main() -> None:
             "cuda_native",
             "--inferlet-dir",
             str(Path(args.inferlet_dir).resolve()),
+            *(["--report-wall-clock"] if args.collect_client_timing else []),
         ]
     try:
         configured_pythons = {

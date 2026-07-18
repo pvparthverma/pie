@@ -193,6 +193,7 @@ struct WaveTimingState {
 
 #[derive(Clone, Copy, Debug)]
 struct FireTimingSnapshot {
+    outcome_index: usize,
     logical_fire_id: u64,
     instance_id: u64,
     process_id: Option<ProcessId>,
@@ -238,7 +239,8 @@ impl PendingRequest {
             // (SchedulerItem::Launch arm) — constructed requests outside the
             // worker cannot see the policy; 0 matches a never-left pipeline.
             quorum_generation: 0,
-            timing: super::fire_timing_enabled().then(FireTimingState::new),
+            timing: super::fire_timing_request_enabled(pipeline_id)
+                .then(FireTimingState::new),
         }
     }
 
@@ -816,7 +818,7 @@ impl DriverLane {
                     }));
                 }
                 LaneRequest::Control { token, item } => {
-                    let control_timing = super::fire_timing_enabled()
+                    let control_timing = super::fire_timing_full()
                         .then(|| (BatchScheduler::item_kind(&item), super::fire_timing_now_us()));
                     let commit = Self::execute_control(&mut driver, &mut channels, item);
                     if let Some((kind, started_us)) = control_timing {
@@ -1739,7 +1741,6 @@ impl BatchScheduler {
         let mut in_flight_launches = VecDeque::new();
         let mut in_flight_control = None;
         let mut active_preparations = HashSet::new();
-        let mut timing_first_fires = HashSet::new();
         let mut stopping = false;
         // The wait-for-all-active-pipelines fire rule (overview §7.2): one
         // instance per driver thread, mirroring `instances`/`channels` above.
@@ -1810,7 +1811,6 @@ impl BatchScheduler {
                 &mut pending,
                 &stats,
                 &mut policy,
-                &mut timing_first_fires,
                 stopping,
             );
             progress |= Self::retire_ready_control(
@@ -3854,7 +3854,6 @@ impl BatchScheduler {
         pending: &mut VecDeque<QueuedItem>,
         stats: &Arc<SchedulerStats>,
         policy: &mut quorum::WaitAllPolicy,
-        timing_first_fires: &mut HashSet<ProcessId>,
         stopping: bool,
     ) -> bool {
         let mut progress = false;
@@ -3904,7 +3903,7 @@ impl BatchScheduler {
                         retired.batch_size,
                         retired.total_tokens,
                         policy.untracked_ready_count(),
-                        timing_first_fires,
+                        &[],
                     );
                 }
                 let message = format!("direct launch rejected: {message}");
@@ -3922,10 +3921,14 @@ impl BatchScheduler {
                     }
                     let mut retries = Vec::new();
                     let mut outcomes = Vec::with_capacity(retired.requests.len());
+                    let mut token_instance_ids = Vec::new();
                     for mut request in retired.requests {
                         match request.completion.resolve_from_terminal() {
                             Ok(WorkItemAttemptOutcome::Committed) => {
                                 outcomes.push("committed");
+                                if !request.request.sampling_indices.is_empty() {
+                                    token_instance_ids.push(request.instance_id);
+                                }
                             }
                             Ok(WorkItemAttemptOutcome::Failed) => {
                                 outcomes.push("failed");
@@ -4042,7 +4045,7 @@ impl BatchScheduler {
                             retired.batch_size,
                             retired.total_tokens,
                             policy.untracked_ready_count(),
-                            timing_first_fires,
+                            &token_instance_ids,
                         );
                     }
                     stats::record_fire_stats(
@@ -4068,7 +4071,7 @@ impl BatchScheduler {
                             retired.batch_size,
                             retired.total_tokens,
                             policy.untracked_ready_count(),
-                            timing_first_fires,
+                            &[],
                         );
                     }
                     tracing::warn!(?err, "direct launch completion closed before callback");
@@ -4090,8 +4093,10 @@ impl BatchScheduler {
     fn fire_timing_snapshots(requests: &[PendingRequest]) -> Vec<FireTimingSnapshot> {
         requests
             .iter()
-            .filter_map(|request| {
+            .enumerate()
+            .filter_map(|(outcome_index, request)| {
                 request.timing.map(|timing| FireTimingSnapshot {
+                    outcome_index,
                     logical_fire_id: request.logical_fire_id,
                     instance_id: request.instance_id,
                     process_id: request.pipeline_id,
@@ -4114,11 +4119,8 @@ impl BatchScheduler {
         batch_size: u64,
         total_tokens: usize,
         untracked_ready: usize,
-        timing_first_fires: &mut HashSet<ProcessId>,
+        token_instance_ids: &[u64],
     ) {
-        if requests.is_empty() {
-            return;
-        }
         let committed = outcomes
             .iter()
             .filter(|&&outcome| outcome == "committed")
@@ -4128,14 +4130,14 @@ impl BatchScheduler {
             .filter(|&&outcome| outcome == "retry")
             .count();
         let failed = outcomes.len().saturating_sub(committed + retried);
-        let record = serde_json::json!({
+        let mut record = serde_json::json!({
             "schema": 1,
             "source": "scheduler",
             "event": "scheduler_wave",
             "wave_id": timing.wave_id,
             "membership_hash": timing.membership_hash,
             "cuda_submitted": cuda_submitted,
-            "fire_count": requests.len(),
+            "fire_count": batch_size,
             "batch_size": batch_size,
             "tokens": total_tokens,
             "committed": committed,
@@ -4160,19 +4162,16 @@ impl BatchScheduler {
             // the gather (a monotonic climb here is the close-leave leak).
             "untracked_ready": untracked_ready,
         });
+        if super::ledger_timing_enabled() {
+            record["token_instance_ids"] =
+                serde_json::json!(token_instance_ids);
+        }
         super::fire_timing_write(&record);
-        for (index, request) in requests.iter().enumerate() {
-            let outcome = outcomes.get(index).copied().unwrap_or("unknown");
-            if !super::fire_timing_full()
-                && !(
-                    outcome == "committed"
-                        && request
-                            .process_id
-                            .is_some_and(|pid| timing_first_fires.insert(pid))
-                )
-            {
-                continue;
-            }
+        for request in requests {
+            let outcome = outcomes
+                .get(request.outcome_index)
+                .copied()
+                .unwrap_or("unknown");
             let fire = request.timing;
             super::fire_timing_write(&serde_json::json!({
                 "schema": 1,

@@ -32,6 +32,7 @@ class RequestTrace:
     arrivals_s: tuple[float, ...]
     return_s: float
     arrival_monotonic_ns: tuple[int, ...] | None = None
+    engine_vantage: bool = False
 
     @property
     def active_start_s(self) -> float:
@@ -59,6 +60,79 @@ def read_request_traces(run: dict[str, Any]) -> list[RequestTrace]:
     epoch_monotonic_ns = payload["summary"]["config"].get(
         "client timing epoch monotonic ns"
     )
+    if run["engine"] == "pie" and all(
+        request.get("token_arrival_s") is None
+        for request in payload["requests"]
+    ):
+        if not isinstance(epoch_monotonic_ns, int):
+            raise RuntimeError(
+                f"{run['result']}: Pie engine occupancy lacks a wall epoch"
+            )
+        records = timing_records(Path(run["fire_timing"]["artifact"]))
+        settled = {
+            int(record["wave_id"]): int(record["settled_monotonic_ns"])
+            for record in records
+            if record.get("event") == "cuda_settled"
+            and isinstance(record.get("settled_monotonic_ns"), int)
+        }
+        instance_process = {
+            int(record["instance_id"]): str(record["process_id"])
+            for record in records
+            if record.get("event") == "forward_pass_bound"
+            and isinstance(record.get("instance_id"), int)
+            and isinstance(record.get("process_id"), str)
+        }
+        by_process: dict[str, list[int]] = defaultdict(list)
+        for record in records:
+            if record.get("event") != "scheduler_wave":
+                continue
+            wave_id = int(record["wave_id"])
+            settled_ns = settled.get(wave_id)
+            if settled_ns is None:
+                raise RuntimeError(
+                    f"{run['result']}: wave {wave_id} lacks settlement"
+                )
+            instance_ids = record.get("token_instance_ids")
+            if not isinstance(instance_ids, list):
+                raise RuntimeError(
+                    f"{run['result']}: wave {wave_id} lacks composition"
+                )
+            for instance_id in instance_ids:
+                if not isinstance(instance_id, int):
+                    raise RuntimeError(
+                        f"{run['result']}: wave {wave_id} has invalid instance id"
+                    )
+                process_id = instance_process.get(instance_id)
+                if process_id is None:
+                    raise RuntimeError(
+                        f"{run['result']}: instance {instance_id} lacks a process"
+                    )
+                by_process[process_id].append(settled_ns)
+        traces = []
+        for index, request in enumerate(payload["requests"]):
+            process_id = request.get("process_id")
+            output_tokens = int(request["output_tokens"])
+            arrivals_ns = by_process.get(str(process_id), [])
+            if len(arrivals_ns) != output_tokens:
+                raise RuntimeError(
+                    f"{run['result']}: process {process_id} has "
+                    f"{len(arrivals_ns)} engine tokens, expected {output_tokens}"
+                )
+            traces.append(
+                RequestTrace(
+                    process_id=str(process_id),
+                    send_s=0.0,
+                    arrivals_s=tuple(
+                        (value - epoch_monotonic_ns) / 1_000_000_000.0
+                        for value in arrivals_ns
+                    ),
+                    return_s=wall_s,
+                    arrival_monotonic_ns=tuple(arrivals_ns),
+                    engine_vantage=True,
+                )
+            )
+        return traces
+
     traces = []
     for index, request in enumerate(payload["requests"]):
         arrivals = request.get("token_arrival_s")
@@ -125,6 +199,7 @@ def read_request_traces(run: dict[str, Any]) -> list[RequestTrace]:
                     if isinstance(arrival_monotonic_ns, list)
                     else None
                 ),
+                engine_vantage=False,
             )
         )
     expected = int(payload["summary"]["requests"])
@@ -256,6 +331,61 @@ def write_csv(path: Path, fieldnames: list[str], rows: Iterable[dict[str, Any]])
         writer.writerows(rows)
 
 
+def start_finish_scatter(
+    traces: list[RequestTrace],
+    output: Path,
+) -> dict[str, Any]:
+    first_floor = min(trace.active_start_s for trace in traces)
+    last_floor = min(trace.active_end_s for trace in traces)
+    rows = [
+        {
+            "process_id": trace.process_id,
+            "start_delay_s": trace.active_start_s - first_floor,
+            "finish_delay_s": trace.active_end_s - last_floor,
+        }
+        for trace in traces
+    ]
+    xs = [float(row["start_delay_s"]) for row in rows]
+    ys = [float(row["finish_delay_s"]) for row in rows]
+    x_mean = statistics.fmean(xs)
+    y_mean = statistics.fmean(ys)
+    x_var = sum((value - x_mean) ** 2 for value in xs)
+    slope = (
+        sum(
+            (x - x_mean) * (y - y_mean)
+            for x, y in zip(xs, ys)
+        )
+        / x_var
+        if x_var
+        else 0.0
+    )
+    intercept = y_mean - slope * x_mean
+    residuals = [
+        y - (intercept + slope * x)
+        for x, y in zip(xs, ys)
+    ]
+    y_var = sum((value - y_mean) ** 2 for value in ys)
+    r_squared = (
+        1.0 - sum(value * value for value in residuals) / y_var
+        if y_var
+        else 1.0
+    )
+    excess = [y - x for x, y in zip(xs, ys)]
+    write_csv(
+        output,
+        ["process_id", "start_delay_s", "finish_delay_s"],
+        rows,
+    )
+    return {
+        "csv": str(output),
+        "slope": slope,
+        "intercept_s": intercept,
+        "r_squared": r_squared,
+        "median_finish_minus_start_delay_s": median(excess),
+        "max_finish_minus_start_delay_s": max(excess),
+    }
+
+
 def summarize_run(
     run: dict[str, Any], output_dir: Path
 ) -> tuple[dict[str, Any], list[RequestTrace]]:
@@ -269,6 +399,10 @@ def summarize_run(
         occupancy_path,
         ["t_s", "occupancy", "starts", "departures"],
         rows,
+    )
+    scatter = start_finish_scatter(
+        traces,
+        output_dir / f"{stem}.start-finish.csv",
     )
     n5_lane_s = active_lane_seconds(traces, n5)
     n5_tokens = token_count(traces, n5)
@@ -319,6 +453,7 @@ def summarize_run(
                 "per_lane_tok_per_s": per_lane_rate,
                 "aggregate_tok_per_s": per_lane_rate * len(traces),
             },
+            "start_finish": scatter,
             "windows": window_rows,
         },
         traces,
@@ -489,8 +624,9 @@ def analyze_pie_states(
             )
         points = [
             ("campaign_start", 0.0),
-            ("client_send", trace.send_s),
         ]
+        if not trace.engine_vantage:
+            points.append(("client_send", trace.send_s))
         if spawned is not None:
             points.append(("process_received", client_s(spawned["spawned_us"])))
         points.extend(
@@ -518,7 +654,12 @@ def analyze_pie_states(
                 ),
             ]
         )
-        points.append(("client_first_token", trace.active_start_s))
+        points.append(
+            (
+                "first_token" if trace.engine_vantage else "client_first_token",
+                trace.active_start_s,
+            )
+        )
         for (left_name, left), (right_name, right) in zip(points, points[1:]):
             if right < left:
                 raise RuntimeError(
@@ -583,6 +724,7 @@ def analyze_pie_states(
         "first_ready",
         "first_wave_dispatch",
         "first_driver_settled",
+        "first_token",
         "client_first_token",
     ]
     write_csv(
@@ -617,9 +759,14 @@ def analyze_pie_states(
             "outside",
         )
         demotions[f"{window_name}_events"] += 1
-        demotions[f"{window_name}_pipelines"] += sum(
-            detail.get("demoted") is True
-            for detail in record.get("missing", [])
+        demotions[f"{window_name}_pipelines"] += int(
+            record.get(
+                "demoted_count",
+                sum(
+                    detail.get("demoted") is True
+                    for detail in record.get("missing", [])
+                ),
+            )
         )
     measured_spawns = [
         int(record["spawned_us"])
@@ -737,6 +884,19 @@ def aggregate_engine(
             float(summary["n5_steady"]["per_lane_tok_per_s"])
             for summary, _traces in selected
         ),
+        "start_finish": {
+            key: median(
+                float(summary["start_finish"][key])
+                for summary, _traces in selected
+            )
+            for key in (
+                "slope",
+                "intercept_s",
+                "r_squared",
+                "median_finish_minus_start_delay_s",
+                "max_finish_minus_start_delay_s",
+            )
+        },
         "windows": windows,
     }
 
@@ -809,6 +969,17 @@ def steady_wave_run(
         if record.get("event") == "cuda_submit"
         and int(record["wave_id"]) in selected_wave_ids
     ]
+    if not waves or not periods_us:
+        return {
+            "waves": len(waves),
+            "mean_batch": 0.0,
+            "median_batch": 0.0,
+            "mean_period_us": 0.0,
+            "median_period_us": 0.0,
+            "mean_active_pipelines": 0.0,
+            "mean_missing_pipelines": 0.0,
+            "host_stage_median_us": {},
+        }
     stage_fields = (
         "host_total_us",
         "begin_pull_validate_us",

@@ -17,13 +17,18 @@ namespace pie_cuda_driver::fire_timing {
 
 using Clock = std::chrono::steady_clock;
 
-inline bool enabled() {
+inline bool full() {
     static const bool value = [] {
         const char* setting = std::getenv("PIE_FIRE_TIMING");
-        if (setting != nullptr && setting[0] != '\0' && setting[0] != '0') {
-            return true;
-        }
-        setting = std::getenv("PIE_LEDGER_TIMING");
+        return setting != nullptr && setting[0] != '\0' && setting[0] != '0';
+    }();
+    return value;
+}
+
+inline bool enabled() {
+    static const bool value = [] {
+        if (full()) return true;
+        const char* setting = std::getenv("PIE_LEDGER_TIMING");
         return setting != nullptr && setting[0] != '\0' && setting[0] != '0';
     }();
     return value;

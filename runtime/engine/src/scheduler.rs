@@ -226,6 +226,26 @@ pub(crate) fn fire_timing_enabled() -> bool {
     fire_timing_full() || ledger_timing_enabled()
 }
 
+pub(crate) fn fire_timing_request_enabled(
+    pipeline_id: Option<crate::inferlet::process::ProcessId>,
+) -> bool {
+    if fire_timing_full() {
+        return true;
+    }
+    if !ledger_timing_enabled() {
+        return false;
+    }
+    static CLAIMED: OnceLock<Mutex<std::collections::HashSet<uuid::Uuid>>> =
+        OnceLock::new();
+    pipeline_id.is_some_and(|pipeline_id| {
+        CLAIMED
+            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap()
+            .insert(pipeline_id)
+    })
+}
+
 /// Host `CLOCK_MONOTONIC` timestamp used by scheduler timing records and the
 /// opt-in guest/client ledger clock.
 /// Callers guard this with [`fire_timing_enabled`] so disabled builds do not

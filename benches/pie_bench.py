@@ -576,6 +576,7 @@ async def run(args: argparse.Namespace):
                 (send_monotonic_ns - measured_epoch_monotonic_ns)
                 / 1_000_000_000.0
                 if measured_epoch_monotonic_ns is not None
+                and (args.report_timing or args.report_arrivals)
                 else None
             )
             try:
@@ -610,6 +611,7 @@ async def run(args: argparse.Namespace):
                             )
                             / 1_000_000_000.0
                             if measured_epoch_monotonic_ns is not None
+                            and (args.report_timing or args.report_arrivals)
                             else None
                         )
                         continue
@@ -844,7 +846,11 @@ async def run(args: argparse.Namespace):
             profiler_task = asyncio.create_task(capture_profiler_window())
         else:
             cuda_profiler_start(args.cuda_profiler_capture)
-        if args.report_timing or args.report_arrivals:
+        if (
+            args.report_timing
+            or args.report_arrivals
+            or args.report_wall_clock
+        ):
             measured_epoch_unix_s = time.time()
             measured_epoch_monotonic_ns = time.clock_gettime_ns(
                 time.CLOCK_MONOTONIC
@@ -1068,7 +1074,11 @@ async def run(args: argparse.Namespace):
                         measured_epoch_monotonic_ns
                     ),
                 }
-                if args.report_timing or args.report_arrivals
+                if (
+                    args.report_timing
+                    or args.report_arrivals
+                    or args.report_wall_clock
+                )
                 else {}
             ),
             "cpu affinity": cpu_affinity,
@@ -1138,6 +1148,12 @@ def build_parser() -> argparse.ArgumentParser:
             help="Collect per-token guest-drain timestamps from the shared "
             "host monotonic clock without sending a live first-token client "
             "message. Intended for non-perturbing occupancy reconstruction.",
+        )
+        sp.add_argument(
+            "--report-wall-clock",
+            action="store_true",
+            help="Record only the measured wall's shared monotonic epoch; "
+            "adds no per-request or per-token client timing.",
         )
         sp.add_argument(
             "--pretokenized-prompts",

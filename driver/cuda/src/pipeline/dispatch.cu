@@ -2642,7 +2642,7 @@ int Dispatch::bind_instance(std::uint64_t instance_id,
     // Stage timing (diagnostic, `PIE_FIRE_TIMING`): the engine-side bind
     // breakdown shows `driver_bind_us` — this whole call — at p50 5.7 ms /
     // p90 11 ms under load; the sections below name the payer inside.
-    const bool bind_timing = fire_timing::enabled();
+    const bool bind_timing = fire_timing::full();
     const auto bind_t0 = bind_timing ? fire_timing::Clock::now()
                                      : fire_timing::Clock::time_point{};
     auto bind_mark = bind_t0;
@@ -3467,7 +3467,7 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     const pie_native::LaunchView& view,
     cudaStream_t stream) {
     drain_reaped_instances(*impl_);
-    const bool prologue_timing = fire_timing::enabled();
+    const bool prologue_timing = fire_timing::full();
     const auto prologue_mark = prologue_timing
         ? fire_timing::Clock::now()
         : fire_timing::Clock::time_point{};

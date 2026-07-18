@@ -837,7 +837,7 @@ pub async fn submit_pass<C: FireContext>(
                     }
                 }
             }
-            if crate::scheduler::fire_timing_enabled() {
+            if crate::scheduler::fire_timing_full() {
                 crate::scheduler::fire_timing_write(&serde_json::json!({
                     "schema": 1,
                     "source": "runtime",

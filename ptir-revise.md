@@ -3694,3 +3694,77 @@ Gate-1 conservation: 36,600 - 23,388 = **13,211.84 tok/s** =
 (33,273 vs current vLLM 27,274, flagged, no lever) + 3,327 gate margin,
 zero residual. Full machine-readable ledger:
 `profiling-artifacts/n7-gap-ledger/headline-definitive-20260718T0210Z/ledger/final-ledger.json`.
+
+### Operator correction + Iteration 80 — production-shape engine ledger ACCEPTED
+
+Iteration 79 is explicitly **VOID**, not silently revised: it used 256 output
+tokens instead of the production 256-request × 128-output shape and sourced
+Pie token occupancy through a guest/client path. Its 23.4k/27.3k absolute
+rates were instrumentation/shape artifacts.
+
+The replacement Pie vantage contains no per-token client traffic. One compact
+`scheduler_wave` record carries integer instance membership; CUDA callback
+settlement stamps place its token availability. The client contributes only
+the wall epoch/endpoints. Compact mode timestamps one detailed fire/process,
+not all 32,768 fires. Production perturbation pairs, same binary within arms:
+
+| engine | off | on | delta |
+|---|---:|---:|---:|
+| Pie offline vs engine ledger | 26,684 | 26,823 | +0.52% |
+| vLLM offline vs streaming curve | 33,269 | 33,134 | -0.40% |
+
+Both pass; vLLM offline reproduces the standing 33,273 anchor.
+
+Definitive n=3 medians (`production-headline-20260718T0241Z`):
+
+| | Pie | vLLM |
+|---|---:|---:|
+| whole | **26,491** | **32,991** tok/s |
+| N5 steady | **33,337** | **36,729** tok/s |
+| first sustained full width | 249.4 | 101.9 ms |
+| drain | 278.9 | 30.3 ms |
+
+The exact current whole gap is **6,500.52 tok/s = 3,391.56 steady +
+3,108.95 net entry/drain + 0 residual**. Gate-1 is 10,109.03 away:
+6,500.52 current gap + 281.52 current-vLLM→anchor + 3,327 margin.
+
+Layer 2 survives at production rate. Median Pie ramp lane-seconds:
+campaign→engine receipt 6.06; receipt→task 2.60; **conveyor/prewarm 8.26;
+instantiation 6.65**; execution-admitted→first fire 3.16; prep queue 0.427;
+**prep work 0.0026**; ready→dispatch 0.811; dispatch→token 1.347.
+Residual is zero. Prep contention is dead. N2 + this ledger converge:
+14.91 lane-s sits in conveyor+instantiation, but N2 proved deleting it loses
+3/3 because the barrier absorbs faster entrants. This sizes N6; it does not
+re-open N2 or justify conveyor widening.
+
+Entry is mostly—but not purely—the drain's mirror. Extra Pie-vLLM occupancy
+deficit is 12.09 ramp + 22.20 drain lane-s = **4,919 tokens (15.0% of the
+run)**, matching the provisional 4.7–5.3k prediction. Per-lane start/finish
+scatter: slope **0.856**, R² **0.813**; entry order explains 81% of finish
+spread, while finish delay exceeds start delay by **58.4 ms median**. That
+excess is a real uneven-service/drain line. Median demotions ramp/steady/drain
+= 104/0/47. Client wall minus engine span = 2.47 ms (0.21%).
+
+Production Layer 3 (0.5 s steady-only Nsight slice, 102 graphs; profiled
+period within 1.22% of unprofiled) applied to Pie's unprofiled 5.477 ms wave:
+
+| slice | µs | period | queued lever |
+|---|---:|---:|---|
+| forward graph | 4,745.5 | 86.64% | none |
+| **exposed transition idle** | **468.0** | **8.54%** | N3 |
+| epilogue/argmax/emission | 119.6 | 2.18% | argmax |
+| settle/commit/publish | 86.7 | 1.58% | settle_prep |
+| pull_validate | 20.0 | 0.36% | none |
+| compose | 7.3 | 0.13% | compose ruling already fixed |
+| readiness/other | 7.3 | 0.13% | none |
+
+Residual 23.1 µs = 0.42%. Lever upper bounds: **N3 +3,114 tok/s**,
+argmax +744, settle_prep +536 (dead under 2%). At steady Pie dispatches
+181.38 rows every 5.477 ms while 210.43 pipelines are active and 41.61 are
+missing; vLLM emits 128 rows every 3.477 ms. The definite two-axis reason for
+the whole gap is therefore exactly the standing ordering: **N3's exposed
+short-wave transition (steady) + N6's barrier absorption of late entry
+(ramp/drain)**. The remaining 58 ms drain excess is the only unowned line.
+
+Machine-readable accepted ledger:
+`profiling-artifacts/n7-gap-ledger/production-headline-20260718T0241Z/ledger/final-ledger.json`.

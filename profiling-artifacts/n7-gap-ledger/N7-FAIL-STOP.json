@@ -41,8 +41,8 @@
     "N3 construction"
   ],
   "resolution": {
-    "iteration": 79,
+    "iteration": 80,
     "mechanism": "The scheduler native timestamp was a late observation, not the causal availability edge. A shared CLOCK_MONOTONIC CUDA callback stamp removed all negative slices.",
-    "accepted_ledger": "headline-definitive-20260718T0210Z/ledger/final-ledger.json"
+    "accepted_ledger": "production-headline-20260718T0241Z/ledger/final-ledger.json"
   }
 }

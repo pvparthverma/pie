@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "status": "accepted",
+  "status": "void-wrong-output-shape-and-client-vantage",
   "mechanism": "Pie wave fragmentation: a median 229.43 active pipelines have 57.29 missing at fire, yielding 169.32 rows per 7.149 ms wave. The ragged waves increase time per token and smear departures into a long drain.",
   "headline_tok_per_s": {
     "pie_whole": 23388.164792481235,
@@ -91,6 +91,7 @@
     "comparison": "../comparison.json",
     "coarse_ledger": "gap-ledger.json",
     "nsys_analysis": "../../nsys-exact/device-slices.json",
-    "nsys_note": "Nsight increased Pie all-graph cycle from 7.149 to 7.527 ms; only the device-slice proportions were applied to the unprofiled period."
+    "nsys_note": "Nsight increased Pie all-graph cycle from 7.149 to 7.527 ms; only the device-slice proportions were applied to the unprofiled period.",
+    "superseded_by": "../../../production-headline-20260718T0241Z/ledger/final-ledger.json"
   }
 }

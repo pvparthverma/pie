@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "shape": "256 requests, concurrency 0, 128 output tokens",
+  "pie": {
+    "engine_sha256": "dfffd4d20e2dc824b4725a7edbd968781d78939ee2746d02b00ecc55555b215a",
+    "offline_tok_per_s": 26683.519737136074,
+    "engine_timing_tok_per_s": 26823.08972282109,
+    "delta_fraction": 0.005230568795269175,
+    "accepted": true
+  },
+  "vllm": {
+    "offline_tok_per_s": 33268.70,
+    "streaming_tok_per_s": 33134.36,
+    "delta_fraction": -0.004038029739665161,
+    "accepted": true
+  },
+  "pipestatus": "All four direct-arm logs end in PIPESTATUS=0."
+}

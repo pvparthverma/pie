@@ -347,7 +347,7 @@ void handle_fire_batch(
     PieCompletion completion)
 {
     using clock = std::chrono::steady_clock;
-    const bool trace_fire_timing = fire_timing::enabled();
+    const bool trace_fire_timing = fire_timing::full();
     const auto t_entry = trace_fire_timing
         ? clock::now()
         : clock::time_point{};

@@ -628,6 +628,7 @@ impl WaitAllPolicy {
             return WaveDecision::Wait(remaining.min(Duration::from_micros(QUORUM_POLL_US)));
         }
         let mut any_demoted = false;
+        let mut demoted_count = 0usize;
         for pid in &missing {
             if submitted_pipelines.contains(pid) {
                 // Submission = presence (north-star item 1): this pipeline
@@ -663,6 +664,7 @@ impl WaitAllPolicy {
                     state.demoted = true;
                     state.straggler_grace = false;
                     any_demoted = true;
+                    demoted_count += 1;
                     if let Some(stats) = &self.stats {
                         use std::sync::atomic::Ordering::Relaxed;
                         stats.fire.quorum.straggler_demotions.fetch_add(1, Relaxed);
@@ -670,7 +672,7 @@ impl WaitAllPolicy {
                 }
             }
         }
-        if crate::scheduler::fire_timing_enabled() {
+        if crate::scheduler::fire_timing_full() {
             // Named absentees with their per-pid OUTCOME: "demoted" means
             // punished (excluded until next participation); false means
             // graced (credited backlog) or recently-active (idle-window
@@ -696,6 +698,17 @@ impl WaitAllPolicy {
                 "wave_age_us": age.as_micros() as u64,
                 "batch_size": current_batch_size,
                 "missing": detail,
+            }));
+        } else if crate::scheduler::ledger_timing_enabled() {
+            crate::scheduler::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "scheduler",
+                "event": "straggler_demotion",
+                "at_us": crate::scheduler::fire_timing_now_us(),
+                "wave_age_us": age.as_micros() as u64,
+                "batch_size": current_batch_size,
+                "missing_count": missing.len(),
+                "demoted_count": demoted_count,
             }));
         }
         // A patience-expired fire that punished NOBODY (every absentee is

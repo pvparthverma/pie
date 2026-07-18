@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "status": "accepted-production-shape",
+  "shape": {
+    "requests": 256,
+    "concurrency": 0,
+    "output_tokens_per_request": 128,
+    "total_output_tokens": 32768
+  },
+  "headline_tok_per_s": {
+    "pie_whole": 26490.96850871559,
+    "vllm_whole": 32991.48398247931,
+    "pie_n5_steady": 33337.23721453614,
+    "vllm_n5_steady": 36728.80052736954
+  },
+  "whole_gap_bridge_tok_per_s": {
+    "whole_gap": 6500.51547376372,
+    "steady_gap": 3391.563312833401,
+    "pie_edge_penalty": 6846.268705820548,
+    "vllm_edge_penalty": 3737.316544890229,
+    "net_entry_drain_gap": 3108.952160930319,
+    "residual": 0.0
+  },
+  "gate_1_bridge_tok_per_s": {
+    "gate_1": 36600.0,
+    "pie_whole": 26490.96850871559,
+    "gap": 10109.03149128441,
+    "same_session_engine_gap": 6500.51547376372,
+    "standing_anchor_minus_current_vllm": 281.5160175206902,
+    "gate_margin_over_anchor": 3327.0,
+    "residual": 0.0
+  },
+  "occupancy": {
+    "pie_full_width_s": 0.24944429,
+    "vllm_full_width_s": 0.101946727,
+    "pie_drain_s": 0.27885554399819157,
+    "vllm_drain_s": 0.030305901001568936,
+    "extra_ramp_deficit_lane_s": 12.086907078000003,
+    "extra_drain_deficit_lane_s": 22.196632724135412,
+    "ramp_token_equivalent": 1734.1312463309107,
+    "drain_token_equivalent": 3184.592561343956,
+    "entry_axis_token_equivalent": 4918.723807674867,
+    "entry_axis_fraction_of_run": 0.15010753807503867
+  },
+  "start_finish_scatter": {
+    "pie_slope": 0.855596954408779,
+    "pie_r_squared": 0.8133820513958213,
+    "pie_median_finish_minus_start_delay_ms": 58.37923250000002,
+    "verdict": "Entry delay explains most drain ordering, but the 58 ms median excess is a genuine drain/steady-service component."
+  },
+  "pie_ramp_state_median_lane_s": {
+    "campaign_start_to_process_received": 6.063400303999999,
+    "process_received_to_task_started": 2.5951570000000017,
+    "task_started_to_prewarm_admitted": 8.257116000000003,
+    "prewarm_admitted_to_instantiated": 6.653250000000004,
+    "guest_to_execution_admitted": 0.027407999999999766,
+    "execution_admitted_to_first_fire": 3.1632160000000007,
+    "first_fire_to_prep_start": 0.4267370000000005,
+    "prep_work": 0.0025929999999999872,
+    "prep_complete_to_ready": 0.029662999999999936,
+    "ready_to_dispatch": 0.8112900000000005,
+    "dispatch_to_token_available": 1.3465117669999997
+  },
+  "steady_wave": {
+    "pie": {
+      "mean_batch": 181.3804347826087,
+      "mean_period_us": 5477.450549450549,
+      "mean_active_pipelines": 210.42592592592592,
+      "mean_missing_pipelines": 41.608108108108105
+    },
+    "vllm": {
+      "mean_batch": 128.0,
+      "mean_period_us": 3476.772486725664
+    }
+  },
+  "pie_wave_period_us": {
+    "measured_unprofiled": 5477.450549450549,
+    "forward_graph_replay": 4745.471784070561,
+    "epilogue_argmax_emission": 119.55735350761623,
+    "settle_commit_publish": 86.72560662983796,
+    "pull_validate": 19.958267389722355,
+    "compose": 7.30206899826106,
+    "readiness_other": 7.347072614243411,
+    "exposed_transition_idle": 467.9950185737496,
+    "residual": 23.0933776665579,
+    "residual_fraction": 0.004216085855001456
+  },
+  "queued_lever_upper_bounds_tok_per_s": {
+    "N3_transition": 3114.4424485356376,
+    "argmax_epilogue": 743.8953538013064,
+    "settle_prep_publish": 536.3271455064458
+  },
+  "pie_demotions_median": {
+    "ramp": 104,
+    "steady": 0,
+    "drain": 47
+  },
+  "cross_checks": {
+    "layer_2_residual_fraction": 2.1134805095186112e-16,
+    "bridge_residual_tok_per_s": 0.0,
+    "wave_period_residual_fraction": 0.004216085855001456,
+    "client_wall_minus_engine_span_median_ms": 2.473947001448984,
+    "client_wall_minus_engine_fraction_median": 0.0020875370575053863,
+    "negative_slices": 0,
+    "perturbation": "../../production-perturbation2/summary.json"
+  },
+  "mechanisms": {
+    "steady": "Exposed inter-wave host transition plus ragged replenishment: 41.61 of 210.43 active pipelines are missing at fire.",
+    "entry": "Conveyor wait plus instantiation dominate engine-side first-token delay; N2 proved deleting them is absorbed by the barrier, sizing N6 rather than N2.",
+    "drain": "81.3% correlated with entry ordering; remaining median 58.4 ms excess is uneven steady service.",
+    "prep_contention": "Refuted: prep work is 0.0026 lane-s and queue-to-start is 0.4267 lane-s."
+  },
+  "provenance": {
+    "comparison": "../comparison.json",
+    "coarse_ledger": "gap-ledger.json",
+    "device_slices": "../../nsys-production/device-slices.json"
+  }
+}

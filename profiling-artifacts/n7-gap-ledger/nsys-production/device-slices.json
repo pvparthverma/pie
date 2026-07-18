@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "capture": {
+    "shape": "256 requests, concurrency 0, 128 output tokens",
+    "delay_s": 0.35,
+    "duration_s": 0.5,
+    "whole_run_capture": false
+  },
+  "scope": {
+    "global_pid": 287580306276352,
+    "device": 0,
+    "context": 1,
+    "stream": 7
+  },
+  "graphs": 102,
+  "unique_graphs": 34,
+  "graph_us": {
+    "median": 5264.979,
+    "mean": 4803.555852941176
+  },
+  "cycle_us": {
+    "median": 6056.68,
+    "mean": 5544.49396039604
+  },
+  "gap_busy_us": {
+    "median": 252.418,
+    "mean": 243.6490594059406
+  },
+  "gap_idle_us": {
+    "median": 84.896,
+    "mean": 473.7232277227723
+  },
+  "gap_kernel_mean_us": {
+    "ptir_fused_646a82ad9d7be35b_0": 74.10651485148514,
+    "ptir_fused_da9b12cae638f26c_0": 46.91420792079208,
+    "CUPTI_ACTIVITY_KIND_MEMCPY": 43.646762376237625,
+    "k_settle_host_channels_batch": 38.91545544554455,
+    "k_pull_validate_host_channels_batch": 20.202554455445544,
+    "compose_fixed_decode": 7.391445544554455,
+    "k_grouped_stage_readiness": 6.5701485148514855,
+    "k_commit_bump_batch": 5.224900990099011,
+    "k_graph_pad_rows": 0.866851485148515
+  },
+  "unprofiled_scaled_us": {
+    "wave_period": 5477.450549450549,
+    "forward_graph_replay": 4745.471784070561,
+    "epilogue_argmax_emission": 119.55735350761623,
+    "settle_commit_publish": 86.72560662983796,
+    "pull_validate": 19.958267389722355,
+    "compose": 7.30206899826106,
+    "readiness_other": 7.347072614243411,
+    "exposed_transition_idle": 467.9950185737496,
+    "residual": 23.0933776665579
+  },
+  "cross_check": {
+    "profiled_mean_cycle_us": 5544.49396039604,
+    "unprofiled_mean_cycle_us": 5477.450549450549,
+    "difference_fraction": 0.012239893421258863,
+    "usage": "Device-slice proportions are applied to the unprofiled period."
+  }
+}
