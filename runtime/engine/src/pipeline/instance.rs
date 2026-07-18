@@ -237,14 +237,13 @@ impl ForwardPass {
         Ok(())
     }
 
-    /// Idempotent synchronous native teardown: closes the bound driver
-    /// instance, detaches this pass's `instance_id` from every bound
-    /// `ChannelCell` it attached, and reclaims any outstanding
-    /// device-geometry page grants. Safe to call more than once — every step
-    /// is gated by `closed`, so a repeat call (explicit `drop` followed by
-    /// this type's `Drop`, or vice versa) is a pure no-op. Never panics and
-    /// never awaits: failures are logged, since teardown has no result
-    /// channel left to report to.
+    /// Idempotent ordered native teardown: enqueues the bound driver's close,
+    /// detaches this pass's `instance_id` from every bound `ChannelCell`, and
+    /// reclaims any outstanding device-geometry page grants. Safe to call more
+    /// than once — every step is gated by `closed`, so a repeat call (explicit
+    /// `drop` followed by this type's `Drop`, or vice versa) is a pure no-op.
+    /// Never panics and never awaits: scheduler-side failures are logged,
+    /// since teardown has no result channel left to report to.
     ///
     /// Callers MUST first confirm [`Self::can_close_native_on_drop`] (or
     /// have otherwise already drained the pass's fires FIFO, as
@@ -795,7 +794,7 @@ mod tests {
         /// shape `HostForwardPass::new` binds, built directly so the test
         /// can drop the resulting `ForwardPass` WITHOUT calling
         /// `HostForwardPass::drop`.
-        fn setup(
+        async fn setup(
             operation_log: Arc<Mutex<Vec<String>>>,
         ) -> (
             BatchScheduler,
@@ -830,8 +829,9 @@ mod tests {
                 1,
             );
 
-            let program_id =
-                crate::scheduler::register_program(driver_id, dummy_program()).unwrap();
+            let program_id = crate::scheduler::register_program(driver_id, dummy_program())
+                .await
+                .unwrap();
 
             let decls = [
                 chan(Shape::vector(1), DType::U32, HostRole::None, true),
@@ -874,6 +874,7 @@ mod tests {
                         extern_name: Vec::new(),
                     },
                 )
+                .await
                 .unwrap();
                 cell.lock().unwrap().attach_endpoint(endpoint).unwrap();
             }
@@ -889,9 +890,28 @@ mod tests {
                 channel_ids,
                 seed_values,
             )
+            .await
             .unwrap();
 
             (scheduler, bound, cells, instance_id)
+        }
+
+        async fn wait_for_operation(operation_log: &Arc<Mutex<Vec<String>>>, operation: &str) {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if operation_log
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .any(|entry| entry == operation)
+                    {
+                        return;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("scheduler operation must complete");
         }
 
         /// Assemble a `ForwardPass` exactly like `HostForwardPass::new`
@@ -930,10 +950,10 @@ mod tests {
             }
         }
 
-        #[test]
-        fn rs_rebind_is_in_place_and_preserves_pass_state() {
+        #[tokio::test(flavor = "current_thread")]
+        async fn rs_rebind_is_in_place_and_preserves_pass_state() {
             let operation_log = Arc::new(Mutex::new(Vec::new()));
-            let (_scheduler, bound, cells, _) = setup(operation_log);
+            let (_scheduler, bound, cells, _) = setup(operation_log).await;
             let mut pass = make_pass(bound, cells);
             pass.committed_tokens = 37;
             pass.fired_once = true;
@@ -957,10 +977,10 @@ mod tests {
             assert!(devgeo.has_mask);
         }
 
-        #[test]
-        fn rs_rebind_rejects_nonempty_fifo_without_mutation() {
+        #[tokio::test(flavor = "current_thread")]
+        async fn rs_rebind_rejects_nonempty_fifo_without_mutation() {
             let operation_log = Arc::new(Mutex::new(Vec::new()));
-            let (_scheduler, bound, cells, _) = setup(operation_log);
+            let (_scheduler, bound, cells, _) = setup(operation_log).await;
             let mut pass = make_pass(bound, cells);
             pass.rs_ws = vec![7];
             let fifo = Arc::new(Mutex::new(std::collections::VecDeque::from([
@@ -974,10 +994,10 @@ mod tests {
             fifo.lock().unwrap().clear();
         }
 
-        #[test]
-        fn drop_without_host_drop_closes_instance_and_detaches_channels() {
+        #[tokio::test(flavor = "current_thread")]
+        async fn drop_without_host_drop_closes_instance_and_detaches_channels() {
             let operation_log = Arc::new(Mutex::new(Vec::new()));
-            let (_scheduler, bound, cells, instance_id) = setup(operation_log.clone());
+            let (_scheduler, bound, cells, instance_id) = setup(operation_log.clone()).await;
             let pass = make_pass(bound, cells.clone());
 
             // Simulate a `ResourceTable`/`ProcessCtx` teardown dropping the
@@ -985,6 +1005,7 @@ mod tests {
             // drains the pending FIFO, then calls `close_native`) is never
             // invoked.
             drop(pass);
+            wait_for_operation(&operation_log, "close_instance").await;
 
             assert!(
                 operation_log
@@ -1018,15 +1039,16 @@ mod tests {
             }
         }
 
-        #[test]
-        fn explicit_close_native_is_idempotent_with_the_drop_fallback() {
+        #[tokio::test(flavor = "current_thread")]
+        async fn explicit_close_native_is_idempotent_with_the_drop_fallback() {
             let operation_log = Arc::new(Mutex::new(Vec::new()));
-            let (_scheduler, bound, cells, _instance_id) = setup(operation_log.clone());
+            let (_scheduler, bound, cells, _instance_id) = setup(operation_log.clone()).await;
             let mut pass = make_pass(bound, cells.clone());
 
             // The explicit path (what `HostForwardPass::drop` does after
             // draining the FIFO).
             pass.close_native();
+            wait_for_operation(&operation_log, "close_instance").await;
             let closes_after_explicit = operation_log
                 .lock()
                 .unwrap()
@@ -1052,10 +1074,10 @@ mod tests {
             );
         }
 
-        #[test]
-        fn can_close_native_on_drop_is_true_with_no_or_empty_fifo() {
+        #[tokio::test(flavor = "current_thread")]
+        async fn can_close_native_on_drop_is_true_with_no_or_empty_fifo() {
             let operation_log = Arc::new(Mutex::new(Vec::new()));
-            let (_scheduler, bound, cells, _instance_id) = setup(operation_log);
+            let (_scheduler, bound, cells, _instance_id) = setup(operation_log).await;
             let mut pass = make_pass(bound, cells);
 
             assert!(pass.fires.is_none());
@@ -1071,10 +1093,10 @@ mod tests {
             );
         }
 
-        #[test]
-        fn can_close_native_on_drop_is_false_with_a_pending_fifo_entry() {
+        #[tokio::test(flavor = "current_thread")]
+        async fn can_close_native_on_drop_is_false_with_a_pending_fifo_entry() {
             let operation_log = Arc::new(Mutex::new(Vec::new()));
-            let (_scheduler, bound, cells, _instance_id) = setup(operation_log);
+            let (_scheduler, bound, cells, _instance_id) = setup(operation_log).await;
             let mut pass = make_pass(bound, cells);
 
             let mut fifo = std::collections::VecDeque::new();
@@ -1096,10 +1118,10 @@ mod tests {
         /// premature page reuse. It must instead leave everything alone
         /// (log-and-skip), unlike the empty-FIFO fallback case which DOES
         /// run `close_native` (see `drop_without_host_drop_closes_instance_and_detaches_channels`).
-        #[test]
-        fn drop_with_pending_fifo_entry_skips_native_teardown() {
+        #[tokio::test(flavor = "current_thread")]
+        async fn drop_with_pending_fifo_entry_skips_native_teardown() {
             let operation_log = Arc::new(Mutex::new(Vec::new()));
-            let (_scheduler, bound, cells, instance_id) = setup(operation_log.clone());
+            let (_scheduler, bound, cells, instance_id) = setup(operation_log.clone()).await;
             let mut pass = make_pass(bound, cells.clone());
 
             let mut fifo = std::collections::VecDeque::new();

@@ -1072,7 +1072,7 @@ fn home_instance_closed(instance_id: u64) -> bool {
         .is_some_and(|state| state.closed)
 }
 
-fn surrogate(
+async fn surrogate(
     driver_id: usize,
     program: &Arc<RegisteredProgram>,
     home_instance_id: u64,
@@ -1095,7 +1095,8 @@ fn surrogate(
             canonical_bytes: program.bytes.clone(),
             sidecar_bytes: program.sidecar.clone(),
         },
-    )?;
+    )
+    .await?;
     let mut channel_ids = Vec::with_capacity(program.bound.container.channels.len());
     let mut channels = Vec::with_capacity(program.bound.container.channels.len());
     for declaration in &program.bound.container.channels {
@@ -1119,11 +1120,13 @@ fn surrogate(
                 writer_wait_id: 0,
                 extern_name: Vec::new(),
             },
-        )?;
+        )
+        .await?;
         channel_ids.push(channel_id);
         channels.push(endpoint);
     }
-    let bound = crate::scheduler::bind_instance(driver_id, program_id, 0, channel_ids, Vec::new())?;
+    let bound =
+        crate::scheduler::bind_instance(driver_id, program_id, 0, channel_ids, Vec::new()).await?;
     let surrogate = Arc::new(Surrogate {
         bound,
         _channels: channels,
@@ -1320,24 +1323,13 @@ async fn try_prefill_owned(
             return None;
         }
     };
-    let surrogate_driver = partner.driver_id();
-    let surrogate_program = Arc::clone(&remote_program);
-    let surrogate = match tokio::task::spawn_blocking(move || {
-        surrogate(surrogate_driver, &surrogate_program, home_instance_id)
-    })
-    .await
-    {
-        Ok(Ok(bound)) => bound,
-        Ok(Err(error)) => {
-            partner.mark_suspect();
-            COUNTERS.remote_failure.fetch_add(1, Ordering::Relaxed);
-            tracing::debug!(%error, "prefill offload surrogate setup failed");
-            return None;
-        }
+    let surrogate =
+        match surrogate(partner.driver_id(), &remote_program, home_instance_id).await {
+        Ok(bound) => bound,
         Err(error) => {
             partner.mark_suspect();
             COUNTERS.remote_failure.fetch_add(1, Ordering::Relaxed);
-            tracing::debug!(%error, "prefill offload surrogate task failed");
+            tracing::debug!(%error, "prefill offload surrogate setup failed");
             return None;
         }
     };

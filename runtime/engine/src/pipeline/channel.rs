@@ -1025,7 +1025,8 @@ mod tests {
                 canonical_bytes: container_bytes,
                 sidecar_bytes: Vec::new(),
             },
-        )?;
+        )
+        .await?;
         let writer_decl = ChannelDecl {
             shape: Shape::vector(1),
             dtype: ChanDType::Concrete(DType::U32),
@@ -1037,13 +1038,13 @@ mod tests {
         writer_cell.bind(&writer_decl);
         let reader_cell = ChannelCell::new(vec![1], DType::U32, 2);
         let channel_ids = [writer_cell.global_id, reader_cell.global_id];
-        let endpoints = [
+        let mut endpoints = Vec::new();
+        for (channel_id, host_role) in [
             (channel_ids[0], HostRole::Writer),
             (channel_ids[1], HostRole::Reader),
-        ]
-        .into_iter()
-        .map(|(channel_id, host_role)| {
-            scheduler::register_channel(
+        ] {
+            endpoints.push(
+                scheduler::register_channel(
                 driver_id,
                 ChannelRegistrationPlan {
                     driver_id,
@@ -1059,10 +1060,17 @@ mod tests {
                     extern_name: Vec::new(),
                 },
             )
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-        let bound =
-            scheduler::bind_instance(driver_id, program_id, 51, channel_ids.to_vec(), Vec::new())?;
+                .await?,
+            );
+        }
+        let bound = scheduler::bind_instance(
+            driver_id,
+            program_id,
+            51,
+            channel_ids.to_vec(),
+            Vec::new(),
+        )
+        .await?;
         writer_cell
             .attach_endpoint(Arc::clone(&endpoints[0]))
             .map_err(|error| anyhow::anyhow!(error))?;

@@ -142,8 +142,8 @@ pub(crate) fn scheduler_handle(driver_id: usize) -> Result<SchedulerHandle> {
 /// Human-readable snapshot of driver `driver_id`'s run-loop state (queue
 /// composition, in-flight work, wave barrier membership). For diagnostics on
 /// a stalled fleet — a held wave must be inspectable from outside the thread.
-pub fn debug_dump(driver_id: usize) -> Result<String> {
-    scheduler_handle(driver_id)?.debug_dump()
+pub async fn debug_dump(driver_id: usize) -> Result<String> {
+    scheduler_handle(driver_id)?.debug_dump().await
 }
 
 // =============================================================================
@@ -488,7 +488,7 @@ pub(crate) fn nudge(driver_idx: usize) {
     }
 }
 
-pub(crate) fn freeze_pipeline(pid: ProcessId) -> Result<()> {
+pub(crate) async fn freeze_pipeline(pid: ProcessId) -> Result<()> {
     let handles: Vec<_> = handle_registry()
         .read()
         .unwrap()
@@ -497,7 +497,7 @@ pub(crate) fn freeze_pipeline(pid: ProcessId) -> Result<()> {
         .cloned()
         .collect();
     for handle in handles {
-        handle.freeze_pipeline(pid)?;
+        handle.freeze_pipeline(pid).await?;
     }
     Ok(())
 }

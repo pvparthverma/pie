@@ -34,14 +34,14 @@ use crate::driver::{
 
 use super::scheduler_handle;
 
-pub(crate) fn register_program(
+pub(crate) async fn register_program(
     driver_idx: DriverId,
     plan: ProgramRegistration,
 ) -> Result<ProgramId> {
-    scheduler_handle(driver_idx)?.register_program(plan)
+    scheduler_handle(driver_idx)?.register_program(plan).await
 }
 
-pub(crate) fn register_channel(
+pub(crate) async fn register_channel(
     driver_idx: DriverId,
     mut plan: ChannelRegistrationPlan,
 ) -> Result<Arc<ChannelEndpoint>> {
@@ -50,7 +50,7 @@ pub(crate) fn register_channel(
     plan.reader_wait_id = table.alloc();
     plan.writer_wait_id = table.alloc();
     let handle = scheduler_handle(driver_idx)?;
-    let result = handle.register_channel(plan.clone());
+    let result = handle.register_channel(plan.clone()).await;
     match result {
         Ok(channel) => {
             // Installs the close-notification callback (`ChannelEndpoint`
@@ -71,7 +71,7 @@ pub(crate) fn register_channel(
     }
 }
 
-pub(crate) fn register_channels(
+pub(crate) async fn register_channels(
     driver_idx: DriverId,
     mut plans: Vec<ChannelRegistrationPlan>,
 ) -> Result<Vec<Arc<ChannelEndpoint>>> {
@@ -85,7 +85,7 @@ pub(crate) fn register_channels(
         plan.reader_wait_id = table.alloc();
         plan.writer_wait_id = table.alloc();
     }
-    match handle.register_channels(plans.clone()) {
+    match handle.register_channels(plans.clone()).await {
         Ok(channels) => {
             let closer_handle = handle.clone();
             let closer: crate::driver::ChannelCloser =
@@ -111,7 +111,7 @@ pub(crate) fn register_channels(
 /// Register `plans` and bind the instance in ONE scheduler control —
 /// the pair always runs back-to-back at join time with only an ordering
 /// dependency, and two round trips doubled the turnover control convoy.
-pub(crate) fn register_channels_bind_classified(
+pub(crate) async fn register_channels_bind_classified(
     driver_idx: DriverId,
     mut plans: Vec<crate::driver::ChannelRegistrationPlan>,
     program: ProgramRegistration,
@@ -142,7 +142,7 @@ pub(crate) fn register_channels_bind_classified(
         seed_values,
         geometry_class,
     };
-    match handle.register_channels_bind(plans, program, bind) {
+    match handle.register_channels_bind(plans, program, bind).await {
         Ok((channels, bound)) => {
             let closer_handle = handle.clone();
             let closer: crate::driver::ChannelCloser =
@@ -164,7 +164,7 @@ pub(crate) fn register_channels_bind_classified(
     }
 }
 
-pub(crate) fn bind_instance(
+pub(crate) async fn bind_instance(
     driver_idx: DriverId,
     program_id: ProgramId,
     requested_instance_id: InstanceId,
@@ -179,9 +179,10 @@ pub(crate) fn bind_instance(
         seed_values,
         pie_driver_abi::GeometryClass::Host,
     )
+    .await
 }
 
-pub(crate) fn bind_instance_classified(
+pub(crate) async fn bind_instance_classified(
     driver_idx: DriverId,
     program_id: ProgramId,
     requested_instance_id: InstanceId,
@@ -191,15 +192,17 @@ pub(crate) fn bind_instance_classified(
 ) -> Result<BoundInstance> {
     let table = pie_waker::WakerTable::global();
     let pacing_wait_id = table.alloc();
-    let bind = scheduler_handle(driver_idx)?.bind_instance(InstanceBindingPlan {
-        driver_id: driver_idx,
-        program_id,
-        requested_instance_id,
-        pacing_wait_id,
-        channel_ids,
-        seed_values,
-        geometry_class,
-    });
+    let bind = scheduler_handle(driver_idx)?
+        .bind_instance(InstanceBindingPlan {
+            driver_id: driver_idx,
+            program_id,
+            requested_instance_id,
+            pacing_wait_id,
+            channel_ids,
+            seed_values,
+            geometry_class,
+        })
+        .await;
     if bind.is_err() {
         table.free(pacing_wait_id);
     }
@@ -210,20 +213,22 @@ pub(crate) fn close_instance(bound: &BoundInstance) -> Result<()> {
     scheduler_handle(bound.driver_id)?.close_instance(bound.instance_id, bound.pacing_wait_id)
 }
 
-pub(crate) fn copy_d2h(
+pub(crate) async fn copy_d2h(
     driver_idx: DriverId,
     gpu_phys_ids: &[u32],
     cpu_pages: &[u32],
 ) -> Result<SubmissionCompletion> {
-    scheduler_handle(driver_idx)?.copy_kv(KvCopyPlan {
-        src_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
-        src_device_ordinal: 0,
-        dst_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
-        dst_device_ordinal: 0,
-        src_page_ids: gpu_phys_ids.to_vec(),
-        dst_page_ids: cpu_pages.to_vec(),
-        cells: Vec::new(),
-    })
+    scheduler_handle(driver_idx)?
+        .copy_kv(KvCopyPlan {
+            src_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
+            src_device_ordinal: 0,
+            dst_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
+            dst_device_ordinal: 0,
+            src_page_ids: gpu_phys_ids.to_vec(),
+            dst_page_ids: cpu_pages.to_vec(),
+            cells: Vec::new(),
+        })
+        .await
 }
 
 pub(crate) fn copy_d2h_tracked(
@@ -242,20 +247,22 @@ pub(crate) fn copy_d2h_tracked(
     })
 }
 
-pub(crate) fn copy_h2d(
+pub(crate) async fn copy_h2d(
     driver_idx: DriverId,
     gpu_phys_ids: &[u32],
     cpu_pages: &[u32],
 ) -> Result<SubmissionCompletion> {
-    scheduler_handle(driver_idx)?.copy_kv(KvCopyPlan {
-        src_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
-        src_device_ordinal: 0,
-        dst_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
-        dst_device_ordinal: 0,
-        src_page_ids: cpu_pages.to_vec(),
-        dst_page_ids: gpu_phys_ids.to_vec(),
-        cells: Vec::new(),
-    })
+    scheduler_handle(driver_idx)?
+        .copy_kv(KvCopyPlan {
+            src_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
+            src_device_ordinal: 0,
+            dst_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
+            dst_device_ordinal: 0,
+            src_page_ids: cpu_pages.to_vec(),
+            dst_page_ids: gpu_phys_ids.to_vec(),
+            cells: Vec::new(),
+        })
+        .await
 }
 
 pub(crate) fn copy_h2d_tracked(
@@ -274,54 +281,60 @@ pub(crate) fn copy_h2d_tracked(
     })
 }
 
-pub(crate) fn copy_d2d(
+pub(crate) async fn copy_d2d(
     driver_idx: DriverId,
     src_phys_ids: &[u32],
     dst_phys_ids: &[u32],
 ) -> Result<SubmissionCompletion> {
-    scheduler_handle(driver_idx)?.copy_kv(KvCopyPlan {
-        src_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
-        src_device_ordinal: 0,
-        dst_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
-        dst_device_ordinal: 0,
-        src_page_ids: src_phys_ids.to_vec(),
-        dst_page_ids: dst_phys_ids.to_vec(),
-        cells: Vec::new(),
-    })
+    scheduler_handle(driver_idx)?
+        .copy_kv(KvCopyPlan {
+            src_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
+            src_device_ordinal: 0,
+            dst_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
+            dst_device_ordinal: 0,
+            src_page_ids: src_phys_ids.to_vec(),
+            dst_page_ids: dst_phys_ids.to_vec(),
+            cells: Vec::new(),
+        })
+        .await
 }
 
-pub(crate) fn copy_h2h(
+pub(crate) async fn copy_h2h(
     driver_idx: DriverId,
     src_slots: &[u32],
     dst_slots: &[u32],
 ) -> Result<SubmissionCompletion> {
-    scheduler_handle(driver_idx)?.copy_kv(KvCopyPlan {
-        src_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
-        src_device_ordinal: 0,
-        dst_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
-        dst_device_ordinal: 0,
-        src_page_ids: src_slots.to_vec(),
-        dst_page_ids: dst_slots.to_vec(),
-        cells: Vec::new(),
-    })
+    scheduler_handle(driver_idx)?
+        .copy_kv(KvCopyPlan {
+            src_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
+            src_device_ordinal: 0,
+            dst_domain: PIE_MEMORY_DOMAIN_HOST_PINNED,
+            dst_device_ordinal: 0,
+            src_page_ids: src_slots.to_vec(),
+            dst_page_ids: dst_slots.to_vec(),
+            cells: Vec::new(),
+        })
+        .await
 }
 
-pub(crate) fn copy_kv_cells(
+pub(crate) async fn copy_kv_cells(
     driver_idx: DriverId,
     cells: Vec<PieKvMoveCell>,
 ) -> Result<SubmissionCompletion> {
-    scheduler_handle(driver_idx)?.copy_kv(KvCopyPlan {
-        src_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
-        src_device_ordinal: 0,
-        dst_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
-        dst_device_ordinal: 0,
-        src_page_ids: Vec::new(),
-        dst_page_ids: Vec::new(),
-        cells,
-    })
+    scheduler_handle(driver_idx)?
+        .copy_kv(KvCopyPlan {
+            src_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
+            src_device_ordinal: 0,
+            dst_domain: PIE_MEMORY_DOMAIN_CUDA_DEVICE,
+            dst_device_ordinal: 0,
+            src_page_ids: Vec::new(),
+            dst_page_ids: Vec::new(),
+            cells,
+        })
+        .await
 }
 
-pub(crate) fn copy_rs_d2d(
+pub(crate) async fn copy_rs_d2d(
     driver_idx: DriverId,
     src_slots: &[u32],
     dst_slots: &[u32],
@@ -337,20 +350,24 @@ pub(crate) fn copy_rs_d2d(
             token_count: 0,
         })
         .collect();
-    scheduler_handle(driver_idx)?.copy_state(StateCopyPlan { slot_ranges })
+    scheduler_handle(driver_idx)?
+        .copy_state(StateCopyPlan { slot_ranges })
+        .await
 }
 
-pub(crate) fn resize_pool(
+pub(crate) async fn resize_pool(
     driver_idx: DriverId,
     pool_id: u64,
     target_pages: u64,
     map_ranges: Vec<PiePoolRange>,
     unmap_ranges: Vec<PiePoolRange>,
 ) -> Result<SubmissionCompletion> {
-    scheduler_handle(driver_idx)?.resize_pool(PoolResizePlan {
-        pool_id,
-        target_pages,
-        map_ranges,
-        unmap_ranges,
-    })
+    scheduler_handle(driver_idx)?
+        .resize_pool(PoolResizePlan {
+            pool_id,
+            target_pages,
+            map_ranges,
+            unmap_ranges,
+        })
+        .await
 }

@@ -1259,7 +1259,7 @@ pub async fn copy_into_inner<C: FireContext>(
             },
         )
         .collect::<Vec<_>>();
-    let completion = match crate::scheduler::copy_kv_cells(0, cells) {
+    let completion = match crate::scheduler::copy_kv_cells(0, cells).await {
         Ok(completion) => completion,
         Err(e) => return Ok(Err(format!("pipeline copy_into: submit failed: {e:#}"))),
     };

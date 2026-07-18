@@ -288,7 +288,7 @@ pub(crate) async fn honor_idle(
     if !orchestrator.begin_quiesce(pid) {
         return Ok(false);
     }
-    if let Err(error) = crate::scheduler::freeze_pipeline(pid) {
+    if let Err(error) = crate::scheduler::freeze_pipeline(pid).await {
         decline_park(pid);
         return Err(error).context("freeze scheduler preparation for idle suspension");
     }
@@ -442,7 +442,7 @@ pub(crate) async fn honor(ctx: &mut ProcessCtx) -> Result<()> {
     if !orchestrator.should_park(pid) || !orchestrator.begin_quiesce(pid) {
         return Ok(());
     }
-    if let Err(error) = crate::scheduler::freeze_pipeline(pid) {
+    if let Err(error) = crate::scheduler::freeze_pipeline(pid).await {
         decline_park(pid);
         return Err(error).context("freeze scheduler preparation for suspension");
     }

@@ -422,19 +422,19 @@ enum SchedulerItem {
     },
     RegisterProgram {
         plan: ProgramRegistration,
-        response: crossbeam::channel::Sender<Result<u64>>,
+        response: tokio::sync::oneshot::Sender<Result<u64>>,
     },
     RegisterChannel {
         plan: ChannelRegistrationPlan,
-        response: crossbeam::channel::Sender<Result<RegisteredChannel>>,
+        response: tokio::sync::oneshot::Sender<Result<RegisteredChannel>>,
     },
     RegisterChannels {
         plans: Vec<ChannelRegistrationPlan>,
-        response: crossbeam::channel::Sender<Result<Vec<RegisteredChannel>>>,
+        response: tokio::sync::oneshot::Sender<Result<Vec<RegisteredChannel>>>,
     },
     BindInstance {
         plan: InstanceBindingPlan,
-        response: crossbeam::channel::Sender<Result<BoundInstance>>,
+        response: tokio::sync::oneshot::Sender<Result<BoundInstance>>,
     },
     /// One dispatch registering an instance's channels AND binding it —
     /// the two per-join controls always run back-to-back with only an
@@ -449,13 +449,13 @@ enum SchedulerItem {
         /// registered, with `bind.program_id` carrying the cached id.
         program: Option<ProgramRegistration>,
         bind: InstanceBindingPlan,
-        response: crossbeam::channel::Sender<
+        response: tokio::sync::oneshot::Sender<
             Result<(Vec<RegisteredChannel>, u64, BoundInstance)>,
         >,
     },
     CopyKv {
         plan: crate::driver::KvCopyPlan,
-        response: crossbeam::channel::Sender<Result<SubmissionCompletion>>,
+        response: tokio::sync::oneshot::Sender<Result<SubmissionCompletion>>,
     },
     CopyKvTracked {
         plan: crate::driver::KvCopyPlan,
@@ -468,25 +468,23 @@ enum SchedulerItem {
     #[allow(dead_code)]
     CopyState {
         plan: StateCopyPlan,
-        response: crossbeam::channel::Sender<Result<SubmissionCompletion>>,
+        response: tokio::sync::oneshot::Sender<Result<SubmissionCompletion>>,
     },
     #[allow(dead_code)]
     ResizePool {
         plan: PoolResizePlan,
-        response: crossbeam::channel::Sender<Result<SubmissionCompletion>>,
+        response: tokio::sync::oneshot::Sender<Result<SubmissionCompletion>>,
     },
     CloseInstance {
         id: u64,
         pacing_wait_id: u64,
-        response: crossbeam::channel::Sender<Result<()>>,
     },
     CloseChannel {
         id: u64,
-        response: crossbeam::channel::Sender<Result<()>>,
     },
     FreezePipeline {
         pid: ProcessId,
-        response: crossbeam::channel::Sender<()>,
+        response: tokio::sync::oneshot::Sender<()>,
     },
     ResumePipeline(ProcessId),
     /// Event-driven retirement wake: sent by [`NudgeWaker`] when an in-flight
@@ -507,7 +505,7 @@ enum SchedulerItem {
     /// composition, in-flight work, barrier membership). Answered inline on
     /// dequeue — a held wave must be inspectable from outside the thread.
     DebugDump {
-        response: crossbeam::channel::Sender<String>,
+        response: tokio::sync::oneshot::Sender<String>,
     },
     /// A driver-lane reply (launch accepted/rejected, control commit).
     /// Handled immediately on dequeue, like `Nudge` — it mutates only
@@ -652,11 +650,9 @@ enum LaneCommit {
         bound: BoundInstance,
         respond: BindRespond,
     },
-    /// A successful driver-side instance close: remove + close wait slots,
-    /// then respond.
+    /// A successful driver-side instance close: remove + close wait slots.
     CloseInstance {
         id: u64,
-        response: crossbeam::channel::Sender<Result<()>>,
     },
     /// An async-completing control (copies / pool resizes): install the
     /// driver's completion into the pending control slot, or clear the slot
@@ -668,12 +664,14 @@ enum LaneCommit {
 
 /// Which response shape a successful bind commits to.
 enum BindRespond {
-    Bind(crossbeam::channel::Sender<Result<BoundInstance>>),
+    Bind(tokio::sync::oneshot::Sender<Result<BoundInstance>>),
     ChannelsBind {
         registered: Vec<RegisteredChannel>,
         program_id: u64,
-        response:
-            crossbeam::channel::Sender<Result<(Vec<RegisteredChannel>, u64, BoundInstance)>>,
+        program_registered: bool,
+        response: tokio::sync::oneshot::Sender<
+            Result<(Vec<RegisteredChannel>, u64, BoundInstance)>,
+        >,
     },
 }
 
@@ -920,13 +918,43 @@ impl DriverLane {
                 }
             }
             QueuedItem::RegisterProgram { plan, response } => {
-                let _ = response.send(match driver.as_mut() {
+                if response.is_closed() {
+                    tracing::warn!(
+                        operation = "register_program",
+                        "scheduler RPC cancelled before resource creation"
+                    );
+                    return LaneCommit::None;
+                }
+                let result = match driver.as_mut() {
                     Some(driver) => driver.register_program(&plan),
                     None => Err(anyhow!("driver has no backend installed")),
-                });
+                };
+                match result {
+                    Ok(program_id) => {
+                        if response.send(Ok(program_id)).is_err() {
+                            tracing::warn!(
+                                operation = "register_program",
+                                program_hash = format_args!("0x{:016x}", plan.program_hash),
+                                "scheduler RPC cancelled after program registration; retaining driver-lifetime program"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        let _ = response.send(Err(error));
+                    }
+                }
                 LaneCommit::None
             }
             QueuedItem::RegisterChannel { plan, response } => {
+                if response.is_closed() {
+                    Self::release_channel_plan_wait_slots(std::slice::from_ref(&plan));
+                    tracing::warn!(
+                        operation = "register_channel",
+                        channel_id = plan.channel_id,
+                        "scheduler RPC cancelled before resource creation"
+                    );
+                    return LaneCommit::None;
+                }
                 let result = if channels.contains(&plan.channel_id) {
                     Err(anyhow!("channel {} is already registered", plan.channel_id))
                 } else {
@@ -938,69 +966,187 @@ impl DriverLane {
                         None => Err(anyhow!("driver has no backend installed")),
                     }
                 };
-                let _ = response.send(result);
+                match result {
+                    Ok(channel) => {
+                        if let Err(Ok(channel)) = response.send(Ok(channel)) {
+                            if let Some(driver) = driver.as_mut() {
+                                Self::rollback_channel_set(
+                                    driver,
+                                    channels,
+                                    std::slice::from_ref(&channel),
+                                    "register_channel",
+                                    true,
+                                );
+                            }
+                            Self::release_registered_channel_wait_slots(std::slice::from_ref(
+                                &channel,
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        if response.send(Err(error)).is_err() {
+                            Self::release_channel_plan_wait_slots(std::slice::from_ref(&plan));
+                        }
+                    }
+                }
                 LaneCommit::None
             }
             QueuedItem::RegisterChannels { plans, response } => {
+                if response.is_closed() {
+                    Self::release_channel_plan_wait_slots(&plans);
+                    tracing::warn!(
+                        operation = "register_channels",
+                        "scheduler RPC cancelled before resource creation"
+                    );
+                    return LaneCommit::None;
+                }
                 let result = match driver.as_mut() {
                     Some(driver) => Self::register_channel_set(driver, channels, &plans),
                     None => Err(anyhow!("driver has no backend installed")),
                 };
-                let _ = response.send(result);
+                match result {
+                    Ok(registered) => {
+                        if let Err(Ok(registered)) = response.send(Ok(registered)) {
+                            if let Some(driver) = driver.as_mut() {
+                                Self::rollback_channel_set(
+                                    driver,
+                                    channels,
+                                    &registered,
+                                    "register_channels",
+                                    true,
+                                );
+                            }
+                            Self::release_registered_channel_wait_slots(&registered);
+                        }
+                    }
+                    Err(error) => {
+                        if response.send(Err(error)).is_err() {
+                            Self::release_channel_plan_wait_slots(&plans);
+                        }
+                    }
+                }
                 LaneCommit::None
             }
-            QueuedItem::BindInstance { plan, response } => match driver.as_mut() {
-                Some(driver) => match driver.bind_instance(&plan) {
-                    Ok(bound) => LaneCommit::BindInstance {
-                        bound,
-                        respond: BindRespond::Bind(response),
+            QueuedItem::BindInstance { plan, response } => {
+                if response.is_closed() {
+                    DriverLane::release_wait_slots([plan.pacing_wait_id]);
+                    tracing::warn!(
+                        operation = "bind_instance",
+                        requested_instance_id = plan.requested_instance_id,
+                        "scheduler RPC cancelled before resource creation"
+                    );
+                    return LaneCommit::None;
+                }
+                match driver.as_mut() {
+                    Some(driver) => match driver.bind_instance(&plan) {
+                        Ok(bound) => LaneCommit::BindInstance {
+                            bound,
+                            respond: BindRespond::Bind(response),
+                        },
+                        Err(error) => {
+                            if response.send(Err(error)).is_err() {
+                                DriverLane::release_wait_slots([plan.pacing_wait_id]);
+                            }
+                            LaneCommit::None
+                        }
                     },
-                    Err(error) => {
-                        let _ = response.send(Err(error));
+                    None => {
+                        if response
+                            .send(Err(anyhow!("driver has no backend installed")))
+                            .is_err()
+                        {
+                            Self::release_wait_slots([plan.pacing_wait_id]);
+                        }
                         LaneCommit::None
                     }
-                },
-                None => {
-                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
-                    LaneCommit::None
                 }
-            },
+            }
             QueuedItem::RegisterChannelsBind {
                 plans,
                 program,
                 mut bind,
                 response,
             } => {
+                if response.is_closed() {
+                    DriverLane::release_channel_plan_wait_slots(&plans);
+                    DriverLane::release_wait_slots([bind.pacing_wait_id]);
+                    tracing::warn!(
+                        operation = "register_channels_bind",
+                        requested_instance_id = bind.requested_instance_id,
+                        "scheduler RPC cancelled before resource creation"
+                    );
+                    return LaneCommit::None;
+                }
                 let Some(driver) = driver.as_mut() else {
-                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    if response
+                        .send(Err(anyhow!("driver has no backend installed")))
+                        .is_err()
+                    {
+                        DriverLane::release_channel_plan_wait_slots(&plans);
+                        DriverLane::release_wait_slots([bind.pacing_wait_id]);
+                    }
                     return LaneCommit::None;
                 };
                 let registered = match Self::register_channel_set(driver, channels, &plans) {
                     Ok(registered) => registered,
                     Err(error) => {
-                        let _ = response.send(Err(error));
+                        if response.send(Err(error)).is_err() {
+                            Self::release_channel_plan_wait_slots(&plans);
+                            Self::release_wait_slots([bind.pacing_wait_id]);
+                        }
                         return LaneCommit::None;
                     }
                 };
-                let registered_ids: Vec<u64> =
-                    plans.iter().map(|plan| plan.channel_id).collect();
-                let rollback = |driver: &mut DriverBackend,
-                                channels: &mut HashSet<u64>,
-                                ids: &[u64]| {
-                    for channel_id in ids.iter().rev() {
-                        let _ = driver.close_channel(*channel_id);
-                        channels.remove(channel_id);
-                    }
-                };
+                if response.is_closed() {
+                    Self::rollback_channel_set(
+                        driver,
+                        channels,
+                        &registered,
+                        "register_channels_bind",
+                        true,
+                    );
+                    DriverLane::release_registered_channel_wait_slots(&registered);
+                    Self::release_wait_slots([bind.pacing_wait_id]);
+                    return LaneCommit::None;
+                }
+                let program_registered = program.is_some();
                 if let Some(plan) = &program {
                     match driver.register_program(plan) {
                         Ok(program_id) => bind.program_id = program_id,
                         Err(error) => {
-                            rollback(driver, channels, &registered_ids);
-                            let _ = response.send(Err(error));
+                            Self::rollback_channel_set(
+                                driver,
+                                channels,
+                                &registered,
+                                "register_channels_bind",
+                                false,
+                            );
+                            if response.send(Err(error)).is_err() {
+                                DriverLane::release_registered_channel_wait_slots(&registered);
+                                Self::release_wait_slots([bind.pacing_wait_id]);
+                            }
                             return LaneCommit::None;
                         }
                     }
+                }
+                if response.is_closed() {
+                    Self::rollback_channel_set(
+                        driver,
+                        channels,
+                        &registered,
+                        "register_channels_bind",
+                        true,
+                    );
+                    Self::release_registered_channel_wait_slots(&registered);
+                    Self::release_wait_slots([bind.pacing_wait_id]);
+                    if program_registered {
+                        tracing::warn!(
+                            operation = "register_channels_bind",
+                            program_id = bind.program_id,
+                            "scheduler RPC cancelled after program registration; retaining driver-lifetime program"
+                        );
+                    }
+                    return LaneCommit::None;
                 }
                 match driver.bind_instance(&bind) {
                     Ok(bound) => LaneCommit::BindInstance {
@@ -1008,12 +1154,22 @@ impl DriverLane {
                         respond: BindRespond::ChannelsBind {
                             registered,
                             program_id: bind.program_id,
+                            program_registered,
                             response,
                         },
                     },
                     Err(error) => {
-                        rollback(driver, channels, &registered_ids);
-                        let _ = response.send(Err(error));
+                        Self::rollback_channel_set(
+                            driver,
+                            channels,
+                            &registered,
+                            "register_channels_bind",
+                            false,
+                        );
+                        if response.send(Err(error)).is_err() {
+                            Self::release_registered_channel_wait_slots(&registered);
+                            Self::release_wait_slots([bind.pacing_wait_id]);
+                        }
                         LaneCommit::None
                     }
                 }
@@ -1107,22 +1263,26 @@ impl DriverLane {
                     }
                 }
             },
-            QueuedItem::CloseInstance { id, response, .. } => match driver.as_mut() {
+            QueuedItem::CloseInstance { id, .. } => match driver.as_mut() {
                 // The worker already gated existence/pacing/quiescence before
                 // posting; the map removal happens at commit.
                 Some(driver) => match driver.close_instance(id) {
-                    Ok(()) => LaneCommit::CloseInstance { id, response },
+                    Ok(()) => LaneCommit::CloseInstance { id },
                     Err(err) => {
-                        let _ = response.send(Err(err));
+                        tracing::warn!(
+                            instance_id = id,
+                            ?err,
+                            "scheduler close_instance failed"
+                        );
                         LaneCommit::None
                     }
                 },
                 None => {
-                    let _ = response.send(Err(anyhow!("driver has no backend installed")));
+                    tracing::warn!(instance_id = id, "scheduler has no backend installed");
                     LaneCommit::None
                 }
             },
-            QueuedItem::CloseChannel { id, response } => {
+            QueuedItem::CloseChannel { id } => {
                 let result = if !channels.contains(&id) {
                     Err(anyhow!("channel {id} is unknown or stale"))
                 } else {
@@ -1133,7 +1293,9 @@ impl DriverLane {
                         None => Err(anyhow!("driver has no backend installed")),
                     }
                 };
-                let _ = response.send(result);
+                if let Err(err) = result {
+                    tracing::warn!(channel_id = id, ?err, "scheduler close_channel failed");
+                }
                 LaneCommit::None
             }
         }
@@ -1173,6 +1335,64 @@ impl DriverLane {
         }
         Ok(registered)
     }
+
+    fn rollback_channel_set(
+        driver: &mut DriverBackend,
+        channels: &mut HashSet<u64>,
+        registered: &[RegisteredChannel],
+        operation: &'static str,
+        cancellation: bool,
+    ) {
+        for channel in registered.iter().rev() {
+            let channel_id = channel.binding.channel_id;
+            match driver.close_channel(channel_id) {
+                Ok(()) => {
+                    channels.remove(&channel_id);
+                }
+                Err(error) => {
+                    tracing::error!(
+                        operation,
+                        cancellation,
+                        channel_id,
+                        ?error,
+                        "scheduler cancellation rollback close_channel failed"
+                    );
+                }
+            }
+        }
+        tracing::warn!(
+            operation,
+            cancellation,
+            channel_count = registered.len(),
+            "scheduler registration rollback closed registered channels"
+        );
+    }
+
+    fn release_channel_plan_wait_slots(plans: &[ChannelRegistrationPlan]) {
+        Self::release_wait_slots(
+            plans
+                .iter()
+                .flat_map(|plan| [plan.reader_wait_id, plan.writer_wait_id]),
+        );
+    }
+
+    fn release_registered_channel_wait_slots(registered: &[RegisteredChannel]) {
+        Self::release_wait_slots(
+            registered
+                .iter()
+                .flat_map(|channel| [channel.reader_wait_id, channel.writer_wait_id]),
+        );
+    }
+
+    fn release_wait_slots(wait_ids: impl IntoIterator<Item = u64>) {
+        let wait_ids: Vec<u64> = wait_ids.into_iter().collect();
+        let table = pie_waker::WakerTable::global();
+        table.sweep(&wait_ids);
+        for wait_id in wait_ids {
+            table.deregister(wait_id);
+            table.free(wait_id);
+        }
+    }
 }
 
 enum QueuedItem {
@@ -1190,19 +1410,19 @@ enum QueuedItem {
     },
     RegisterProgram {
         plan: ProgramRegistration,
-        response: crossbeam::channel::Sender<Result<u64>>,
+        response: tokio::sync::oneshot::Sender<Result<u64>>,
     },
     RegisterChannel {
         plan: ChannelRegistrationPlan,
-        response: crossbeam::channel::Sender<Result<RegisteredChannel>>,
+        response: tokio::sync::oneshot::Sender<Result<RegisteredChannel>>,
     },
     RegisterChannels {
         plans: Vec<ChannelRegistrationPlan>,
-        response: crossbeam::channel::Sender<Result<Vec<RegisteredChannel>>>,
+        response: tokio::sync::oneshot::Sender<Result<Vec<RegisteredChannel>>>,
     },
     BindInstance {
         plan: InstanceBindingPlan,
-        response: crossbeam::channel::Sender<Result<BoundInstance>>,
+        response: tokio::sync::oneshot::Sender<Result<BoundInstance>>,
     },
     /// One dispatch registering an instance's channels AND binding it —
     /// the two per-join controls always run back-to-back with only an
@@ -1217,13 +1437,13 @@ enum QueuedItem {
         /// registered, with `bind.program_id` carrying the cached id.
         program: Option<ProgramRegistration>,
         bind: InstanceBindingPlan,
-        response: crossbeam::channel::Sender<
+        response: tokio::sync::oneshot::Sender<
             Result<(Vec<RegisteredChannel>, u64, BoundInstance)>,
         >,
     },
     CopyKv {
         plan: crate::driver::KvCopyPlan,
-        response: crossbeam::channel::Sender<Result<SubmissionCompletion>>,
+        response: tokio::sync::oneshot::Sender<Result<SubmissionCompletion>>,
     },
     CopyKvTracked {
         plan: crate::driver::KvCopyPlan,
@@ -1231,20 +1451,18 @@ enum QueuedItem {
     },
     CopyState {
         plan: StateCopyPlan,
-        response: crossbeam::channel::Sender<Result<SubmissionCompletion>>,
+        response: tokio::sync::oneshot::Sender<Result<SubmissionCompletion>>,
     },
     ResizePool {
         plan: PoolResizePlan,
-        response: crossbeam::channel::Sender<Result<SubmissionCompletion>>,
+        response: tokio::sync::oneshot::Sender<Result<SubmissionCompletion>>,
     },
     CloseInstance {
         id: u64,
         pacing_wait_id: u64,
-        response: crossbeam::channel::Sender<Result<()>>,
     },
     CloseChannel {
         id: u64,
-        response: crossbeam::channel::Sender<Result<()>>,
     },
 }
 
@@ -1367,6 +1585,17 @@ impl SchedulerHandle {
         let _ = self.inner.tx.send(SchedulerItem::Stop);
     }
 
+    async fn request<T>(
+        &self,
+        make: impl FnOnce(tokio::sync::oneshot::Sender<T>) -> SchedulerItem,
+    ) -> Result<T> {
+        let (response, receiver) = tokio::sync::oneshot::channel();
+        self.send(make(response))?;
+        receiver
+            .await
+            .map_err(|_| anyhow!("scheduler channel closed"))
+    }
+
     /// This driver's lock-free stats snapshot (read by
     /// `scheduler::get_stats`'s cross-driver aggregation).
     pub(crate) fn stats(&self) -> Arc<SchedulerStats> {
@@ -1487,61 +1716,61 @@ impl SchedulerHandle {
         self.send(SchedulerItem::Nudge)
     }
 
-    pub(crate) fn freeze_pipeline(&self, pid: ProcessId) -> Result<()> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::FreezePipeline { pid, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))
+    pub(crate) async fn freeze_pipeline(&self, pid: ProcessId) -> Result<()> {
+        self.request(|response| SchedulerItem::FreezePipeline { pid, response })
+            .await
     }
 
     pub(crate) fn resume_pipeline(&self, pid: ProcessId) -> Result<()> {
         self.send(SchedulerItem::ResumePipeline(pid))
     }
 
-    pub fn register_program(&self, plan: ProgramRegistration) -> Result<u64> {
+    pub async fn register_program(&self, plan: ProgramRegistration) -> Result<u64> {
         let program_hash = plan.program_hash;
-        let mut program_ids = self.inner.program_ids.lock().unwrap();
-        if let Some((program_id, canonical, sidecar)) = program_ids.get(&program_hash) {
-            if canonical != &plan.canonical_bytes || sidecar != &plan.sidecar_bytes {
-                return Err(anyhow!("program hash collision for 0x{program_hash:016x}"));
+        {
+            let program_ids = self.inner.program_ids.lock().unwrap();
+            if let Some((program_id, canonical, sidecar)) = program_ids.get(&program_hash) {
+                if canonical != &plan.canonical_bytes || sidecar != &plan.sidecar_bytes {
+                    return Err(anyhow!("program hash collision for 0x{program_hash:016x}"));
+                }
+                return Ok(*program_id);
             }
-            return Ok(*program_id);
         }
         let canonical = plan.canonical_bytes.clone();
         let sidecar = plan.sidecar_bytes.clone();
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::RegisterProgram { plan, response: tx })?;
-        let program_id = rx
-            .recv()
-            .map_err(|_| anyhow!("scheduler channel closed"))??;
-        program_ids.insert(program_hash, (program_id, canonical, sidecar));
+        let program_id = self
+            .request(|response| SchedulerItem::RegisterProgram { plan, response })
+            .await??;
+        self.inner
+            .program_ids
+            .lock()
+            .unwrap()
+            .insert(program_hash, (program_id, canonical, sidecar));
         Ok(program_id)
     }
 
-    pub fn register_channel(&self, plan: ChannelRegistrationPlan) -> Result<RegisteredChannel> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::RegisterChannel { plan, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+    pub async fn register_channel(
+        &self,
+        plan: ChannelRegistrationPlan,
+    ) -> Result<RegisteredChannel> {
+        self.request(|response| SchedulerItem::RegisterChannel { plan, response })
+            .await?
     }
 
-    pub fn register_channels(
+    pub async fn register_channels(
         &self,
         plans: Vec<ChannelRegistrationPlan>,
     ) -> Result<Vec<RegisteredChannel>> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::RegisterChannels {
-            plans,
-            response: tx,
-        })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+        self.request(|response| SchedulerItem::RegisterChannels { plans, response })
+            .await?
     }
 
-    pub fn bind_instance(&self, plan: InstanceBindingPlan) -> Result<BoundInstance> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::BindInstance { plan, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+    pub async fn bind_instance(&self, plan: InstanceBindingPlan) -> Result<BoundInstance> {
+        self.request(|response| SchedulerItem::BindInstance { plan, response })
+            .await?
     }
 
-    pub fn register_channels_bind(
+    pub async fn register_channels_bind(
         &self,
         plans: Vec<ChannelRegistrationPlan>,
         program: ProgramRegistration,
@@ -1570,16 +1799,14 @@ impl SchedulerHandle {
                 Some((program.canonical_bytes, program.sidecar_bytes)),
             ),
         };
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::RegisterChannelsBind {
-            plans,
-            program: program_field,
-            bind,
-            response: tx,
-        })?;
-        let (registered, program_id, bound) = rx
-            .recv()
-            .map_err(|_| anyhow!("scheduler channel closed"))??;
+        let (registered, program_id, bound) = self
+            .request(|response| SchedulerItem::RegisterChannelsBind {
+                plans,
+                program: program_field,
+                bind,
+                response,
+            })
+            .await??;
         if let Some((canonical, sidecar)) = cache_fill {
             self.inner
                 .program_ids
@@ -1590,10 +1817,12 @@ impl SchedulerHandle {
         Ok((registered, bound))
     }
 
-    pub fn copy_kv(&self, plan: crate::driver::KvCopyPlan) -> Result<SubmissionCompletion> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::CopyKv { plan, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+    pub async fn copy_kv(
+        &self,
+        plan: crate::driver::KvCopyPlan,
+    ) -> Result<SubmissionCompletion> {
+        self.request(|response| SchedulerItem::CopyKv { plan, response })
+            .await?
     }
 
     pub(crate) fn copy_kv_tracked(
@@ -1610,44 +1839,39 @@ impl SchedulerHandle {
 
     /// Human-readable snapshot of the run loop's state (see
     /// [`SchedulerItem::DebugDump`]).
-    pub(crate) fn debug_dump(&self) -> Result<String> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::DebugDump { response: tx })?;
-        rx.recv_timeout(std::time::Duration::from_secs(2))
-            .map_err(|_| anyhow!("scheduler did not answer the debug dump"))
+    pub(crate) async fn debug_dump(&self) -> Result<String> {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.request(|response| SchedulerItem::DebugDump { response }),
+        )
+        .await
+        .map_err(|_| anyhow!("scheduler did not answer the debug dump"))?
     }
 
     // Only called from `scheduler::dispatch::copy_rs_d2d`/`resize_pool`
     // (not yet issued by the mock-driver fire path) and this module's own
     // unit tests — see `scheduler::dispatch`'s module doc.
     #[allow(dead_code)]
-    pub fn copy_state(&self, plan: StateCopyPlan) -> Result<SubmissionCompletion> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::CopyState { plan, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+    pub async fn copy_state(&self, plan: StateCopyPlan) -> Result<SubmissionCompletion> {
+        self.request(|response| SchedulerItem::CopyState { plan, response })
+            .await?
     }
 
     #[allow(dead_code)]
-    pub fn resize_pool(&self, plan: PoolResizePlan) -> Result<SubmissionCompletion> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::ResizePool { plan, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+    pub async fn resize_pool(&self, plan: PoolResizePlan) -> Result<SubmissionCompletion> {
+        self.request(|response| SchedulerItem::ResizePool { plan, response })
+            .await?
     }
 
     pub fn close_instance(&self, id: u64, pacing_wait_id: u64) -> Result<()> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
         self.send(SchedulerItem::CloseInstance {
             id,
             pacing_wait_id,
-            response: tx,
-        })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+        })
     }
 
     pub fn close_channel(&self, id: u64) -> Result<()> {
-        let (tx, rx) = crossbeam::channel::bounded(1);
-        self.send(SchedulerItem::CloseChannel { id, response: tx })?;
-        rx.recv().map_err(|_| anyhow!("scheduler channel closed"))?
+        self.send(SchedulerItem::CloseChannel { id })
     }
 }
 
@@ -1723,7 +1947,9 @@ impl BatchScheduler {
     ) {
         let preparation_result_tx = nudge_tx.clone();
         let lane_reply_tx = nudge_tx.clone();
-        let nudge_waker = std::task::Waker::from(Arc::new(NudgeWaker { tx: nudge_tx }));
+        let nudge_waker = std::task::Waker::from(Arc::new(NudgeWaker {
+            tx: nudge_tx.clone(),
+        }));
         let (preparation_tx, preparation_rx) = crossbeam::channel::unbounded();
         let preparation_thread =
             spawn_preparation_worker(preparation_rx, preparation_result_tx, Arc::clone(&stats))
@@ -1793,6 +2019,7 @@ impl BatchScheduler {
                         &mut in_flight_launches,
                         &mut in_flight_control,
                         &mut instances,
+                        &nudge_tx,
                     );
                     continue;
                 }
@@ -1988,6 +2215,7 @@ impl BatchScheduler {
                         &mut in_flight_launches,
                         &mut in_flight_control,
                         &mut instances,
+                        &nudge_tx,
                     );
                     continue;
                 }
@@ -2427,16 +2655,14 @@ impl BatchScheduler {
             SchedulerItem::CloseInstance {
                 id,
                 pacing_wait_id,
-                response,
             } => {
                 pending.push_back(QueuedItem::CloseInstance {
                     id,
                     pacing_wait_id,
-                    response,
                 });
             }
-            SchedulerItem::CloseChannel { id, response } => {
-                pending.push_back(QueuedItem::CloseChannel { id, response });
+            SchedulerItem::CloseChannel { id } => {
+                pending.push_back(QueuedItem::CloseChannel { id });
             }
             // Handled on dequeue in the run loop (like DebugDump) before
             // enqueue_item is reached.
@@ -3532,10 +3758,11 @@ impl BatchScheduler {
                     _ => Some(format!("instance {id} is unknown or stale")),
                 };
                 if let Some(message) = error {
-                    let QueuedItem::CloseInstance { response, .. } = item else {
-                        unreachable!();
-                    };
-                    let _ = response.send(Err(anyhow!(message)));
+                    tracing::warn!(
+                        instance_id = id,
+                        error = %message,
+                        "scheduler close_instance skipped"
+                    );
                     return;
                 }
             }
@@ -3546,23 +3773,40 @@ impl BatchScheduler {
                 let QueuedItem::BindInstance { plan, response } = item else {
                     unreachable!();
                 };
-                let _ = response.send(Err(anyhow!(
-                    "instance {} is already bound",
-                    plan.requested_instance_id
-                )));
+                if response
+                    .send(Err(anyhow!(
+                        "instance {} is already bound",
+                        plan.requested_instance_id
+                    )))
+                    .is_err()
+                {
+                    DriverLane::release_wait_slots([plan.pacing_wait_id]);
+                }
                 return;
             }
             QueuedItem::RegisterChannelsBind { bind, .. }
                 if bind.requested_instance_id != 0
                     && instances.contains_key(&bind.requested_instance_id) =>
             {
-                let QueuedItem::RegisterChannelsBind { bind, response, .. } = item else {
+                let QueuedItem::RegisterChannelsBind {
+                    plans,
+                    bind,
+                    response,
+                    ..
+                } = item
+                else {
                     unreachable!();
                 };
-                let _ = response.send(Err(anyhow!(
-                    "instance {} is already bound",
-                    bind.requested_instance_id
-                )));
+                if response
+                    .send(Err(anyhow!(
+                        "instance {} is already bound",
+                        bind.requested_instance_id
+                    )))
+                    .is_err()
+                {
+                    DriverLane::release_channel_plan_wait_slots(&plans);
+                    DriverLane::release_wait_slots([bind.pacing_wait_id]);
+                }
                 return;
             }
             _ => {}
@@ -4340,6 +4584,7 @@ impl BatchScheduler {
         in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
         in_flight_control: &mut Option<PendingControl>,
         instances: &mut HashMap<u64, TrackedInstance>,
+        rollback_tx: &crossbeam::channel::Sender<SchedulerItem>,
     ) {
         *lane_inflight = lane_inflight.saturating_sub(1);
         match reply {
@@ -4428,22 +4673,85 @@ impl BatchScheduler {
                     // (sent only after this response) is always admissible.
                     match respond {
                         BindRespond::Bind(response) => {
-                            let _ = response.send(Ok(bound));
+                            if let Err(Ok(bound)) = response.send(Ok(bound)) {
+                                tracing::warn!(
+                                    operation = "bind_instance",
+                                    instance_id = bound.instance_id,
+                                    "scheduler cancellation rollback enqueued bound instance"
+                                );
+                                if rollback_tx
+                                    .send(SchedulerItem::CloseInstance {
+                                        id: bound.instance_id,
+                                        pacing_wait_id: bound.pacing_wait_id,
+                                    })
+                                    .is_err()
+                                {
+                                    tracing::error!(
+                                        operation = "bind_instance",
+                                        instance_id = bound.instance_id,
+                                        "scheduler cancellation rollback enqueue failed"
+                                    );
+                                }
+                            }
                         }
                         BindRespond::ChannelsBind {
                             registered,
                             program_id,
+                            program_registered,
                             response,
                         } => {
-                            let _ = response.send(Ok((registered, program_id, bound)));
+                            if let Err(Ok((registered, _, bound))) =
+                                response.send(Ok((registered, program_id, bound)))
+                            {
+                                tracing::warn!(
+                                    operation = "register_channels_bind",
+                                    instance_id = bound.instance_id,
+                                    channel_count = registered.len(),
+                                    "scheduler cancellation rollback enqueued bound instance and channels"
+                                );
+                                if program_registered {
+                                    tracing::warn!(
+                                        operation = "register_channels_bind",
+                                        program_id,
+                                        "scheduler RPC cancelled after program registration; retaining driver-lifetime program"
+                                    );
+                                }
+                                DriverLane::release_registered_channel_wait_slots(&registered);
+                                let instance_id = bound.instance_id;
+                                if rollback_tx
+                                    .send(SchedulerItem::CloseInstance {
+                                        id: instance_id,
+                                        pacing_wait_id: bound.pacing_wait_id,
+                                    })
+                                    .is_err()
+                                {
+                                    tracing::error!(
+                                        operation = "register_channels_bind",
+                                        instance_id,
+                                        "scheduler cancellation rollback close_instance enqueue failed"
+                                    );
+                                }
+                                for channel in registered {
+                                    let channel_id = channel.binding.channel_id;
+                                    if rollback_tx
+                                        .send(SchedulerItem::CloseChannel { id: channel_id })
+                                        .is_err()
+                                    {
+                                        tracing::error!(
+                                            operation = "register_channels_bind",
+                                            channel_id,
+                                            "scheduler cancellation rollback close_channel enqueue failed"
+                                        );
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                LaneCommit::CloseInstance { id, response } => {
+                LaneCommit::CloseInstance { id } => {
                     if let Some(instance) = instances.remove(&id) {
                         instance.close_wait_slots();
                     }
-                    let _ = response.send(Ok(()));
                 }
                 LaneCommit::AsyncControl { result } => {
                     let holds_token = in_flight_control.as_ref().is_some_and(
@@ -4536,7 +4844,7 @@ mod tests {
     use crate::driver::{
         self, ChannelValue, DriverSpec, LaunchPlan, ProgramRegistration, SchedulerLimits,
     };
-    use pie_driver_abi::{PieKvMoveCell, PiePoolRange};
+    use pie_driver_abi::{PieInstanceBinding, PieKvMoveCell, PiePoolRange};
     use pie_driver_dummy_lib::DummyDriverOptions;
     use pie_ptir::container::{ChanDType, ChannelDecl, HostRole, StageProgram, TraceContainer};
     use pie_ptir::op::Op;
@@ -4627,6 +4935,30 @@ mod tests {
         (lane, reply_rx)
     }
 
+    async fn wait_for_operation_count(
+        operation_log: &Arc<Mutex<Vec<String>>>,
+        operation: &str,
+        count: usize,
+    ) {
+        timeout(Duration::from_secs(5), async {
+            loop {
+                if operation_log
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|entry| entry.as_str() == operation)
+                    .count()
+                    >= count
+                {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("scheduler operation must complete");
+    }
+
     /// Wait for the next lane reply and apply it — the synchronization point
     /// direct-dispatch tests need before asserting on worker state.
     fn pump_lane_reply(
@@ -4642,12 +4974,14 @@ mod tests {
                 .expect("lane reply")
             {
                 SchedulerItem::Lane(reply) => {
+                    let (rollback_tx, _rollback_rx) = crossbeam::channel::unbounded();
                     BatchScheduler::apply_lane_reply(
                         reply,
                         lane_inflight,
                         in_flight_launches,
                         in_flight_control,
                         instances,
+                        &rollback_tx,
                     );
                     return;
                 }
@@ -4735,17 +5069,17 @@ mod tests {
         }
     }
 
-    fn register_test_channels(
+    async fn register_test_channels(
         driver_id: usize,
         channel_ids: [u64; 2],
     ) -> anyhow::Result<Vec<Arc<crate::driver::ChannelEndpoint>>> {
-        [
+        let mut endpoints = Vec::new();
+        for (channel_id, host_role, seeded) in [
             (channel_ids[0], HostRole::None, true),
             (channel_ids[1], HostRole::Reader, false),
-        ]
-        .into_iter()
-        .map(|(channel_id, host_role, seeded)| {
-            crate::scheduler::register_channel(
+        ] {
+            endpoints.push(
+                crate::scheduler::register_channel(
                 driver_id,
                 ChannelRegistrationPlan {
                     driver_id,
@@ -4761,8 +5095,10 @@ mod tests {
                     extern_name: Vec::new(),
                 },
             )
-        })
-        .collect()
+                .await?,
+            );
+        }
+        Ok(endpoints)
     }
 
     async fn setup_scheduler_with_options(
@@ -4810,8 +5146,8 @@ mod tests {
             DriverBackend::Dummy(crate::driver::DummyDriver::new(options)),
         );
         let scheduler = BatchScheduler::new(driver_id, driver_id, 16, limits, 1);
-        let program_id = crate::scheduler::register_program(driver_id, dummy_program())?;
-        let endpoints = register_test_channels(driver_id, [7, 8])?;
+        let program_id = crate::scheduler::register_program(driver_id, dummy_program()).await?;
+        let endpoints = register_test_channels(driver_id, [7, 8]).await?;
         let bound = crate::scheduler::bind_instance(
             driver_id,
             program_id,
@@ -4821,7 +5157,8 @@ mod tests {
                 channel: 7,
                 bytes: 1u32.to_le_bytes().to_vec(),
             }],
-        )?;
+        )
+        .await?;
         Ok((driver_id, scheduler, bound, endpoints))
     }
 
@@ -4831,9 +5168,7 @@ mod tests {
         let (driver_id, _scheduler, bound, _endpoints) =
             setup_scheduler(operation_log.clone()).await?;
 
-        timeout(
-            Duration::from_secs(5),
-            crate::scheduler::copy_kv_cells(
+        let copy_kv = crate::scheduler::copy_kv_cells(
                 driver_id,
                 vec![PieKvMoveCell {
                     dst_page_id: 1,
@@ -4841,14 +5176,11 @@ mod tests {
                     src_page_id: 2,
                     src_token_offset: 0,
                 }],
-            )?,
-        )
-        .await??;
-        timeout(
-            Duration::from_secs(5),
-            crate::scheduler::copy_rs_d2d(driver_id, &[3], &[4])?,
-        )
-        .await??;
+            )
+            .await?;
+        timeout(Duration::from_secs(5), copy_kv).await??;
+        let copy_state = crate::scheduler::copy_rs_d2d(driver_id, &[3], &[4]).await?;
+        timeout(Duration::from_secs(5), copy_state).await??;
         crate::scheduler::close_instance(&bound)?;
 
         let log = operation_log.lock().unwrap().clone();
@@ -4882,7 +5214,8 @@ mod tests {
                 page_count: 4,
             }],
             Vec::new(),
-        )?;
+        )
+        .await?;
         let launch = bound.reserve_completion();
         crate::scheduler::submit_prebuilt_async(
             dummy_launch(),
@@ -4919,11 +5252,107 @@ mod tests {
         let pacing_wait_id = bound.pacing_wait_id;
         crate::scheduler::close_instance(&bound)?;
 
-        assert!(matches!(
-            pie_waker::WakerTable::global().publish(pacing_wait_id, 1),
-            pie_waker::WakeOutcome::Stale
-        ));
+        timeout(Duration::from_secs(5), async {
+            while pie_waker::WakerTable::global()
+                .published(pacing_wait_id)
+                .is_some()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
         Ok(())
+    }
+
+    #[test]
+    fn cancelled_register_channel_releases_wait_slots_before_creation() {
+        let table = pie_waker::WakerTable::global();
+        let reader_wait_id = table.alloc();
+        let writer_wait_id = table.alloc();
+        let (response, receiver) = tokio::sync::oneshot::channel();
+        drop(receiver);
+        let mut driver = None;
+        let mut channels = HashSet::new();
+
+        let commit = DriverLane::execute_control(
+            &mut driver,
+            &mut channels,
+            QueuedItem::RegisterChannel {
+                plan: ChannelRegistrationPlan {
+                    driver_id: 0,
+                    channel_id: 91,
+                    shape: vec![1],
+                    dtype: pie_driver_abi::PIE_CHANNEL_DTYPE_U32,
+                    host_role: HostRole::None as u8,
+                    seeded: false,
+                    extern_dir: pie_driver_abi::PIE_CHANNEL_EXTERN_NONE,
+                    capacity: 1,
+                    reader_wait_id,
+                    writer_wait_id,
+                    extern_name: Vec::new(),
+                },
+                response,
+            },
+        );
+
+        assert!(matches!(commit, LaneCommit::None));
+        assert!(table.published(reader_wait_id).is_none());
+        assert!(table.published(writer_wait_id).is_none());
+        assert!(channels.is_empty());
+    }
+
+    #[test]
+    fn cancelled_bind_response_enqueues_instance_rollback() {
+        let pacing_wait_id = pie_waker::WakerTable::global().alloc();
+        let bound = BoundInstance::new(
+            7,
+            11,
+            PieInstanceBinding {
+                instance_id: 41,
+                geometry_class: pie_driver_abi::GeometryClass::Host as u32,
+                reserved0: 0,
+            },
+            pacing_wait_id,
+        );
+        let (response, receiver) = tokio::sync::oneshot::channel();
+        drop(receiver);
+        let (rollback_tx, rollback_rx) = crossbeam::channel::unbounded();
+        let mut lane_inflight = 1;
+        let mut launches = VecDeque::new();
+        let mut control = None;
+        let mut instances = HashMap::new();
+
+        BatchScheduler::apply_lane_reply(
+            LaneReply::ControlDone {
+                token: 1,
+                commit: LaneCommit::BindInstance {
+                    bound,
+                    respond: BindRespond::Bind(response),
+                },
+            },
+            &mut lane_inflight,
+            &mut launches,
+            &mut control,
+            &mut instances,
+            &rollback_tx,
+        );
+
+        assert!(matches!(
+            rollback_rx.try_recv(),
+            Ok(SchedulerItem::CloseInstance {
+                id: 41,
+                pacing_wait_id: wait_id,
+            }) if wait_id == pacing_wait_id
+        ));
+        instances
+            .remove(&41)
+            .expect("cancelled bind remains tracked until ordered rollback")
+            .close_wait_slots();
+        assert!(
+            pie_waker::WakerTable::global()
+                .published(pacing_wait_id)
+                .is_none()
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -4942,6 +5371,7 @@ mod tests {
                 bytes: 1u32.to_le_bytes().to_vec(),
             }],
         )
+        .await
         .expect_err("duplicate requested instance id must be rejected");
         assert!(error.to_string().contains("already bound"));
 
@@ -5511,7 +5941,7 @@ mod tests {
         let operation_log = Arc::new(Mutex::new(Vec::new()));
         let (driver_id, scheduler, bound, _endpoints) = setup_scheduler(operation_log).await?;
         let pid = ProcessId::new_v4();
-        scheduler.handle.freeze_pipeline(pid)?;
+        scheduler.handle.freeze_pipeline(pid).await?;
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let prepare_attempts = attempts.clone();
         let preparation: crate::scheduler::LaunchPreparation = Box::new(move |_| {
@@ -5549,7 +5979,7 @@ mod tests {
         let operation_log = Arc::new(Mutex::new(Vec::new()));
         let (driver_id, scheduler, bound, _endpoints) = setup_scheduler(operation_log).await?;
         let pid = ProcessId::new_v4();
-        scheduler.handle.freeze_pipeline(pid)?;
+        scheduler.handle.freeze_pipeline(pid).await?;
         let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let prepare_attempts = attempts.clone();
         let preparation: crate::scheduler::LaunchPreparation = Box::new(move |_| {
@@ -5938,7 +6368,7 @@ mod tests {
                 ..DummyDriverOptions::default()
             })
             .await?;
-        let _secondary_endpoints = register_test_channels(driver_id, [17, 18])?;
+        let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
             bound_a.program_id,
@@ -5948,7 +6378,8 @@ mod tests {
                 channel: 17,
                 bytes: 1u32.to_le_bytes().to_vec(),
             }],
-        )?;
+        )
+        .await?;
 
         let first = bound_a.reserve_completion();
         crate::scheduler::submit_prebuilt_async(
@@ -6061,7 +6492,7 @@ mod tests {
                 ..DummyDriverOptions::default()
             })
             .await?;
-        let _secondary_endpoints = register_test_channels(driver_id, [17, 18])?;
+        let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
             bound_a.program_id,
@@ -6071,7 +6502,8 @@ mod tests {
                 channel: 17,
                 bytes: 1u32.to_le_bytes().to_vec(),
             }],
-        )?;
+        )
+        .await?;
 
         let first = bound_a.reserve_completion();
         crate::scheduler::submit_prebuilt_async(
@@ -6082,7 +6514,7 @@ mod tests {
             first.clone(),
         )?;
 
-        let resize_join = std::thread::spawn(move || {
+        let resize_join = tokio::spawn(async move {
             crate::scheduler::resize_pool(
                 driver_id,
                 7,
@@ -6093,6 +6525,7 @@ mod tests {
                 }],
                 Vec::new(),
             )
+            .await
         });
 
         tokio::time::sleep(Duration::from_millis(10)).await;
@@ -6127,7 +6560,7 @@ mod tests {
         );
 
         timeout(Duration::from_secs(5), first).await??;
-        let resize = resize_join.join().unwrap()?;
+        let resize = resize_join.await??;
         tokio::time::sleep(Duration::from_millis(10)).await;
         let during_control = operation_log.lock().unwrap().clone();
         assert_eq!(
@@ -6184,7 +6617,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn close_waits_for_accepted_launch_then_succeeds() -> anyhow::Result<()> {
+    async fn close_enqueues_before_accepted_launch_retires() -> anyhow::Result<()> {
         let operation_log = Arc::new(Mutex::new(Vec::new()));
         let (_driver_id, _scheduler, bound, _endpoints) =
             setup_scheduler_with_options(DummyDriverOptions {
@@ -6203,18 +6636,23 @@ mod tests {
             launch.clone(),
         )?;
 
-        let close_bound = std::thread::spawn({
-            let bound = bound;
-            move || crate::scheduler::close_instance(&bound)
-        });
-
-        std::thread::sleep(Duration::from_millis(10));
+        let started = std::time::Instant::now();
+        crate::scheduler::close_instance(&bound)?;
         assert!(
-            !close_bound.is_finished(),
-            "close should block until accepted launch retires"
+            started.elapsed() < Duration::from_millis(10),
+            "fire-and-forget close must return after enqueue"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(
+            !operation_log
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|entry| entry == "close_instance"),
+            "native close still waits for the accepted launch to retire"
         );
         timeout(Duration::from_secs(5), launch).await??;
-        close_bound.join().unwrap()?;
+        wait_for_operation_count(&operation_log, "close_instance", 1).await;
 
         let log = operation_log.lock().unwrap().clone();
         let launch_idx = log.iter().position(|entry| entry == "launch").unwrap();
@@ -6229,21 +6667,25 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn stale_instance_handles_are_rejected() -> anyhow::Result<()> {
+    #[tokio::test(flavor = "current_thread")]
+    async fn stale_instance_close_is_fire_and_forget() -> anyhow::Result<()> {
         let operation_log = Arc::new(Mutex::new(Vec::new()));
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async move {
-            let (_driver_id, _scheduler, bound, _endpoints) =
-                setup_scheduler(operation_log).await?;
-            crate::scheduler::close_instance(&bound)?;
-            let err = crate::scheduler::close_instance(&bound).unwrap_err();
-            assert!(err.to_string().contains("stale"));
-            Ok::<_, anyhow::Error>(())
-        })?;
+        let (_driver_id, scheduler, bound, endpoints) =
+            setup_scheduler(operation_log.clone()).await?;
+        crate::scheduler::close_instance(&bound)?;
+        crate::scheduler::close_instance(&bound)?;
+        drop(endpoints);
+        drop(scheduler);
+        assert_eq!(
+            operation_log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|entry| entry.as_str() == "close_instance")
+                .count(),
+            2,
+            "both fire-and-forget requests are attempted; stale-close diagnostics are scheduler-owned"
+        );
         Ok(())
     }
 
@@ -6263,8 +6705,8 @@ mod tests {
                 ..DummyDriverOptions::default()
             })
             .await?;
-        let program_id = crate::scheduler::register_program(driver_id, dummy_program())?;
-        let _secondary_endpoints = register_test_channels(driver_id, [17, 18])?;
+        let program_id = crate::scheduler::register_program(driver_id, dummy_program()).await?;
+        let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
             program_id,
@@ -6274,7 +6716,8 @@ mod tests {
                 channel: 17,
                 bytes: 1u32.to_le_bytes().to_vec(),
             }],
-        )?;
+        )
+        .await?;
 
         let launch = bound_a.reserve_completion();
         crate::scheduler::submit_prebuilt_async(
@@ -6288,13 +6731,12 @@ mod tests {
         // Give the worker a moment to dispatch A's launch into flight.
         std::thread::sleep(Duration::from_millis(20));
         let started = std::time::Instant::now();
-        let close_b =
-            std::thread::spawn(move || crate::scheduler::close_instance(&bound_b));
-        close_b.join().unwrap()?;
+        crate::scheduler::close_instance(&bound_b)?;
         assert!(
             started.elapsed() < Duration::from_millis(120),
             "idle-instance close must not wait for the pipe to drain"
         );
+        wait_for_operation_count(&operation_log, "close_instance", 1).await;
 
         let log = operation_log.lock().unwrap().clone();
         let launch_idx = log.iter().position(|entry| entry == "launch");
@@ -6311,19 +6753,17 @@ mod tests {
     /// control burst (cohort swap: dozens of closes + binds) interleaves
     /// with the outer loop's channel draining — readiness credits publish
     /// between controls instead of piling up while the wave window ages.
-    #[test]
-    fn one_synchronous_control_dispatches_per_pass() {
-        let (tx_a, rx_a) = crossbeam::channel::bounded(1);
-        let (tx_b, rx_b) = crossbeam::channel::bounded(1);
+    #[tokio::test(flavor = "current_thread")]
+    async fn one_synchronous_control_dispatches_per_pass() {
+        let (tx_a, mut rx_a) = tokio::sync::oneshot::channel();
+        let (tx_b, mut rx_b) = tokio::sync::oneshot::channel();
         let mut pending = VecDeque::from([
-            QueuedItem::CloseInstance {
-                id: 71,
-                pacing_wait_id: 0,
+            QueuedItem::RegisterProgram {
+                plan: dummy_program(),
                 response: tx_a,
             },
-            QueuedItem::CloseInstance {
-                id: 72,
-                pacing_wait_id: 0,
+            QueuedItem::RegisterProgram {
+                plan: dummy_program(),
                 response: tx_b,
             },
         ]);
@@ -6365,11 +6805,14 @@ mod tests {
         );
         assert!(progress);
         assert!(
-            rx_a.try_recv().is_ok(),
-            "the first close dispatches this pass"
+            timeout(Duration::from_secs(5), &mut rx_a).await.is_ok(),
+            "the first control dispatches this pass"
         );
         assert!(
-            rx_b.try_recv().is_err(),
+            matches!(
+                rx_b.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            ),
             "the second control waits for the next pass"
         );
         assert_eq!(pending.len(), 1);
@@ -6397,8 +6840,8 @@ mod tests {
                 ..DummyDriverOptions::default()
             })
             .await?;
-        let program_id = crate::scheduler::register_program(driver_id, dummy_program())?;
-        let _secondary_endpoints = register_test_channels(driver_id, [17, 18])?;
+        let program_id = crate::scheduler::register_program(driver_id, dummy_program()).await?;
+        let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
             program_id,
@@ -6408,9 +6851,11 @@ mod tests {
                 channel: 17,
                 bytes: 1u32.to_le_bytes().to_vec(),
             }],
-        )?;
+        )
+        .await?;
 
-        let resize = crate::scheduler::resize_pool(driver_id, 9, 16, Vec::new(), Vec::new())?;
+        let resize =
+            crate::scheduler::resize_pool(driver_id, 9, 16, Vec::new(), Vec::new()).await?;
         let a = bound_a.reserve_completion();
         crate::scheduler::submit_prebuilt_async(
             dummy_launch(),
@@ -6657,7 +7102,8 @@ mod tests {
                 canonical_bytes: exporter_bytes,
                 sidecar_bytes: Vec::new(),
             },
-        )?;
+        )
+        .await?;
         let importer_program = crate::scheduler::register_program(
             driver_id,
             ProgramRegistration {
@@ -6665,7 +7111,8 @@ mod tests {
                 canonical_bytes: importer_bytes,
                 sidecar_bytes: Vec::new(),
             },
-        )?;
+        )
+        .await?;
         let shared = crate::scheduler::register_channel(
             driver_id,
             ChannelRegistrationPlan {
@@ -6681,7 +7128,8 @@ mod tests {
                 writer_wait_id: 0,
                 extern_name: b"shared".to_vec(),
             },
-        )?;
+        )
+        .await?;
         let reader = crate::scheduler::register_channel(
             driver_id,
             ChannelRegistrationPlan {
@@ -6697,17 +7145,25 @@ mod tests {
                 writer_wait_id: 0,
                 extern_name: Vec::new(),
             },
-        )?;
+        )
+        .await?;
         let _ = shared;
-        let exporter =
-            crate::scheduler::bind_instance(driver_id, exporter_program, 61, vec![91], Vec::new())?;
+        let exporter = crate::scheduler::bind_instance(
+            driver_id,
+            exporter_program,
+            61,
+            vec![91],
+            Vec::new(),
+        )
+        .await?;
         let importer = crate::scheduler::bind_instance(
             driver_id,
             importer_program,
             62,
             vec![91, 92],
             Vec::new(),
-        )?;
+        )
+        .await?;
 
         // A parked take on the importer's reader — a task that never
         // submitted anything — observes the cross-instance flow end to end.
@@ -6787,7 +7243,7 @@ mod tests {
 
     /// Binds a second instance on the same program/driver as `bound_a`, for
     /// tests that need two independent pipelines' fires in flight at once.
-    fn bind_second_instance(
+    async fn bind_second_instance(
         driver_id: usize,
         bound_a: &crate::driver::BoundInstance,
         channel_ids: [u64; 2],
@@ -6796,7 +7252,7 @@ mod tests {
         crate::driver::BoundInstance,
         Vec<Arc<crate::driver::ChannelEndpoint>>,
     )> {
-        let endpoints = register_test_channels(driver_id, channel_ids)?;
+        let endpoints = register_test_channels(driver_id, channel_ids).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
             bound_a.program_id,
@@ -6806,7 +7262,8 @@ mod tests {
                 channel: channel_ids[0],
                 bytes: 1u32.to_le_bytes().to_vec(),
             }],
-        )?;
+        )
+        .await?;
         Ok((bound_b, endpoints))
     }
 
@@ -6822,7 +7279,7 @@ mod tests {
         )
         .await?;
         let (bound_b, _secondary_endpoints) =
-            bind_second_instance(driver_id, &bound_a, [27, 28], 52)?;
+            bind_second_instance(driver_id, &bound_a, [27, 28], 52).await?;
 
         let pid_a = ProcessId::new_v4();
         let pid_b = ProcessId::new_v4();
@@ -6898,7 +7355,7 @@ mod tests {
         )
         .await?;
         let (bound_b, _secondary_endpoints) =
-            bind_second_instance(driver_id, &bound_a, [29, 30], 53)?;
+            bind_second_instance(driver_id, &bound_a, [29, 30], 53).await?;
         let pid_a = ProcessId::new_v4();
         let pid_b = ProcessId::new_v4();
 
@@ -6949,7 +7406,7 @@ mod tests {
         let (driver_id, _scheduler, bound_a, _endpoints) =
             setup_scheduler_with_limits(DummyDriverOptions::default(), coalescing_limits()).await?;
         let (bound_b, _secondary_endpoints) =
-            bind_second_instance(driver_id, &bound_a, [27, 28], 54)?;
+            bind_second_instance(driver_id, &bound_a, [27, 28], 54).await?;
 
         let pid_a = ProcessId::new_v4();
         let pid_b = ProcessId::new_v4();
@@ -7060,11 +7517,9 @@ mod tests {
         pending.push_back(QueuedItem::Launch(dummy_launch_request(pipeline_a, 1)));
         pending.push_back(QueuedItem::Launch(dummy_launch_request(pipeline_a, 1)));
         pending.push_back(QueuedItem::Launch(dummy_launch_request(pipeline_b, 2)));
-        let (close_tx, _close_rx) = crossbeam::channel::bounded(1);
         pending.push_back(QueuedItem::CloseInstance {
             id: 9,
             pacing_wait_id: 0,
-            response: close_tx,
         });
 
         assert!(BatchScheduler::rotate_launch_for_wave_work(

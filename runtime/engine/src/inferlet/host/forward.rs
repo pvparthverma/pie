@@ -521,7 +521,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     channel_ids.clone(),
                     seed_values,
                     geometry_class,
-                ) {
+                ).await {
                     Ok(pair) => pair,
                     Err(error) => {
                         for attached in &cells {
