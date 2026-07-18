@@ -1,0 +1,69 @@
+# PTIR diagnostic status
+
+Date: 2026-07-18  
+Ground truth: north-star autonomous closeout
+
+## Current production baseline
+
+| item | value |
+|---|---:|
+| runahead depth | 2 |
+| Tokio workers on reference host | 32 (host-derived) |
+| prewarm width | 64 |
+| fresh whole | 27,619 tok/s |
+| fresh steady | 39,270 tok/s |
+| vLLM anchor | 33,273 tok/s |
+| gate-1 trigger | 35.5k whole |
+| gate-1 target | approximately 36.6k whole |
+
+Final production engine:
+`aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215`.
+Both c1 shapes produce `66fdcecbbed100f1`.
+
+## Solved diagnoses
+
+| line | status | evidence |
+|---|---|---|
+| P1 raggedness owner | solved | depth2 is the dose-response winner |
+| Composer ramp capacity | refuted | queued-ready prefills median zero |
+| Ramp supply direction | solved | first-fire supply reproduces start spread |
+| Prewarm nominal width as sole owner | refuted | service inflates before average width saturation |
+| Upstream receipt serialization | confirmed | multiplexing cut receipt span 144.2 to 1.6 ms |
+| Join-period absorption premise | refuted | 4.5-11.2 us/join |
+| N6 | cancelled | operator ruling |
+
+## Open ramp line
+
+The binding design point is now narrower:
+
+> multiplex before `process::spawn`, then pace process-task creation before the
+> Tokio wake burst.
+
+A2 pacing inside `Process::run` capped concurrency and improved steady density,
+but sat downstream of the receipt-to-task envelope. A3 multiplexing removed
+that envelope, but simultaneous task creation raised missing to 18.46/wave and
+triggered the stop rule. Combining those mechanisms requires a new design and
+operator approval.
+
+## Open steady lines
+
+- N3 needs re-scope. The hard-default token value is already device-carried
+  through `tok_in` and pending channel cells; no duplicate carrier should be
+  built.
+- Scheduler cost remains unknown. C1's aggregate timers/procfs observer changed
+  steady by -8.75% and is void.
+- WavePlan unification is designed on correctness grounds only.
+
+## Parked
+
+- E4 system/runtime latency tail
+- exact A1 per-lane classifier
+- FIFO retirement HOL
+- prep parallelism
+- 20.4 ms drain residual, except after a future landed ramp change
+- public-claim benchmark variants
+
+## Gate status
+
+Gate-1 was not attempted. No valid n=3 battery reached the 35.5k trigger, so no
+fresh vLLM anchor was run.

@@ -4302,3 +4302,40 @@ Dense bitset lane state is a separate future step.
 
 Per the run order, this is design only. C1 produced no accepted materiality
 number, so no scheduler-core implementation is authorized.
+
+### Iteration 97 — autonomous north-star closeout
+
+No experiment passed every landing gate. Production retains the depth-2
+correction (`0c8036e5`) and otherwise remains workers32/prewarm64. The fresh
+n=3 production-behavior baseline is 27,619 whole /39,270 steady; no battery
+reached the 35.5k D1 trigger, so gate-1 and a fresh vLLM anchor were not
+attempted.
+
+Trajectory and dispositions:
+
+| point | whole | steady | result |
+|---|---:|---:|---|
+| fresh A0 baseline | 27,619 | 39,270 | production behavior |
+| workers16 pin | 26,780 | 37,329 | failed/branched |
+| paced birth | 27,529 | 39,683 | below threshold + bitwise fail |
+| multiplexed ingest | 27,249 | 36,458 | n=1 missing stop |
+
+The durable new diagnosis is compositional: multiplexing before
+`process::spawn` removes the upstream envelope, while pacing after
+`Process::run` improves density but is too late. A future design must pace
+process-task creation behind multiplexed receipt. It was not pre-authorized
+and is in `ptir-decisions-pending.md`.
+
+B2 is parked because the named host-fed token-value dependency is already
+absent in the device-composed path. C1 is perturbation-void. WavePlan remains
+design-only.
+
+Final production engine SHA
+`aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215`;
+inferlet SHA
+`f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732`;
+c1 is `66fdcecbbed100f1` on both 256 and 128 shapes. Tracked source is clean,
+raw profiling artifacts are retained, and no serve/benchmark processes remain.
+Reports: `ptir-north-star-report.md`,
+`profiling-artifacts/north-star/final-report.json`, and updated
+`ptir-diag.md`.

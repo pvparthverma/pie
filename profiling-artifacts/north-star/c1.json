@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "purpose": "final production bitwise verification only; throughput is n=1 and not promoted",
+  "embedded_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+  "inferlet_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+  "shape_256": {
+    "first_request_sha256_prefix": "66fdcecbbed100f1",
+    "output_tok_per_s_unpromoted": 28022.439710866394
+  },
+  "shape_128": {
+    "first_request_sha256_prefix": "66fdcecbbed100f1",
+    "output_tok_per_s_unpromoted": 26256.682501025763
+  },
+  "passed": true
+}

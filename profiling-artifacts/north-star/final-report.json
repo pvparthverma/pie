@@ -1,0 +1,116 @@
+{
+  "schema": 1,
+  "status": "AUTONOMOUS_RUN_COMPLETE_GATE_NOT_ATTEMPTED",
+  "production_source_commit": "f7b2f45df6e4f451afbc5508cf1985abb730e813",
+  "production_engine_sha256": "aa7ad124fa1ddd6fc5bd82fbb36fc08d6ee0b5f1f286a3b89e09425d862fe215",
+  "production_inferlet_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+  "final_defaults": {
+    "runahead_depth": 2,
+    "worker_threads": "host-derived; resolves to 32 on the reference host",
+    "prewarm_width": 64
+  },
+  "trajectory": [
+    {
+      "point": "ratified N9 depth2",
+      "whole_tok_per_s": 29440.882643357287,
+      "steady_tok_per_s": 39421.069138244,
+      "sample_size": 3,
+      "status": "historical input"
+    },
+    {
+      "point": "fresh A0 workers32/prewarm64",
+      "whole_tok_per_s": 27618.825286247586,
+      "steady_tok_per_s": 39269.8792501098,
+      "sample_size": 3,
+      "status": "final production behavior baseline"
+    },
+    {
+      "point": "A0 workers16/prewarm64",
+      "whole_tok_per_s": 26780.145659615075,
+      "steady_tok_per_s": 37328.82011254768,
+      "sample_size": 3,
+      "status": "failed gates; branched"
+    },
+    {
+      "point": "A2 paced birth admission",
+      "whole_tok_per_s": 27529.246787683777,
+      "steady_tok_per_s": 39682.522973132,
+      "sample_size": 3,
+      "status": "whole +0.95%, below threshold; bitwise failed; branched"
+    },
+    {
+      "point": "A3 multiplexed ingest",
+      "whole_tok_per_s": 27248.797628141917,
+      "steady_tok_per_s": 36457.98961989318,
+      "sample_size": 1,
+      "status": "fail-stopped on missing; no claim"
+    }
+  ],
+  "landed_changes": [
+    {
+      "change": "Restore operator-ratified depth-2 default in runtime and inferlet SDK",
+      "commit": "0c8036e5",
+      "performance_claim": "none beyond the accepted N9 depth verdict",
+      "bitwise_both_shapes": true
+    }
+  ],
+  "branched_attempts": [
+    {
+      "branch": "experiments/north-star-a0-pin",
+      "reason": "missed whole/steady reproduction and demotion gates"
+    },
+    {
+      "branch": "experiments/north-star-a2-paced-birth",
+      "reason": "whole gain below 5%, envelope target refuted, bitwise failed"
+    },
+    {
+      "branch": "experiments/north-star-a3-multiplexed-ingest",
+      "reason": "missing stop rule after pair 1 despite upstream envelope improvement"
+    },
+    {
+      "branch": "experiments/north-star-c1-scheduler-cost",
+      "reason": "observer changed whole -2.23% and steady -8.75%; vantage void"
+    }
+  ],
+  "track_verdicts": {
+    "A0": "workers16 pin rejected; depth2 correction retained",
+    "A1": "paced-admission delta completed before code",
+    "A2": "branched after one implementation; second-iteration condition not met",
+    "A3": "upstream transport serialization confirmed; intervention fail-stopped",
+    "A4": "not triggered because no ramp change landed",
+    "B1": "N3 named host-value dependency contradicted by current device-composed path",
+    "B2": "parked for operator re-scope; no build",
+    "C1": "perturbation void; no materiality result",
+    "C2": "WavePlan design completed; no build",
+    "D1": "not triggered; no battery reached 35.5k whole",
+    "D2": "complete"
+  },
+  "gate_status": {
+    "fresh_vllm_anchor_run": false,
+    "reason": "D1 trigger was not reached",
+    "gate_1": "NOT ATTEMPTED",
+    "highest_valid_n3_candidate_whole_tok_per_s": 27529.246787683777
+  },
+  "new_ground_truth": {
+    "ramp": "The upstream session/process-task release point is the actionable envelope boundary. Multiplexing cut receipt span 144.2 to 1.6 ms and first-ready span 44.2 ms, but an unpaced spawn burst destroyed steady density.",
+    "steady": "Pacing after Process::run is too late for the envelope but improves density. The needed combined pre-spawn paced release was not pre-authorized.",
+    "n3": "The already pre-enqueued token value is device-carried through tok_in/pending_cell; the host-value premise requires re-scope.",
+    "scheduler_cost": "Still unmeasured: the aggregate observer perturbed the scheduler."
+  },
+  "production_hygiene": {
+    "tracked_source_clean": true,
+    "raw_untracked_profiling_artifacts_retained": true,
+    "production_engine_rebuilt": true,
+    "serve_or_benchmark_processes_left": 0,
+    "experiment_code_in_production": false,
+    "final_c1_both_shapes": "66fdcecbbed100f1"
+  },
+  "documents": [
+    "ptir-paced-admission-delta.md",
+    "ptir-n3-delta.md",
+    "ptir-waveplan-delta.md",
+    "ptir-decisions-pending.md",
+    "ptir-diag.md",
+    "ptir-north-star-report.md"
+  ]
+}
