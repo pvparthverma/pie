@@ -4480,5 +4480,14 @@ Conditional off-CPU stacks were attempted, but all 429 `/proc` stack reads
 were denied (`perf_event_paranoid=4`, no sudo). Wchan attribution remains
 417/429 at `futex_do_wait`; stack owner is blocked.
 
+The operator subsequently authorized privileged BCC. A one-second
+ramp+early-steady off-CPU capture attributed the 16 main workers' 11.96
+core-seconds as: 46.9% true idle futex park, **26.4% blocking driver
+`SubmissionCompletion` crossbeam receive**, **17.2% `KvStore` mutex wait**,
+6.1% other named waits, 3.3% epoll, 0.12% Wasmtime/hostcall, and only 0.004%
+stderr/fire-timing lock. This identifies the missing sleep state but is
+conditional rather than a ramp-only share because the capture spans one
+second.
+
 Report: `ptir-n11-fire-timing-report.md`; machine result:
 `profiling-artifacts/n11-fire-timing/final-report.json`.

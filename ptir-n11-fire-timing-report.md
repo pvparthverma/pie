@@ -244,14 +244,37 @@ Existing `ProcessCtx + Store` substamps:
 ## Conditional off-CPU escalation
 
 The trigger fired: A envelope ≥180 ms and 80–88% of workers were sleeping.
-An external periodic kernel-stack arm attempted 429 sleeping-worker samples.
-All `/proc/<tid>/stack` reads returned `PermissionError`; bpftrace/perf
-off-CPU attribution was unavailable with `perf_event_paranoid=4` and no
-noninteractive sudo.
+An external periodic kernel-stack arm first attempted 429 sleeping-worker
+samples; all `/proc/<tid>/stack` reads returned `PermissionError`.
 
-The wchan result survives (417/429 samples at `futex_do_wait`), but stack-level
-attribution is **BLOCKED by host permissions**. No throughput claim is made
-from this diagnostic.
+After privileged BCC access was authorized, `offcputime-bpfcc` attached before
+measured execution and captured one second of user+kernel off-CPU stacks. It
+includes ramp plus early steady, so it cannot assign a ramp-only share and
+makes no throughput claim.
+
+Sixteen main workers accumulated 11.96 core-seconds off-CPU:
+
+| Stack category | Off-CPU | Share |
+|---|---:|---:|
+| true idle futex park | 5.608 core-s | 46.89% |
+| **driver `SubmissionCompletion` crossbeam receive** | **3.153** | **26.37%** |
+| **`KvStore` blocking mutex lock** | **2.058** | **17.21%** |
+| other named waits | 0.726 | 6.07% |
+| Tokio epoll park | 0.399 | 3.34% |
+| Wasmtime/hostcall | 0.014 | 0.12% |
+| stderr/fire-timing lock | **0.00045** | **0.004%** |
+
+This directly explains N10's “sleeping but neither busy nor runqueue-wait”
+state: substantial main-worker time is spent in synchronous driver-completion
+receives and the KV-store mutex. The proposed stderr lock is negligible in
+the off-CPU stacks.
+
+Because the capture spans one second rather than the exact 0–300 ms window,
+these are **conditional attribution candidates**, not accepted ramp shares.
+Raw local trace:
+`profiling-artifacts/n11-fire-timing/offcpu-bcc-v3/offcpu.txt`; committed
+summary:
+`profiling-artifacts/n11-fire-timing/offcpu-bcc-v3/summary.json`.
 
 ## Strict verdict table
 
@@ -267,7 +290,7 @@ from this diagnostic.
 | Same disease at receipt/task and singleton stages | **REFUTED; distinct mechanisms** |
 | S1 bounded outbox contributor | **VOID, strongly bounded** |
 | S2 filesystem/inode contention | **ACQUITTED** |
-| Off-CPU stack owner | **BLOCKED by permissions** |
+| Off-CPU stack owner | **driver completion receive + KV mutex identified, ramp share conditional** |
 
 No fix, channel resize, filesystem change, or ProgramService bypass was made.
 

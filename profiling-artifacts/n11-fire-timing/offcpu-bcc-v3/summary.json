@@ -1,0 +1,102 @@
+{
+  "capture_duration_s": 1,
+  "main_worker_threads_observed": 16,
+  "total_main_worker_offcpu_us": 11959222,
+  "categories": {
+    "idle_futex_park": {
+      "us": 5608057,
+      "worker_core_equivalent": 5.608057,
+      "fraction": 0.4689315910349352
+    },
+    "driver_submission_completion_recv": {
+      "us": 3153234,
+      "worker_core_equivalent": 3.153234,
+      "fraction": 0.2636654792427133
+    },
+    "kv_store_mutex_lock": {
+      "us": 2058220,
+      "worker_core_equivalent": 2.05822,
+      "fraction": 0.17210316858404334
+    },
+    "other_named": {
+      "us": 725771,
+      "worker_core_equivalent": 0.725771,
+      "fraction": 0.060687141688648305
+    },
+    "tokio_epoll_park": {
+      "us": 399375,
+      "worker_core_equivalent": 0.399375,
+      "fraction": 0.03339473086125502
+    },
+    "wasmtime_fiber_or_hostcall": {
+      "us": 14111,
+      "worker_core_equivalent": 0.014111,
+      "fraction": 0.0011799262527278113
+    },
+    "stdio_or_fire_timing_lock": {
+      "us": 454,
+      "worker_core_equivalent": 0.000454,
+      "fraction": 3.796233567701979e-05
+    }
+  },
+  "examples": {
+    "wasmtime_fiber_or_hostcall": {
+      "us": 1149,
+      "tid": 674668,
+      "user_frames": [
+        "_RNCNCINvNtNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet4host3pie8inferlet11working_set22add_to_linker_instanceNtNtNtBe_7process3ctx10ProcessCtxINtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component8has_data7HasSelfB1I_EEs0_00Bg_"
+      ]
+    },
+    "other_named": {
+      "us": 32077,
+      "tid": 674662,
+      "user_frames": [
+        "_RNCINvNtCs25PEC7Mxk45_16futures_executor10local_pool12run_executorINtNtCs13ARFDxRLcQ_4core6result6ResultbNtCsj2AH1aHaXs5_6anyhow5ErrorENCINvB4_8block_onNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire13drain_settledNtNtNtNtB2z_8inferlet7process3ctx10ProcessCtxE0E0E0B2z_.llvm.5965928791443990635"
+      ]
+    },
+    "stdio_or_fire_timing_lock": {
+      "us": 81,
+      "tid": 674669,
+      "user_frames": [
+        "_RNvMsa_NtNtCs3Hx2NU1n1SL_3std2io5stdioNtB5_6Stdout4lock",
+        "_RNvNtCs99wcsbUnc1E_10pie_engine9scheduler17fire_timing_write"
+      ]
+    },
+    "driver_submission_completion_recv": {
+      "us": 220296,
+      "tid": 674677,
+      "user_frames": [
+        "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_"
+      ]
+    },
+    "idle_futex_park": {
+      "us": 367550,
+      "tid": 674673,
+      "user_frames": []
+    },
+    "tokio_epoll_park": {
+      "us": 50208,
+      "tid": 674669,
+      "user_frames": [
+        "schedule_hrtimeout_range",
+        "ep_poll",
+        "do_epoll_wait",
+        "__x64_sys_epoll_wait",
+        "x64_sys_call",
+        "do_syscall_64",
+        "entry_SYSCALL_64_after_hwframe",
+        "__syscall_cancel_arch",
+        "epoll_wait",
+        "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+      ]
+    },
+    "kv_store_mutex_lock": {
+      "us": 140508,
+      "tid": 674676,
+      "user_frames": [
+        "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+      ]
+    }
+  },
+  "lost_stack_traces": 11
+}

@@ -82,6 +82,14 @@ tails had Jaccard 0.041 and Spearman -0.274, showing distinct mechanisms.
 The bounded outbox remains void but never exceeded depth179/1000; filesystem
 contention is acquitted by zero filesystem wchans and ctx/store max 0.020 ms.
 
+N11's privileged conditional off-CPU arm finally names the missing worker
+state. Over a one-second ramp+early-steady capture, main workers spent 26.4%
+of off-CPU time in blocking driver `SubmissionCompletion` crossbeam receives
+and 17.2% waiting on the `KvStore` mutex; true idle park was 46.9%.
+Fire-timing stderr locks were only 0.004%. These are now the leading
+shared-poll-delay candidates, but their exact ramp-only shares remain
+conditional because the BCC capture was not limited to 0–300 ms.
+
 ## Open steady lines
 
 - N3 is reopened. The fixed-path token payload is device-carried, but

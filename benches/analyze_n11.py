@@ -498,6 +498,7 @@ def main() -> None:
     parser.add_argument("--singleton-reanalysis", type=Path, required=True)
     parser.add_argument("--bisect", type=Path, required=True)
     parser.add_argument("--offcpu-stacks", type=Path, required=True)
+    parser.add_argument("--bcc-offcpu-summary", type=Path)
     parser.add_argument("--json-out", type=Path, required=True)
     args = parser.parse_args()
     output_dir = args.json_out.parent / "derived"
@@ -561,6 +562,11 @@ def main() -> None:
     offcpu_rows = list(csv.DictReader(args.offcpu_stacks.open()))
     offcpu_errors = Counter(row["error"] for row in offcpu_rows)
     offcpu_wchans = Counter(row["wchan"] for row in offcpu_rows)
+    bcc_offcpu = (
+        json.loads(args.bcc_offcpu_summary.read_text())
+        if args.bcc_offcpu_summary is not None
+        else None
+    )
     output = {
         "schema": 1,
         "status": "complete-under-operator-stop-override",
@@ -673,10 +679,15 @@ def main() -> None:
             "stack_errors": dict(offcpu_errors),
             "wchan_counts": dict(offcpu_wchans),
             "kernel_stack_attribution": (
-                "BLOCKED: /proc thread stacks denied by kernel permissions; "
-                "bpftrace/perf off-CPU tracing unavailable with perf_event_paranoid=4 "
-                "and no noninteractive sudo"
+                "Privileged BCC captured one second of ramp plus early steady; "
+                "no throughput claim and ramp-only shares remain conditional."
+                if bcc_offcpu is not None
+                else (
+                    "BLOCKED: /proc thread stacks denied by kernel permissions; "
+                    "bpftrace/perf off-CPU tracing unavailable."
+                )
             ),
+            "bcc_one_second": bcc_offcpu,
             "throughput_claimed": False,
         },
     }
