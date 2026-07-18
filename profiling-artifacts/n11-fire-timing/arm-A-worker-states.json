@@ -1,0 +1,71 @@
+[
+  {
+    "repetition": 1,
+    "samples": 480,
+    "state_fraction": {
+      "S": 0.88125,
+      "R": 0.11875
+    },
+    "top_sleep_wchans": [
+      [
+        "futex_do_wait",
+        419
+      ],
+      [
+        "ep_poll",
+        3
+      ],
+      [
+        "0",
+        1
+      ]
+    ],
+    "filesystem_wchan_fraction": 0.0
+  },
+  {
+    "repetition": 2,
+    "samples": 480,
+    "state_fraction": {
+      "R": 0.13541666666666666,
+      "S": 0.8645833333333334
+    },
+    "top_sleep_wchans": [
+      [
+        "futex_do_wait",
+        407
+      ],
+      [
+        "ep_poll",
+        6
+      ],
+      [
+        "0",
+        2
+      ]
+    ],
+    "filesystem_wchan_fraction": 0.0
+  },
+  {
+    "repetition": 3,
+    "samples": 480,
+    "state_fraction": {
+      "S": 0.8020833333333334,
+      "R": 0.19791666666666666
+    },
+    "top_sleep_wchans": [
+      [
+        "futex_do_wait",
+        376
+      ],
+      [
+        "ep_poll",
+        6
+      ],
+      [
+        "0",
+        3
+      ]
+    ],
+    "filesystem_wchan_fraction": 0.0
+  }
+]

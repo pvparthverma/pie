@@ -4438,3 +4438,47 @@ No n=3 claim is accepted. The implementation is preserved only on
 `experiments/n10-prelinked-instance-pre`; production is restored unchanged.
 Report: `ptir-n10-prelinked-instance-pre-report.md`; machine result:
 `profiling-artifacts/n10-prelinked-instance-pre/final-report.json`.
+
+### Iteration 102 — N11: fire timing does not manufacture the ramp; producer-depth drift located
+
+N11 and both addenda were preregistered in
+`profiling-artifacts/n11-fire-timing/predictions.json` before arms. The first
+A capture was discarded after discovering a stale guest3 WASM; all accepted
+arms use rebuilt guest2 SHA `8eea2f77...` and one engine
+`a15cc7b6...`.
+
+Device first-full medians were A 256.749 ms, B full-timing regular-file
+271.134 ms, and C full-timing tmpfs 298.188 ms. A/B=0.947 passes the 0.85
+envelope acquittal rule: full fire timing does not manufacture the ramp.
+It still moved whole -3.11% and emitted about 6.8k timestamped events in the
+first 300 ms.
+
+The stderr convoy hypothesis was not confirmed. Prior routing and B were
+regular files, not pipes. Main workers slept in `futex_do_wait` at nearly the
+same rates in A/B/C (86.5/86.3/83.5%); no pipe/write wchan differentiated B.
+Tmpfs C improved whole 4.7% versus B but worsened device envelope 10.0%, so
+neither backing-store nor lock/syscall dominance passed strictly.
+
+A itself failed the pin-health rule: 25,514 whole and 574 demotions. The tree
+bisect held engine cap2 fixed and changed only compiled guest depth. Guest3
+versus guest2 improved whole +8.25%, steady +4.24%, missing 20.35→0, and
+demotions 574→371. The old factorial anchor was effectively guest3/cap2; the
+later matched guest2/cap2 default removed its queued-credit reservoir.
+
+Arm D's in-memory roundtrip ledger failed perturbation (-2.20% whole, -8.92%
+steady), so its p90s are void. Existing-ledger R1 nevertheless confirmed the
+singleton amplifier: 76.9% of p90+ get_component completions clustered within
+1 ms. R2 showed distinct earlier-task and singleton tails (Jaccard 0.041,
+Spearman -0.274), refuting a shared-lane root disease.
+
+S1 traffic is exactly 512 messages (256 launch responses + 256 Returns), no
+per-token streaming; the channel never exceeded audited depth179/1000, but D
+failure leaves the strict verdict void. S2 is acquitted: no filesystem wchans,
+ctx/store p99 about 0.01 ms, max 0.020 ms.
+
+Conditional off-CPU stacks were attempted, but all 429 `/proc` stack reads
+were denied (`perf_event_paranoid=4`, no sudo). Wchan attribution remains
+417/429 at `futex_do_wait`; stack owner is blocked.
+
+Report: `ptir-n11-fire-timing-report.md`; machine result:
+`profiling-artifacts/n11-fire-timing/final-report.json`.

@@ -78,6 +78,7 @@ def sample_schedstat(
     thread_csv: Path,
     group_csv: Path,
     summary_json: Path,
+    stack_csv: Path | None,
 ) -> None:
     thread_csv.parent.mkdir(parents=True, exist_ok=True)
     started_ns = time.monotonic_ns()
@@ -85,6 +86,7 @@ def sample_schedstat(
     previous = read_threads(pid)
     thread_rows: list[dict[str, Any]] = []
     group_rows: list[dict[str, Any]] = []
+    stack_rows: list[dict[str, Any]] = []
     samples = max(1, duration_ms // interval_ms)
     for sample in range(1, samples + 1):
         deadline_ns = started_ns + sample * interval_ms * 1_000_000
@@ -93,6 +95,31 @@ def sample_schedstat(
             time.sleep(remaining)
         current_ns = time.monotonic_ns()
         current = read_threads(pid)
+        if stack_csv is not None:
+            for tid in sorted(main_worker_tids):
+                row = current.get(tid)
+                if row is None or row[4] not in ("S", "D"):
+                    continue
+                try:
+                    stack = Path(f"/proc/{pid}/task/{tid}/stack").read_text()
+                    stack_error = ""
+                except (FileNotFoundError, PermissionError, ProcessLookupError) as error:
+                    stack = ""
+                    stack_error = type(error).__name__
+                stack_rows.append(
+                    {
+                        "sample": sample,
+                        "elapsed_ms": (current_ns - started_ns) / 1_000_000,
+                        "tid": tid,
+                        "thread_name": row[0],
+                        "state": row[4],
+                        "wchan": row[5],
+                        "kernel_stack": " | ".join(
+                            line.strip() for line in stack.splitlines()
+                        ),
+                        "error": stack_error,
+                    }
+                )
         elapsed_ns = max(1, current_ns - previous_ns)
         grouped: dict[str, dict[str, float | int]] = {}
         for tid in sorted(current.keys() & previous.keys()):
@@ -191,6 +218,8 @@ def sample_schedstat(
 
     write_csv(thread_csv, thread_rows)
     write_csv(group_csv, group_rows)
+    if stack_csv is not None and stack_rows:
+        write_csv(stack_csv, stack_rows)
     summary_json.write_text(
         json.dumps(
             {
@@ -201,6 +230,7 @@ def sample_schedstat(
                 "thread_samples": len(thread_rows),
                 "group_samples": len(group_rows),
                 "main_worker_tids": sorted(main_worker_tids),
+                "stack_samples": len(stack_rows),
             },
             indent=2,
         )
@@ -230,6 +260,7 @@ def main() -> None:
     parser.add_argument("--thread-csv", type=Path, required=True)
     parser.add_argument("--group-csv", type=Path, required=True)
     parser.add_argument("--summary-json", type=Path, required=True)
+    parser.add_argument("--stack-csv", type=Path)
     parser.add_argument("--duration-ms", type=int, default=300)
     parser.add_argument("--interval-ms", type=int, default=10)
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -277,6 +308,7 @@ def main() -> None:
                 args.thread_csv,
                 args.group_csv,
                 args.summary_json,
+                args.stack_csv,
             ),
         )
         sampler.start()

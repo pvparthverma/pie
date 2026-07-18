@@ -1,0 +1,76 @@
+{
+  "run": "profiling-artifacts/n10/runs/baseline-r1.json",
+  "lanes": 256,
+  "component_lookup_ms": {
+    "p50": 10.367,
+    "p90": 69.4185,
+    "p99": 128.824,
+    "max": 128.836
+  },
+  "R1": {
+    "tail_lanes": 26,
+    "clusters": [
+      {
+        "start_us": 90677430120,
+        "span_us": 0,
+        "size": 1
+      },
+      {
+        "start_us": 90677454293,
+        "span_us": 708,
+        "size": 2
+      },
+      {
+        "start_us": 90677466479,
+        "span_us": 74,
+        "size": 2
+      },
+      {
+        "start_us": 90677470352,
+        "span_us": 0,
+        "size": 1
+      },
+      {
+        "start_us": 90677479148,
+        "span_us": 0,
+        "size": 1
+      },
+      {
+        "start_us": 90677482632,
+        "span_us": 0,
+        "size": 1
+      },
+      {
+        "start_us": 90677494989,
+        "span_us": 0,
+        "size": 1
+      },
+      {
+        "start_us": 90677497762,
+        "span_us": 11,
+        "size": 2
+      },
+      {
+        "start_us": 90677511747,
+        "span_us": 8,
+        "size": 14
+      },
+      {
+        "start_us": 90677592402,
+        "span_us": 0,
+        "size": 1
+      }
+    ],
+    "clustered_tail_lanes": 20,
+    "cluster_fraction": 0.7692307692307693,
+    "amplifier_confirmed": true
+  },
+  "R2": {
+    "top_quartile_intersection": 5,
+    "top_quartile_union": 123,
+    "jaccard": 0.04065040650406504,
+    "spearman_rho": -0.2739263629876454,
+    "common_cause_confirmed": false,
+    "distinct_mechanisms": true
+  }
+}

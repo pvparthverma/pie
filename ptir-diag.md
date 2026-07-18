@@ -24,7 +24,7 @@ Both c1 shapes produce `66fdcecbbed100f1`.
 
 | line | status | evidence |
 |---|---|---|
-| P1 raggedness owner | solved | depth2 is the dose-response winner |
+| Scheduler cap owner | solved | cap2 improves wave density, but guest producer depth remains open |
 | Composer ramp capacity | refuted | queued-ready prefills median zero |
 | Ramp supply direction | solved | first-fire supply reproduces start spread |
 | Prewarm nominal width as sole owner | refuted | service inflates before average width saturation |
@@ -63,6 +63,24 @@ per-launch `WasmLinker` construction. Its first pair was promising (+7.87%
 whole, +12.29% steady, -37.790 ms prewarm-to-instantiated spread, -8.816 ms
 receipt-to-task spread), but the off control hit 28.91 missing/wave and
 triggered the stop rule. It remains an experiment pending a stable n=3 rerun.
+
+N11 changes the depth interpretation. The historical 29,781 factorial was
+effectively guest3/cap2. On the same current cap2 engine, guest3 versus guest2
+improved whole 8.25%, steady 4.24%, and missing 20.35→0, while making device
+first-full 19.5% longer. The current matched guest2/cap2 tree therefore
+removed a queued-credit reservoir and caused material steady/tree drift.
+
+N11 also acquitted full fire timing as the source of the ramp envelope:
+device E_A/E_B=0.947, above the 0.85 acquittal threshold. Full timing still
+moved whole -3.1%, but the proposed stderr convoy was absent: A/B/C workers
+all slept primarily in `futex_do_wait`, and B used a regular file rather than
+a pipe.
+
+ProgramService tail releases clustered (76.9% of p90+ lanes in ≤1 ms groups),
+confirming it as a fleet-step amplifier. Receipt/task versus component-lookup
+tails had Jaccard 0.041 and Spearman -0.274, showing distinct mechanisms.
+The bounded outbox remains void but never exceeded depth179/1000; filesystem
+contention is acquitted by zero filesystem wchans and ctx/store max 0.020 ms.
 
 ## Open steady lines
 
