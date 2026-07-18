@@ -4196,3 +4196,33 @@ process with its own input, process id, output stream, timing origin, and
 failure result. Predicted engine receipt span is 12 ms, first-ready span
 185 ms, whole 29.5k, and steady unchanged. Landing still requires whole +>=5%,
 steady >=-1%, both bitwise shapes, and counter gates.
+
+### Iteration 92 — A3 confirms upstream serialization, then fail-stops on missing
+
+The multiplexed transport prototype carried 256 independent launch records in
+one message and still created 256 process IDs and output streams. Pair 1
+mechanism result:
+
+| boundary | baseline | multiplexed | change |
+|---|---:|---:|---:|
+| engine receipt span | 144.2 ms | 1.6 ms | -142.6 |
+| prewarm-admission span | 234.7 | 159.1 | -75.6 |
+| first-ready span | 253.6 | 209.4 | -44.2 |
+| ramp duration | 266.9 | 237.4 | -29.5 |
+| drain duration | 327.1 | 249.2 | -77.9 |
+
+The upstream transport/session serialization is real and removable. But the
+simultaneous `process::spawn` burst moved the cost into steady scheduling:
+27,249 whole (-2.95%), 36,458 steady (-8.37%), 18.46 missing/wave, 10.14
+deferred/wave, 0 depth-capped, 500 demotions, versus baseline 28,077/39,790,
+0/1.51/0, 145. The preregistered missing stop rule (15.49) fired after pair 1.
+
+Wall conservation: -29.52 ms ramp +142.90 ms steady -77.90 ms drain =
++35.48 ms wall, residual 0. The 256-shape SHA remained bitwise, but the 128
+shape was not run after the stop.
+
+**Verdict: FAIL-STOPPED, BRANCHED, n=1 ONLY.** No performance claim or wire
+change lands. A successor must put release control before `process::spawn`,
+combining A2's density benefit with A3's upstream-envelope benefit; that
+combined surgery was not preregistered. Report:
+`profiling-artifacts/pre-engine-ingest/final-report.json`.

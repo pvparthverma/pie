@@ -42,3 +42,21 @@ move pacing before process-task creation/receipt dispatch and separately prove
 why request-order changes can preserve bit identity. That surgery is outside
 the preregistered second-iteration condition, so it needs operator review.
 The attempt is preserved on `experiments/north-star-a2-paced-birth`.
+
+## A3 multiplexing finds the upstream lever but triggers the stop rule
+
+One multiplexed message carrying 256 independent launch records reduced engine
+receipt span from 144.2 to 1.6 ms, prewarm-admission span by 75.6 ms,
+first-ready span by 44.2 ms, ramp by 29.5 ms, and drain by 77.9 ms. The
+pre-engine diagnosis is therefore confirmed experimentally.
+
+The simultaneous process-task wake moved the cost into steady scheduling in
+the first pair: whole -2.95%, steady -8.37%, missing 18.46/wave, deferred
+10.14/wave, demotions 500. Missing exceeded the preregistered 15.49 stop
+threshold, so the track stopped before n=3. No gate-adjacent result is claimed.
+
+**Recommendation:** the next ramp design must compose upstream transport
+multiplexing with a release controller before `process::spawn`, not inside
+`Process::run`. This combined design was not pre-authorized and needs operator
+review. The prototype remains on
+`experiments/north-star-a3-multiplexed-ingest`.

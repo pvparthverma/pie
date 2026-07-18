@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "status": "FAIL_STOPPED_AFTER_FIRST_PAIR_BRANCHED",
+  "prediction_commit": "c9470b4f",
+  "shape": "depth2, workers32, c0/256, 128 output tokens",
+  "promoted_sample_size": 0,
+  "exploratory_pairs_completed": 1,
+  "build_provenance": {
+    "embedded_engine_sha256": "a2b5dfd0295ef15d89debeb4db16a262ace254c9eea1d2f9364213597afaa2b8",
+    "experiment_branch": "experiments/north-star-a3-multiplexed-ingest",
+    "implementation_commit": "bbe8893e"
+  },
+  "vllm_existing_capture_reference": {
+    "client_send_span_ms": 41.682818,
+    "first_token_span_ms": 57.149017,
+    "send_to_first_span_amplification_ms": 13.892882
+  },
+  "first_pair": {
+    "baseline": {
+      "whole_tok_per_s": 28077.27195457546,
+      "steady_tok_per_s": 39789.987840525995,
+      "steady_missing_per_wave": 0,
+      "steady_deferred_per_wave": 1.5066666666666666,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 145,
+      "engine_receipt_span_ms": 144.158,
+      "prewarm_admitted_span_ms": 234.73,
+      "first_ready_span_ms": 253.639,
+      "first_request_sha256_prefix": "66fdcecbbed100f1"
+    },
+    "multiplexed": {
+      "whole_tok_per_s": 27248.797628141917,
+      "steady_tok_per_s": 36457.98961989318,
+      "steady_missing_per_wave": 18.460526315789473,
+      "steady_deferred_per_wave": 10.144736842105264,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 500,
+      "engine_receipt_span_ms": 1.606,
+      "prewarm_admitted_span_ms": 159.113,
+      "first_ready_span_ms": 209.39,
+      "first_request_sha256_prefix": "66fdcecbbed100f1"
+    },
+    "candidate_gain_fraction": {
+      "whole": -0.029506941527284947,
+      "steady": -0.08373960880559883
+    }
+  },
+  "wall_conservation_seconds": {
+    "baseline": {
+      "ramp": 0.266940774,
+      "steady": 0.5729995130000001,
+      "drain": 0.3271246429994693,
+      "wall": 1.1670649299994693,
+      "residual": 0
+    },
+    "multiplexed": {
+      "ramp": 0.237417549,
+      "steady": 0.715902101,
+      "drain": 0.2492288070040135,
+      "wall": 1.2025484570040135,
+      "residual": 0
+    },
+    "candidate_minus_baseline": {
+      "ramp": -0.029523224999999986,
+      "steady": 0.14290258799999989,
+      "drain": -0.0778958359954558,
+      "wall": 0.0354835270045441,
+      "residual": 0
+    }
+  },
+  "prediction_outcomes": {
+    "engine_receipt_span_max_20ms": true,
+    "first_ready_span_max_210ms": true,
+    "whole_gain_at_least_5pct": false,
+    "steady_not_below_minus_1pct": false,
+    "missing_stop_rule": "FAILED: 18.46/wave > 15.49",
+    "c1_256": true,
+    "c1_128": "NOT RUN AFTER STOP"
+  },
+  "mechanism_verdict": "Multiplexing removed the transport/session serialization: receipt span fell 144.2 to 1.6 ms, prewarm-admission span fell 75.6 ms, first-ready span fell 44.2 ms, ramp fell 29.5 ms, and drain fell 77.9 ms.",
+  "failure_verdict": "The simultaneous process-task wake moved cost into steady scheduling: steady fell 8.37%, missing rose to 18.46/wave, deferred to 10.14/wave, and demotions to 500. The preregistered missing stop rule fired after pair 1, so no n=3 or landing claim is permitted.",
+  "landing_verdict": "Do not land. Preserve the mechanism proof on the experiment branch; any successor must combine upstream multiplexing with a bitwise-safe, pre-task release controller and requires a new operator-approved design.",
+  "production_state": {
+    "implementation_landed": false,
+    "wire_variant_landed": false,
+    "benchmark_switch_landed": false
+  },
+  "artifacts": {
+    "reference": "reference.json",
+    "predictions": "predictions.json",
+    "analysis": "analysis.json",
+    "raw_pair_local": "ab/"
+  }
+}
