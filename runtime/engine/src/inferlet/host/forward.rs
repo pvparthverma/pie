@@ -512,9 +512,11 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 instance_id,
                 seeds: instance_seeds,
             };
+            let process_id = self.id();
             let (registered, bound_instance) =
                 match crate::scheduler::register_channels_bind_classified(
                     0,
+                    Some(process_id),
                     registration_plans,
                     program_registration,
                     instance.instance_id,

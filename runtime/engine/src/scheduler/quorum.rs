@@ -207,6 +207,10 @@ pub(super) struct WaitAllPolicy {
     /// THE wait-set: every active pipeline and its wave participation.
     /// BTreeMap for deterministic `missing` ordering.
     active: BTreeMap<ProcessId, PipelineWaveState>,
+    /// Bind controls accepted by the scheduler but not yet completed. These
+    /// processes are active missing members even before their first fire, and
+    /// a wave holds unconditionally while any of them is absent.
+    pending_binds: BTreeMap<ProcessId, usize>,
     generations: BTreeMap<ProcessId, u64>,
     /// Stream lifecycle books per process (R4-3 leave-at-last-dispatch).
     /// Keyed by the same pid as `active`/`generations`; entries exist only
@@ -234,6 +238,7 @@ impl WaitAllPolicy {
             max_forward_requests,
             in_flight: 0,
             active: BTreeMap::new(),
+            pending_binds: BTreeMap::new(),
             generations: BTreeMap::new(),
             streams: BTreeMap::new(),
             untracked_ready: 0,
@@ -251,8 +256,9 @@ impl WaitAllPolicy {
         let mut out = String::new();
         let _ = write!(
             out,
-            "in_flight={} untracked_ready={} ever_fired={} wave_age={:?} cold_hold={:?}",
+            "in_flight={} pending_binds={} untracked_ready={} ever_fired={} wave_age={:?} cold_hold={:?}",
             self.in_flight,
+            self.pending_binds.values().sum::<usize>(),
             self.untracked_ready,
             self.ever_fired,
             self.wave_started.map(|since| since.elapsed()),
@@ -307,6 +313,34 @@ impl WaitAllPolicy {
     pub fn on_pipeline_join(&mut self, pid: Option<ProcessId>) {
         if let Some(pid) = pid {
             self.active_state(pid);
+        }
+    }
+
+    /// A bind control entered the scheduler. Assembly membership starts here,
+    /// before native bind completion or the process's first fire.
+    pub fn on_bind_enqueued(&mut self, pid: Option<ProcessId>) {
+        if let Some(pid) = pid {
+            self.active_state(pid);
+            *self.pending_binds.entry(pid).or_default() += 1;
+        }
+    }
+
+    /// A bind control completed, whether successfully or with an error. The
+    /// process remains an active missing member until its first fire arrives
+    /// or the existing leave/demotion machinery handles it.
+    pub fn on_bind_completed(&mut self, pid: Option<ProcessId>, now: Instant) {
+        let Some(pid) = pid else {
+            return;
+        };
+        let Some(count) = self.pending_binds.get_mut(&pid) else {
+            return;
+        };
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.pending_binds.remove(&pid);
+        }
+        if self.pending_binds.is_empty() && self.wave_started.is_some() {
+            self.wave_started = Some(now);
         }
     }
 
@@ -365,6 +399,7 @@ impl WaitAllPolicy {
     /// Rejoin is implicit on the process's next request.
     pub fn on_pipeline_leave(&mut self, pid: ProcessId) {
         self.active.remove(&pid);
+        self.pending_binds.remove(&pid);
         self.streams.remove(&pid);
         *self.generations.entry(pid).or_default() += 1;
         if self.active.is_empty() {
@@ -479,7 +514,9 @@ impl WaitAllPolicy {
         for (pid, state) in &self.active {
             // `at_depth` counts everyone the wave is not waiting on
             // (depth-capped / demoted stragglers).
-            if state.demoted || state.in_flight >= configured_max_in_flight() {
+            if self.pending_binds.contains_key(pid) {
+                missing += 1;
+            } else if state.demoted || state.in_flight >= configured_max_in_flight() {
                 at_depth += 1;
             } else if candidate_pipelines.contains(pid) {
                 present += 1;
@@ -554,7 +591,9 @@ impl WaitAllPolicy {
         }
         // Structural capacity cap — a full batch fires immediately, no miss
         // penalty (the wave didn't run out of patience; it ran out of room).
-        if structurally_full || current_batch_size >= self.max_forward_requests {
+        if self.pending_binds.is_empty()
+            && (structurally_full || current_batch_size >= self.max_forward_requests)
+        {
             self.record_clause(FireClause::Quorum);
             self.record_wave(0);
             return WaveDecision::Fire {
@@ -571,7 +610,8 @@ impl WaitAllPolicy {
             .active
             .iter()
             .filter(|(pid, state)| {
-                !state.demoted
+                self.pending_binds.contains_key(*pid)
+                    || (!state.demoted
                     // Deferred BY THE COMPOSER (capacity / wave token
                     // budget / same-instance dedup): scheduled for the next
                     // wave, not late — never awaited, never a straggler.
@@ -579,7 +619,7 @@ impl WaitAllPolicy {
                     && state.in_flight < configured_max_in_flight()
                     && candidate_pipelines
                         .map(|pipelines| !pipelines.contains(pid))
-                        .unwrap_or(state.wave_ready == 0)
+                        .unwrap_or(state.wave_ready == 0))
             })
             .map(|(&pid, _)| pid)
             .collect();
@@ -594,6 +634,7 @@ impl WaitAllPolicy {
                     missing: Vec::new(),
                 };
             }
+
             // Bootstrap: membership is still forming (the wait-set has only
             // the pipelines that already submitted), so "all ready" is
             // trivially true. Hold the cold window for the co-launched
@@ -615,6 +656,17 @@ impl WaitAllPolicy {
                     };
                 }
             }
+        }
+
+        // Assembly hold: a native bind already accepted into the scheduler is
+        // submitted work, not a straggler. Keep the wave open so the existing
+        // hold-path control drain can finish the bind cohort. Once each bind
+        // completes, ordinary readiness and demotion semantics resume.
+        if missing
+            .iter()
+            .any(|pid| self.pending_binds.contains_key(pid))
+        {
+            return WaveDecision::Wait(Duration::from_micros(QUORUM_POLL_US));
         }
 
         // Straggler demotion (runahead plan rev 2): the barrier holds for the
@@ -1578,6 +1630,57 @@ mod tests {
         policy.on_pipeline_request(Some(b), t);
         assert_eq!(
             policy.decide_wave_at(2, t + Duration::from_micros(1)),
+            WaveDecision::Fire {
+                missing: Vec::new()
+            }
+        );
+    }
+
+    #[test]
+    fn pending_binds_hold_the_wave_until_assembly_completes() {
+        let mut policy = WaitAllPolicy::new(8, None);
+        let lanes = [pid(), pid(), pid(), pid()];
+        let t0 = Instant::now();
+        for lane in lanes {
+            policy.on_pipeline_request(Some(lane), t0);
+        }
+        let t = bootstrap_fire(&mut policy, lanes.len(), t0);
+
+        policy.on_pipeline_request(Some(lanes[0]), t);
+        policy.on_pipeline_request(Some(lanes[1]), t);
+        policy.on_bind_enqueued(Some(lanes[2]));
+        policy.on_bind_enqueued(Some(lanes[3]));
+        let candidates = HashSet::from([lanes[0], lanes[1]]);
+        let empty = HashSet::new();
+
+        assert_eq!(policy.candidate_state_counts(&candidates), (2, 0, 2));
+        assert_eq!(
+            policy.decide_candidate_wave_at(
+                2,
+                &candidates,
+                &empty,
+                &empty,
+                true,
+                t + Duration::from_secs(60),
+            ),
+            WaveDecision::Wait(Duration::from_micros(QUORUM_POLL_US))
+        );
+
+        for lane in &lanes[2..] {
+            policy.on_bind_completed(Some(*lane), t);
+            policy.on_pipeline_request(Some(*lane), t);
+        }
+        let all_candidates = lanes.into_iter().collect();
+        assert_eq!(policy.candidate_state_counts(&all_candidates), (4, 0, 0));
+        assert_eq!(
+            policy.decide_candidate_wave_at(
+                4,
+                &all_candidates,
+                &empty,
+                &empty,
+                true,
+                t,
+            ),
             WaveDecision::Fire {
                 missing: Vec::new()
             }

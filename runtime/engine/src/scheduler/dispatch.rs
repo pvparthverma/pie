@@ -32,7 +32,7 @@ use crate::driver::{
     StateCopyPlan, SubmissionCompletion,
 };
 
-use super::scheduler_handle;
+use super::{ProcessId, scheduler_handle};
 
 pub(crate) async fn register_program(
     driver_idx: DriverId,
@@ -113,6 +113,7 @@ pub(crate) async fn register_channels(
 /// dependency, and two round trips doubled the turnover control convoy.
 pub(crate) async fn register_channels_bind_classified(
     driver_idx: DriverId,
+    pipeline_id: Option<ProcessId>,
     mut plans: Vec<crate::driver::ChannelRegistrationPlan>,
     program: ProgramRegistration,
     requested_instance_id: InstanceId,
@@ -142,7 +143,10 @@ pub(crate) async fn register_channels_bind_classified(
         seed_values,
         geometry_class,
     };
-    match handle.register_channels_bind(plans, program, bind).await {
+    match handle
+        .register_channels_bind(pipeline_id, plans, program, bind)
+        .await
+    {
         Ok((channels, bound)) => {
             let closer_handle = handle.clone();
             let closer: crate::driver::ChannelCloser =
@@ -166,6 +170,7 @@ pub(crate) async fn register_channels_bind_classified(
 
 pub(crate) async fn bind_instance(
     driver_idx: DriverId,
+    pipeline_id: Option<ProcessId>,
     program_id: ProgramId,
     requested_instance_id: InstanceId,
     channel_ids: Vec<u64>,
@@ -173,6 +178,7 @@ pub(crate) async fn bind_instance(
 ) -> Result<BoundInstance> {
     bind_instance_classified(
         driver_idx,
+        pipeline_id,
         program_id,
         requested_instance_id,
         channel_ids,
@@ -184,6 +190,7 @@ pub(crate) async fn bind_instance(
 
 pub(crate) async fn bind_instance_classified(
     driver_idx: DriverId,
+    pipeline_id: Option<ProcessId>,
     program_id: ProgramId,
     requested_instance_id: InstanceId,
     channel_ids: Vec<u64>,
@@ -193,15 +200,18 @@ pub(crate) async fn bind_instance_classified(
     let table = pie_waker::WakerTable::global();
     let pacing_wait_id = table.alloc();
     let bind = scheduler_handle(driver_idx)?
-        .bind_instance(InstanceBindingPlan {
-            driver_id: driver_idx,
-            program_id,
-            requested_instance_id,
-            pacing_wait_id,
-            channel_ids,
-            seed_values,
-            geometry_class,
-        })
+        .bind_instance(
+            pipeline_id,
+            InstanceBindingPlan {
+                driver_id: driver_idx,
+                program_id,
+                requested_instance_id,
+                pacing_wait_id,
+                channel_ids,
+                seed_values,
+                geometry_class,
+            },
+        )
         .await;
     if bind.is_err() {
         table.free(pacing_wait_id);

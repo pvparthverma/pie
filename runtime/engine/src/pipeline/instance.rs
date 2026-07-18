@@ -885,6 +885,7 @@ mod tests {
             }];
             let bound = crate::scheduler::bind_instance(
                 driver_id,
+                None,
                 program_id,
                 instance_id,
                 channel_ids,

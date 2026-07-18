@@ -1125,8 +1125,15 @@ async fn surrogate(
         channel_ids.push(channel_id);
         channels.push(endpoint);
     }
-    let bound =
-        crate::scheduler::bind_instance(driver_id, program_id, 0, channel_ids, Vec::new()).await?;
+    let bound = crate::scheduler::bind_instance(
+        driver_id,
+        None,
+        program_id,
+        0,
+        channel_ids,
+        Vec::new(),
+    )
+    .await?;
     let surrogate = Arc::new(Surrogate {
         bound,
         _channels: channels,

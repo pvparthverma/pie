@@ -1065,6 +1065,7 @@ mod tests {
         }
         let bound = scheduler::bind_instance(
             driver_id,
+            None,
             program_id,
             51,
             channel_ids.to_vec(),

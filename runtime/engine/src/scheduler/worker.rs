@@ -433,6 +433,7 @@ enum SchedulerItem {
         response: tokio::sync::oneshot::Sender<Result<Vec<RegisteredChannel>>>,
     },
     BindInstance {
+        pipeline_id: Option<ProcessId>,
         plan: InstanceBindingPlan,
         response: tokio::sync::oneshot::Sender<Result<BoundInstance>>,
     },
@@ -441,6 +442,7 @@ enum SchedulerItem {
     /// ordering dependency, and dispatching them separately doubled the
     /// turnover control convoy (V6 iteration 25 attribution).
     RegisterChannelsBind {
+        pipeline_id: Option<ProcessId>,
         plans: Vec<ChannelRegistrationPlan>,
         /// Some on the program cache's first sight (the driver requires the
         /// instance's channels registered BEFORE the program — status -5
@@ -647,8 +649,13 @@ enum LaneCommit {
     /// reads `instances` on the worker thread, so respond-after-insert is the
     /// ordering that makes the guest's first fire admissible).
     BindInstance {
+        pipeline_id: Option<ProcessId>,
         bound: BoundInstance,
         respond: BindRespond,
+    },
+    /// A bind control completed without creating an instance.
+    BindFinished {
+        pipeline_id: Option<ProcessId>,
     },
     /// A successful driver-side instance close: remove + close wait slots.
     CloseInstance {
@@ -1027,7 +1034,11 @@ impl DriverLane {
                 }
                 LaneCommit::None
             }
-            QueuedItem::BindInstance { plan, response } => {
+            QueuedItem::BindInstance {
+                pipeline_id,
+                plan,
+                response,
+            } => {
                 if response.is_closed() {
                     DriverLane::release_wait_slots([plan.pacing_wait_id]);
                     tracing::warn!(
@@ -1035,11 +1046,12 @@ impl DriverLane {
                         requested_instance_id = plan.requested_instance_id,
                         "scheduler RPC cancelled before resource creation"
                     );
-                    return LaneCommit::None;
+                    return LaneCommit::BindFinished { pipeline_id };
                 }
                 match driver.as_mut() {
                     Some(driver) => match driver.bind_instance(&plan) {
                         Ok(bound) => LaneCommit::BindInstance {
+                            pipeline_id,
                             bound,
                             respond: BindRespond::Bind(response),
                         },
@@ -1047,7 +1059,7 @@ impl DriverLane {
                             if response.send(Err(error)).is_err() {
                                 DriverLane::release_wait_slots([plan.pacing_wait_id]);
                             }
-                            LaneCommit::None
+                            LaneCommit::BindFinished { pipeline_id }
                         }
                     },
                     None => {
@@ -1057,11 +1069,12 @@ impl DriverLane {
                         {
                             Self::release_wait_slots([plan.pacing_wait_id]);
                         }
-                        LaneCommit::None
+                        LaneCommit::BindFinished { pipeline_id }
                     }
                 }
             }
             QueuedItem::RegisterChannelsBind {
+                pipeline_id,
                 plans,
                 program,
                 mut bind,
@@ -1075,7 +1088,7 @@ impl DriverLane {
                         requested_instance_id = bind.requested_instance_id,
                         "scheduler RPC cancelled before resource creation"
                     );
-                    return LaneCommit::None;
+                    return LaneCommit::BindFinished { pipeline_id };
                 }
                 let Some(driver) = driver.as_mut() else {
                     if response
@@ -1085,7 +1098,7 @@ impl DriverLane {
                         DriverLane::release_channel_plan_wait_slots(&plans);
                         DriverLane::release_wait_slots([bind.pacing_wait_id]);
                     }
-                    return LaneCommit::None;
+                    return LaneCommit::BindFinished { pipeline_id };
                 };
                 let registered = match Self::register_channel_set(driver, channels, &plans) {
                     Ok(registered) => registered,
@@ -1094,7 +1107,7 @@ impl DriverLane {
                             Self::release_channel_plan_wait_slots(&plans);
                             Self::release_wait_slots([bind.pacing_wait_id]);
                         }
-                        return LaneCommit::None;
+                        return LaneCommit::BindFinished { pipeline_id };
                     }
                 };
                 if response.is_closed() {
@@ -1107,7 +1120,7 @@ impl DriverLane {
                     );
                     DriverLane::release_registered_channel_wait_slots(&registered);
                     Self::release_wait_slots([bind.pacing_wait_id]);
-                    return LaneCommit::None;
+                    return LaneCommit::BindFinished { pipeline_id };
                 }
                 let program_registered = program.is_some();
                 if let Some(plan) = &program {
@@ -1125,7 +1138,7 @@ impl DriverLane {
                                 DriverLane::release_registered_channel_wait_slots(&registered);
                                 Self::release_wait_slots([bind.pacing_wait_id]);
                             }
-                            return LaneCommit::None;
+                            return LaneCommit::BindFinished { pipeline_id };
                         }
                     }
                 }
@@ -1146,10 +1159,11 @@ impl DriverLane {
                             "scheduler RPC cancelled after program registration; retaining driver-lifetime program"
                         );
                     }
-                    return LaneCommit::None;
+                    return LaneCommit::BindFinished { pipeline_id };
                 }
                 match driver.bind_instance(&bind) {
                     Ok(bound) => LaneCommit::BindInstance {
+                        pipeline_id,
                         bound,
                         respond: BindRespond::ChannelsBind {
                             registered,
@@ -1170,7 +1184,7 @@ impl DriverLane {
                             Self::release_registered_channel_wait_slots(&registered);
                             Self::release_wait_slots([bind.pacing_wait_id]);
                         }
-                        LaneCommit::None
+                        LaneCommit::BindFinished { pipeline_id }
                     }
                 }
             }
@@ -1421,6 +1435,7 @@ enum QueuedItem {
         response: tokio::sync::oneshot::Sender<Result<Vec<RegisteredChannel>>>,
     },
     BindInstance {
+        pipeline_id: Option<ProcessId>,
         plan: InstanceBindingPlan,
         response: tokio::sync::oneshot::Sender<Result<BoundInstance>>,
     },
@@ -1429,6 +1444,7 @@ enum QueuedItem {
     /// ordering dependency, and dispatching them separately doubled the
     /// turnover control convoy (V6 iteration 25 attribution).
     RegisterChannelsBind {
+        pipeline_id: Option<ProcessId>,
         plans: Vec<ChannelRegistrationPlan>,
         /// Some on the program cache's first sight (the driver requires the
         /// instance's channels registered BEFORE the program — status -5
@@ -1765,13 +1781,22 @@ impl SchedulerHandle {
             .await?
     }
 
-    pub async fn bind_instance(&self, plan: InstanceBindingPlan) -> Result<BoundInstance> {
-        self.request(|response| SchedulerItem::BindInstance { plan, response })
-            .await?
+    pub async fn bind_instance(
+        &self,
+        pipeline_id: Option<ProcessId>,
+        plan: InstanceBindingPlan,
+    ) -> Result<BoundInstance> {
+        self.request(|response| SchedulerItem::BindInstance {
+            pipeline_id,
+            plan,
+            response,
+        })
+        .await?
     }
 
     pub async fn register_channels_bind(
         &self,
+        pipeline_id: Option<ProcessId>,
         plans: Vec<ChannelRegistrationPlan>,
         program: ProgramRegistration,
         mut bind: InstanceBindingPlan,
@@ -1801,6 +1826,7 @@ impl SchedulerHandle {
         };
         let (registered, program_id, bound) = self
             .request(|response| SchedulerItem::RegisterChannelsBind {
+                pipeline_id,
                 plans,
                 program: program_field,
                 bind,
@@ -2019,6 +2045,7 @@ impl BatchScheduler {
                         &mut in_flight_launches,
                         &mut in_flight_control,
                         &mut instances,
+                        &mut policy,
                         &nudge_tx,
                     );
                     continue;
@@ -2215,6 +2242,7 @@ impl BatchScheduler {
                         &mut in_flight_launches,
                         &mut in_flight_control,
                         &mut instances,
+                        &mut policy,
                         &nudge_tx,
                     );
                     continue;
@@ -2592,13 +2620,11 @@ impl BatchScheduler {
                         departed_pipelines.remove(&pid);
                         policy.on_fire_admitted(pid);
                     }
-                    // No early join: a pipeline is not awaited until its
-                    // first pass is launch-ready (the readiness credit below
-                    // creates the wait-set entry). Joining at submit made
-                    // every new pipeline a straggler while its bind/prepare
-                    // controls outran the wave window — a normal-workload
-                    // demotion the scheduler bans (operator directive
-                    // 2026-07-17; ptir-revise.md iterations 18–20).
+                    // No fire-admission early join: the readiness credit below
+                    // creates the ordinary wait-set entry. Bind controls use
+                    // separate assembly membership, which cannot age into
+                    // demotion while the control remains pending; preparation
+                    // alone still does not create a new member.
                     if !Self::request_needs_prelaunch(&launch) {
                         let qpid = Self::quorum_pid(
                             policy,
@@ -2624,16 +2650,28 @@ impl BatchScheduler {
             SchedulerItem::RegisterChannels { plans, response } => {
                 pending.push_back(QueuedItem::RegisterChannels { plans, response });
             }
-            SchedulerItem::BindInstance { plan, response } => {
-                pending.push_back(QueuedItem::BindInstance { plan, response });
+            SchedulerItem::BindInstance {
+                pipeline_id,
+                plan,
+                response,
+            } => {
+                policy.on_bind_enqueued(pipeline_id);
+                pending.push_back(QueuedItem::BindInstance {
+                    pipeline_id,
+                    plan,
+                    response,
+                });
             }
             SchedulerItem::RegisterChannelsBind {
+                pipeline_id,
                 plans,
                 program,
                 bind,
                 response,
             } => {
+                policy.on_bind_enqueued(pipeline_id);
                 pending.push_back(QueuedItem::RegisterChannelsBind {
+                    pipeline_id,
                     plans,
                     program,
                     bind,
@@ -3639,6 +3677,7 @@ impl BatchScheduler {
                             lane_token,
                             instances,
                             in_flight_control,
+                            policy,
                             item,
                         );
                         progress = true;
@@ -3688,6 +3727,7 @@ impl BatchScheduler {
                         lane_token,
                         instances,
                         in_flight_control,
+                        policy,
                         item,
                     );
                     progress = true;
@@ -3732,6 +3772,7 @@ impl BatchScheduler {
         lane_token: &mut u64,
         instances: &mut HashMap<u64, TrackedInstance>,
         in_flight_control: &mut Option<PendingControl>,
+        policy: &mut quorum::WaitAllPolicy,
         item: QueuedItem,
     ) {
         match &item {
@@ -3770,7 +3811,12 @@ impl BatchScheduler {
                 if plan.requested_instance_id != 0
                     && instances.contains_key(&plan.requested_instance_id) =>
             {
-                let QueuedItem::BindInstance { plan, response } = item else {
+                let QueuedItem::BindInstance {
+                    pipeline_id,
+                    plan,
+                    response,
+                } = item
+                else {
                     unreachable!();
                 };
                 if response
@@ -3782,6 +3828,7 @@ impl BatchScheduler {
                 {
                     DriverLane::release_wait_slots([plan.pacing_wait_id]);
                 }
+                policy.on_bind_completed(pipeline_id, Instant::now());
                 return;
             }
             QueuedItem::RegisterChannelsBind { bind, .. }
@@ -3789,6 +3836,7 @@ impl BatchScheduler {
                     && instances.contains_key(&bind.requested_instance_id) =>
             {
                 let QueuedItem::RegisterChannelsBind {
+                    pipeline_id,
                     plans,
                     bind,
                     response,
@@ -3807,6 +3855,7 @@ impl BatchScheduler {
                     DriverLane::release_channel_plan_wait_slots(&plans);
                     DriverLane::release_wait_slots([bind.pacing_wait_id]);
                 }
+                policy.on_bind_completed(pipeline_id, Instant::now());
                 return;
             }
             _ => {}
@@ -4584,6 +4633,7 @@ impl BatchScheduler {
         in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
         in_flight_control: &mut Option<PendingControl>,
         instances: &mut HashMap<u64, TrackedInstance>,
+        policy: &mut quorum::WaitAllPolicy,
         rollback_tx: &crossbeam::channel::Sender<SchedulerItem>,
     ) {
         *lane_inflight = lane_inflight.saturating_sub(1);
@@ -4643,7 +4693,15 @@ impl BatchScheduler {
             }
             LaneReply::ControlDone { token, commit } => match commit {
                 LaneCommit::None => {}
-                LaneCommit::BindInstance { bound, respond } => {
+                LaneCommit::BindFinished { pipeline_id } => {
+                    policy.on_bind_completed(pipeline_id, Instant::now());
+                }
+                LaneCommit::BindInstance {
+                    pipeline_id,
+                    bound,
+                    respond,
+                } => {
+                    policy.on_bind_completed(pipeline_id, Instant::now());
                     if instances.contains_key(&bound.instance_id) {
                         // Practically unreachable: driver-assigned ids are
                         // unique and requested ids are pre-checked at post
@@ -4968,6 +5026,7 @@ mod tests {
         in_flight_control: &mut Option<PendingControl>,
         instances: &mut HashMap<u64, TrackedInstance>,
     ) {
+        let mut policy = quorum::WaitAllPolicy::new(1, None);
         loop {
             match reply_rx
                 .recv_timeout(Duration::from_secs(5))
@@ -4981,6 +5040,7 @@ mod tests {
                         in_flight_launches,
                         in_flight_control,
                         instances,
+                        &mut policy,
                         &rollback_tx,
                     );
                     return;
@@ -5150,6 +5210,7 @@ mod tests {
         let endpoints = register_test_channels(driver_id, [7, 8]).await?;
         let bound = crate::scheduler::bind_instance(
             driver_id,
+            None,
             program_id,
             41,
             vec![7, 8],
@@ -5321,11 +5382,13 @@ mod tests {
         let mut launches = VecDeque::new();
         let mut control = None;
         let mut instances = HashMap::new();
+        let mut policy = quorum::WaitAllPolicy::new(1, None);
 
         BatchScheduler::apply_lane_reply(
             LaneReply::ControlDone {
                 token: 1,
                 commit: LaneCommit::BindInstance {
+                    pipeline_id: None,
                     bound,
                     respond: BindRespond::Bind(response),
                 },
@@ -5334,6 +5397,7 @@ mod tests {
             &mut launches,
             &mut control,
             &mut instances,
+            &mut policy,
             &rollback_tx,
         );
 
@@ -5363,6 +5427,7 @@ mod tests {
 
         let error = crate::scheduler::bind_instance(
             driver_id,
+            None,
             bound.program_id,
             bound.instance_id,
             vec![17, 18],
@@ -6371,6 +6436,7 @@ mod tests {
         let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
+            None,
             bound_a.program_id,
             42,
             vec![17, 18],
@@ -6495,6 +6561,7 @@ mod tests {
         let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
+            None,
             bound_a.program_id,
             42,
             vec![17, 18],
@@ -6709,6 +6776,7 @@ mod tests {
         let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
+            None,
             program_id,
             42,
             vec![17, 18],
@@ -6844,6 +6912,7 @@ mod tests {
         let _secondary_endpoints = register_test_channels(driver_id, [17, 18]).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
+            None,
             program_id,
             42,
             vec![17, 18],
@@ -7150,6 +7219,7 @@ mod tests {
         let _ = shared;
         let exporter = crate::scheduler::bind_instance(
             driver_id,
+            None,
             exporter_program,
             61,
             vec![91],
@@ -7158,6 +7228,7 @@ mod tests {
         .await?;
         let importer = crate::scheduler::bind_instance(
             driver_id,
+            None,
             importer_program,
             62,
             vec![91, 92],
@@ -7255,6 +7326,7 @@ mod tests {
         let endpoints = register_test_channels(driver_id, channel_ids).await?;
         let bound_b = crate::scheduler::bind_instance(
             driver_id,
+            None,
             bound_a.program_id,
             requested_instance_id,
             channel_ids.to_vec(),
