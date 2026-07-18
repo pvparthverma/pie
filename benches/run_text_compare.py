@@ -173,7 +173,14 @@ def extract_fire_timing(
         )
 
     artifact.write_text(
-        "".join(json.dumps(record, separators=(",", ":")) + "\n" for record in records)
+        "".join(
+            json.dumps(
+                {**record, "within_measured_window": within_markers},
+                separators=(",", ":"),
+            )
+            + "\n"
+            for record, within_markers in captured
+        )
     )
     events = Counter(str(record.get("event")) for record in records)
     required = (
@@ -460,7 +467,16 @@ def extract_fire_timing(
     return {
         "artifact": str(artifact),
         "records": len(records),
+        "all_records": len(captured),
         "event_counts": dict(sorted(events.items())),
+        "all_event_counts": dict(
+            sorted(
+                Counter(
+                    str(record.get("event"))
+                    for record, _within_markers in captured
+                ).items()
+            )
+        ),
         "stage_us": {
             field: distribution(values)
             for field, values in sorted(stage_values.items())
@@ -618,6 +634,7 @@ def common_arguments(args: argparse.Namespace) -> list[str]:
         args.cpu_affinity,
         "--ignore-eos" if args.ignore_eos else "--no-ignore-eos",
         "--unique-prompts" if args.unique_prompts else "--no-unique-prompts",
+        *(["--report-arrivals"] if args.collect_client_timing else []),
     ]
 
 
@@ -677,6 +694,13 @@ def main() -> None:
     )
     parser.add_argument("--gpu-mem-util", type=float, default=0.9)
     parser.add_argument("--cpu-affinity", default="auto")
+    parser.add_argument(
+        "--vllm-max-num-batched-tokens",
+        type=int,
+        default=8192,
+        help="Explicitly pin vLLM's prefill budget so batch and streaming "
+        "clients resolve the same engine configuration.",
+    )
     parser.add_argument("--repetitions", type=int, default=6)
     parser.add_argument("--cooldown", type=float, default=2.0)
     parser.add_argument("--out-dir", default="out/text-compare")
@@ -692,6 +716,13 @@ def main() -> None:
         default=False,
         help="Enable correlated scheduler/CUDA timing for Pie and attach a "
         "measured-window summary. This adds instrumentation overhead.",
+    )
+    parser.add_argument(
+        "--collect-client-timing",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Collect absolute per-token client-arrival stamps for occupancy "
+        "reconstruction. This switches vLLM to its streaming client.",
     )
     parser.add_argument(
         "--engines", choices=["both", "pie", "vllm"], default="both"
@@ -713,9 +744,13 @@ def main() -> None:
         "--repetitions": (args.repetitions, 1),
         "--requests": (args.requests, 1),
         "--num-requests": (args.num_requests, 1),
-        "--concurrency": (args.concurrency, 1),
+        "--concurrency": (args.concurrency, 0),
         "--max-tokens": (args.max_tokens, 1),
         "--max-model-len": (args.max_model_len, 1),
+        "--vllm-max-num-batched-tokens": (
+            args.vllm_max_num_batched_tokens,
+            1,
+        ),
         "--warmup": (args.warmup, 0),
     }
     for name, (value, minimum) in numeric_ranges.items():
@@ -745,8 +780,6 @@ def main() -> None:
         parser.error("--max-prompt-token-delta-per-request must be non-negative")
 
     engines = ["pie", "vllm"] if args.engines == "both" else [args.engines]
-    if len(engines) == 2 and args.repetitions % 2 != 0:
-        parser.error("--repetitions must be even for an order-balanced comparison")
     if "pie" in engines and not args.inferlet_dir:
         parser.error("--inferlet-dir is required when Pie is selected")
     run_name = args.run_name or datetime.now(timezone.utc).strftime(
@@ -758,7 +791,14 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     common = common_arguments(args)
     prefix_flag = "--prefix-caching" if args.prefix_caching else "--no-prefix-caching"
-    engine_args = {"vllm": [*common, prefix_flag]}
+    engine_args = {
+        "vllm": [
+            *common,
+            prefix_flag,
+            "--max-num-batched-tokens",
+            str(args.vllm_max_num_batched_tokens),
+        ]
+    }
     if "pie" in engines:
         engine_args["pie"] = [
             *common,

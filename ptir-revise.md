@@ -3546,3 +3546,83 @@ Consequences for the gate arithmetic:
   needs BOTH N3 (steady above the band) and N6 (ramp absorption);
   either alone caps below 36.6k — confirming the operator's
   arithmetic from followup-3/4.
+
+### Iteration 78 — N7 Gap Ledger FAIL-STOP: client/guest stamps precede native completion
+
+N7 preempted N3 and remained measurement-only. Instrumentation gates ran
+before attribution:
+
+- Pie's old live `--report-timing` vantage is **VOID**: 17,280 → 23,322
+  tok/s (+35%) in one same-binary pair. The `t0` client message changes guest
+  scheduling.
+- Its replacement is Return-anchored: the guest returns only inter-token
+  gaps and the client reconstructs backward from Return, with no live
+  message. Same engine sha `b76c1fad...`: 23,333 baseline vs 22,977
+  instrumented (-1.5%, inside Pie's observed run noise). Adding
+  `PIE_FIRE_TIMING=1` read 23,265 (+1.25% vs the instrumented arm).
+- vLLM's streaming client at the baseline's explicit
+  `max_num_batched_tokens=8192` read 27,326 vs 27,295 uninstrumented
+  (+0.11%). The earlier implicit streaming default was 2048 and is not used.
+
+Layer 1 then ran n=3 interleaved (`headline-20260718T0118Z`), c0/256,
+65,536 output tokens/arm. Medians: Pie **23,759 tok/s**, vLLM **27,271
+tok/s**. This same-session vLLM number is itself an anomaly: **18% below**
+the standing N1 anchor 33,273, despite the perturbation arm matching its
+uninstrumented peer. The anchor is unchanged; these captures cannot silently
+replace it. The client curves are preserved as `ledger/O_pie.csv` and
+`ledger/O_vllm.csv`.
+
+Provisional Layer-1 window facts (not a final bridge): Pie reaches sustained
+256-wide occupancy at 292.7 ms vs vLLM 94.8 ms; final departure spans 374.7
+ms vs 50.4 ms. Pie/vLLM occupancy-deficit differences are 23.02 lane-s
+(ramp) and 28.08 lane-s (drain), or 2,394 and 2,921 tokens at vLLM's
+measured 104.03 token/lane/s. The literal semantic-window integral
+`O_vllm - O_pie` is negative in ramp and drain because the engines' semantic
+windows have different durations; it is recorded raw, not promoted to a
+conserved gap line.
+
+Layer 2's first coarse decomposition provisionally reconciled to Layer 1
+exactly (zero numeric residual by exclusive lane states). The twice-burned sub-stamp showed
+that the former client-send→`process_launch` lump was not transport alone:
+`process_spawned` (receipt)→task start→prewarm admission separates gateway,
+runtime wake, and the 64-slot conveyor. In the first sub-stamped pair, Pie's
+39.65 ramp-deficit lane-s broke down principally as:
+
+| exclusive state | lane-s |
+|---|---:|
+| task start → prewarm admitted (conveyor wait) | 10.33 |
+| prewarm admitted → instantiated | 7.01 |
+| native first-wave complete → client first token | 7.49 |
+| client send → engine receipt | 5.95 |
+| execution admitted → first fire submitted | 3.69 |
+| first dispatch → native completion | 1.64 |
+| receipt → process task start | 1.40 |
+| first ready → dispatch | 1.01 |
+
+Prep queue + prep work were only 0.54 lane-s. Absolute demotions were
+ramp/steady/drain = **216/0/172** in that run. Client wall minus engine
+receipt→last-settle span was **33.46 ms (1.20%)**, so it is a real separate
+line, not the expected <1% dismissal. The conveyor/instantiation lines have
+no recoverable-lever claim: N2 already proved deleting that work does not
+move whole-run throughput.
+
+The mandatory native-completion cross-check invalidated that provisional
+decomposition. In the n=3 headline data, one of 768 lanes had the
+Return-reconstructed client first token **199 µs before** scheduler native
+completion. Raw row:
+`headline-20260718T0118Z/FAIL-STOP-native-client-slices.tsv`.
+
+The next sub-stamp also attempted to split native-complete→client-first-token
+with a guest-main-relative first-token clock, without restoring the live
+message. It independently failed: 8/256 lanes had guest first token precede
+scheduler native completion by 10–476 µs (median negative 197 µs). Raw rows:
+`profiling-artifacts/n7-gap-ledger/substamp2-20260718T0126Z/FAIL-STOP-negative-slices.tsv`.
+Arm provenance: engine sha `55189099...`, inferlet sha `021f49b3...`,
+runner sha `04a13fff...`; Pie/vLLM = 23,650/27,230 tok/s. No clamp, clock
+shift, or inferred correction was applied.
+
+Per N7 discipline the campaign stops here. No Layer-2 line is accepted from
+the invalid cross-clock decomposition; Layer 3 was not run, no bridge is
+accepted, and N3 construction remains preempted. Raw headline, sub-stamp,
+perturbation, PIPESTATUS logs, full fire streams, per-run timelines, and
+curves remain under `profiling-artifacts/n7-gap-ledger/`.

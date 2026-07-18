@@ -66,6 +66,13 @@ class RequestResult:
     # signal); intertoken_us are gaps between successive token deliveries.
     ttft_s: float | None = None
     intertoken_us: list[int] | None = None
+    # Absolute client-vantage stamps relative to the measured-run epoch.
+    # Populated only for measured requests under --report-timing.
+    client_send_s: float | None = None
+    token_arrival_s: list[float] | None = None
+    client_return_s: float | None = None
+    process_id: str | None = None
+    guest_first_token_from_main_us: int | None = None
     # pie only: guest prologue step durations in us, ordered
     # [main_pre, tokenize, setup, reserve, build_submit].
     prologue_us: list[int] | None = None

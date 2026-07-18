@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "same_machine": true,
+  "shape": {
+    "requests": 256,
+    "concurrency": 0,
+    "max_tokens": 256,
+    "warmup": 2
+  },
+  "pie_engine_sha256": "b76c1fadca71dcd333edce64dfebbac584e003b415821124fbcf95681d514196",
+  "pairs": [
+    {
+      "engine": "pie",
+      "vantage": "live-t0-report-timing",
+      "baseline_tok_per_s": 17280.212836863026,
+      "instrumented_tok_per_s": 23322.127821266942,
+      "delta_fraction": 0.34964355135227265,
+      "accepted": false,
+      "reason": "live first-token message perturbs scheduling"
+    },
+    {
+      "engine": "pie",
+      "vantage": "return-anchored-arrivals",
+      "baseline_tok_per_s": 23332.917998173623,
+      "instrumented_tok_per_s": 22977.367388190534,
+      "delta_fraction": -0.015238154525332837,
+      "accepted": true
+    },
+    {
+      "engine": "pie",
+      "vantage": "fire-timing-on-return-anchored-arrivals",
+      "baseline_tok_per_s": 22977.367388190534,
+      "instrumented_tok_per_s": 23265.2762706201,
+      "delta_fraction": 0.012530107455980266,
+      "accepted": true
+    },
+    {
+      "engine": "vllm",
+      "vantage": "streaming-arrivals-max-batched-8192",
+      "baseline_tok_per_s": 27295.31135084514,
+      "instrumented_tok_per_s": 27325.50260244565,
+      "delta_fraction": 0.001106096619028829,
+      "accepted": true
+    }
+  ],
+  "logs": "Each direct arm log ends with PIPESTATUS=0 under this directory."
+}

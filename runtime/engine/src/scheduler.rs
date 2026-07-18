@@ -227,6 +227,15 @@ pub(crate) fn fire_timing_now_us() -> u64 {
         .unwrap_or(u64::MAX)
 }
 
+pub(crate) fn fire_timing_unix_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
 /// Emit one NDJSON-compatible timing record. CUDA emits the same prefix, so a
 /// benchmark log can be split and correlated without a second transport.
 pub(crate) fn fire_timing_write(record: &serde_json::Value) {

@@ -258,6 +258,16 @@ pub fn spawn(
     result_tx: Option<oneshot::Sender<Result<String, String>>>,
 ) -> Result<ProcessId> {
     let id = Uuid::new_v4();
+    if crate::scheduler::fire_timing_enabled() {
+        crate::scheduler::fire_timing_write(&serde_json::json!({
+            "schema": 1,
+            "source": "runtime",
+            "event": "process_spawned",
+            "process_id": id,
+            "spawned_us": crate::scheduler::fire_timing_now_us(),
+            "spawned_unix_us": crate::scheduler::fire_timing_unix_us(),
+        }));
+    }
     if let Some(orchestrator) = crate::store::reclaim::contention() {
         orchestrator.register(id);
     }
@@ -499,8 +509,12 @@ impl Process {
         // executes. The REAL concurrency permit is acquired lazily by
         // `ensure_execution_admitted` at the first per-instance driver or
         // pooled-resource operation, and held for the rest of the run.
-        let launch_timing =
-            crate::scheduler::fire_timing_enabled().then(crate::scheduler::fire_timing_now_us);
+        let launch_timing = crate::scheduler::fire_timing_enabled().then(|| {
+            (
+                crate::scheduler::fire_timing_now_us(),
+                crate::scheduler::fire_timing_unix_us(),
+            )
+        });
         let prewarm_permit = match PREWARM_ADMISSION.get().and_then(|s| s.as_ref()) {
             Some(sem) => Some(
                 Arc::clone(sem)
@@ -510,7 +524,7 @@ impl Process {
             ),
             None => None,
         };
-        if let Some(launched_us) = launch_timing {
+        if let Some((launched_us, launched_unix_us)) = launch_timing {
             let acquired_us = crate::scheduler::fire_timing_now_us();
             crate::scheduler::fire_timing_write(&serde_json::json!({
                 "schema": 1,
@@ -518,6 +532,8 @@ impl Process {
                 "event": "process_launch",
                 "process_id": process_id,
                 "launched_us": launched_us,
+                "launched_unix_us": launched_unix_us,
+                "prewarm_admitted_us": acquired_us,
                 "prewarm_wait_us": acquired_us.saturating_sub(launched_us),
             }));
         }
@@ -562,6 +578,15 @@ impl Process {
                 .get_typed_func::<(&str,), (Result<String, String>,)>(&mut store, &run_func_export)
                 .map_err(|e| format!("Failed to get 'run' function: {e:?}"))?;
 
+            if crate::scheduler::fire_timing_enabled() {
+                crate::scheduler::fire_timing_write(&serde_json::json!({
+                    "schema": 1,
+                    "source": "runtime",
+                    "event": "guest_main_entered",
+                    "process_id": process_id,
+                    "entered_us": crate::scheduler::fire_timing_now_us(),
+                }));
+            }
             let wasm_run_start = Instant::now();
             let result = match run_func.call_async(&mut store, (&input,)).await {
                 Ok((Ok(output),)) => {

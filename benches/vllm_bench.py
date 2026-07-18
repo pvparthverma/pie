@@ -323,12 +323,20 @@ def run_streaming(args: argparse.Namespace):
         )
 
     async def stream_one(
-        request_id: str, prompt, prompt_count: int, params=None
+        request_id: str,
+        prompt,
+        prompt_count: int,
+        params=None,
+        measured_epoch: float | None = None,
     ) -> RequestResult:
         start = time.perf_counter()
+        client_send_s = (
+            start - measured_epoch if measured_epoch is not None else None
+        )
         ttft_s = None
         last_tick = None
         gaps_us: list[int] = []
+        token_arrival_s: list[float] = []
         n_tokens = 0
         try:
             async for out in engine.generate(
@@ -337,19 +345,32 @@ def run_streaming(args: argparse.Namespace):
                 now = time.perf_counter()
                 new_total = len(out.outputs[0].token_ids)
                 if new_total > n_tokens:
+                    if measured_epoch is not None:
+                        token_arrival_s.extend(
+                            [now - measured_epoch] * (new_total - n_tokens)
+                        )
                     if ttft_s is None:
                         ttft_s = now - start
                     else:
                         gaps_us.append(int((now - last_tick) * 1e6))
                     last_tick = now
                     n_tokens = new_total
+            returned = time.perf_counter()
             return RequestResult(
                 True,
-                time.perf_counter() - start,
+                returned - start,
                 n_tokens,
                 prompt_count,
                 ttft_s=ttft_s,
                 intertoken_us=gaps_us or None,
+                client_send_s=client_send_s,
+                token_arrival_s=token_arrival_s or None,
+                client_return_s=(
+                    returned - measured_epoch
+                    if measured_epoch is not None
+                    else None
+                ),
+                process_id=request_id,
             )
         except Exception as e:  # noqa: BLE001
             return RequestResult(
@@ -360,7 +381,7 @@ def run_streaming(args: argparse.Namespace):
                 error=f"{type(e).__name__}: {e}",
             )
 
-    async def drive() -> tuple[list[RequestResult], float]:
+    async def drive() -> tuple[list[RequestResult], float, float]:
         if args.warmup:
             for j, p in enumerate(prompts[: args.warmup]):
                 await stream_one(f"warmup-{j}", p, prompt_counts[j])
@@ -370,6 +391,7 @@ def run_streaming(args: argparse.Namespace):
         # once, engine admission = concurrency). A client-side semaphore here
         # would stop the TTFT clock during queueing that pie's clock counts,
         # making the comparison asymmetric.
+        epoch_unix_s = time.time()
         start = time.perf_counter()
         results = list(
             await asyncio.gather(
@@ -379,15 +401,16 @@ def run_streaming(args: argparse.Namespace):
                         prompts[args.warmup + i],
                         prompt_counts[args.warmup + i],
                         sampling_for(i),
+                        start,
                     )
                     for i in range(n)
                 )
             )
         )
-        return results, time.perf_counter() - start
+        return results, time.perf_counter() - start, epoch_unix_s
 
     try:
-        results, wall = asyncio.run(drive())
+        results, wall, epoch_unix_s = asyncio.run(drive())
     finally:
         engine.shutdown()
 
@@ -399,6 +422,7 @@ def run_streaming(args: argparse.Namespace):
         wall_s=wall,
         config={
             "streaming_client": True,
+            "client timing epoch unix s": epoch_unix_s,
             "enable_prefix_caching": args.prefix_caching,
             "max_num_seqs": max_num_seqs,
             "max_num_batched_tokens": args.max_num_batched_tokens,
@@ -468,8 +492,17 @@ def main() -> None:
                  "token delivery, all requests submitted at t=0 when "
                  "num_requests == concurrency).",
         )
+        sp.add_argument(
+            "--report-arrivals",
+            action="store_true",
+            help="Collect absolute per-token client arrivals without enabling "
+            "additional latency reporting.",
+        )
     args = parser.parse_args()
-    if getattr(args, "report_timing", False) and args.mode == "tput":
+    if (
+        getattr(args, "report_timing", False)
+        or getattr(args, "report_arrivals", False)
+    ) and args.mode == "tput":
         summary, results = run_streaming(args)
     else:
         summary, results = run(args)

@@ -692,6 +692,7 @@ impl WaitAllPolicy {
                 "schema": 1,
                 "source": "scheduler",
                 "event": "straggler_demotion",
+                "at_us": crate::scheduler::fire_timing_now_us(),
                 "wave_age_us": age.as_micros() as u64,
                 "batch_size": current_batch_size,
                 "missing": detail,

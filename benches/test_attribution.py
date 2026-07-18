@@ -11,7 +11,17 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analyze_nsys import covered_ns, merge_intervals
+from analyze_gap_ledger import (
+    RequestTrace,
+    active_lane_seconds,
+    derive_windows,
+    occupancy_rows,
+)
 from common import resolve_local_model
+from pie_bench import (
+    reconstruct_return_anchored_arrivals,
+    reconstruct_token_arrivals,
+)
 from run_text_compare import extract_fire_timing
 
 
@@ -123,6 +133,14 @@ class FireTimingTests(unittest.TestCase):
                 summary["stage_us"]["channel_register_us"]["median"],
                 1.0,
             )
+            self.assertEqual(summary["all_records"], 7)
+            artifact_records = [
+                json.loads(line) for line in artifact.read_text().splitlines()
+            ]
+            self.assertEqual(len(artifact_records), 7)
+            self.assertFalse(artifact_records[0]["within_measured_window"])
+            self.assertTrue(artifact_records[1]["within_measured_window"])
+            self.assertFalse(artifact_records[-1]["within_measured_window"])
 
     def test_membership_corruption_fails_loudly(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -157,6 +175,41 @@ class NsysIntervalTests(unittest.TestCase):
         self.assertEqual(merged, [(1, 10), (12, 14)])
         self.assertEqual(covered_ns(merged, 4, 13), 7)
         self.assertEqual(merge_intervals(((1, 2), (2, 3))), [(1, 2), (2, 3)])
+
+
+class GapLedgerTests(unittest.TestCase):
+    def test_token_arrival_reconstruction_checks_conservation(self) -> None:
+        self.assertEqual(
+            reconstruct_token_arrivals(0.1, [20_000, 30_000], 3),
+            [0.1, 0.12000000000000001, 0.15000000000000002],
+        )
+        with self.assertRaisesRegex(ValueError, "expected 4"):
+            reconstruct_token_arrivals(0.1, [20_000, 30_000], 4)
+        reconstructed = reconstruct_return_anchored_arrivals(
+            0.15, [20_000, 30_000], 3
+        )
+        for actual, expected in zip(reconstructed, (0.1, 0.12, 0.15)):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_occupancy_windows_and_lane_seconds_are_exact(self) -> None:
+        traces = [
+            RequestTrace("a", 0.0, (0.1, 0.2, 0.8), 0.81, None),
+            RequestTrace("b", 0.0, (0.2, 0.3, 0.9), 0.91, None),
+        ]
+        rows = occupancy_rows(traces, 1.0)
+        windows, _n5 = derive_windows(rows, 1.0, 2)
+
+        self.assertEqual(
+            [(window.name, window.start_s, window.end_s) for window in windows],
+            [
+                ("ramp", 0.0, 0.2),
+                ("steady", 0.2, 0.8),
+                ("drain", 0.8, 1.0),
+            ],
+        )
+        self.assertAlmostEqual(active_lane_seconds(traces, windows[0]), 0.1)
+        self.assertAlmostEqual(active_lane_seconds(traces, windows[1]), 1.2)
+        self.assertAlmostEqual(active_lane_seconds(traces, windows[2]), 0.1)
 
 
 class ModelResolutionTests(unittest.TestCase):

@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "status": "fail-stop",
+  "reason": "Return-reconstructed client and guest first-token estimates preceded scheduler native completion",
+  "impossible_slice_us": {
+    "headline_client_count": 1,
+    "headline_client_total": 768,
+    "headline_client_minimum": -199.17,
+    "guest_count": 8,
+    "guest_total": 256,
+    "minimum": -476.0,
+    "median_negative": -197.0
+  },
+  "standing_vllm_anchor_tok_per_s": 33273,
+  "headline_n3": {
+    "directory": "headline-20260718T0118Z",
+    "pie_median_tok_per_s": 23758.55154186497,
+    "vllm_median_tok_per_s": 27270.513794276394,
+    "vllm_anchor_deviation_fraction": -0.18040110536692,
+    "raw_negative_slices": "headline-20260718T0118Z/FAIL-STOP-native-client-slices.tsv",
+    "pie_curve": "headline-20260718T0118Z/ledger/O_pie.csv",
+    "vllm_curve": "headline-20260718T0118Z/ledger/O_vllm.csv",
+    "coarse_ledger": "headline-20260718T0118Z/ledger/gap-ledger.json"
+  },
+  "fail_stop_run": {
+    "directory": "substamp2-20260718T0126Z",
+    "raw_negative_slices": "substamp2-20260718T0126Z/FAIL-STOP-negative-slices.tsv",
+    "pie_tok_per_s": 23650.397804518794,
+    "vllm_tok_per_s": 27229.531021370993,
+    "engine_sha256": "5518909980a6e14f973d5c85383cb311b707d48e8326900cd668c944f8253b06",
+    "inferlet_sha256": "021f49b3b35e87e8972b1d45ded326c9595b3bbcb7f99f325605d45145fb6b32",
+    "runner_sha256": "04a13fffcf81db34d1c1bcd26e1f65fb415a703f64084c8984714f43f1d5902d"
+  },
+  "accepted_layers": [
+    "Layer 1 raw occupancy curves"
+  ],
+  "not_run_or_not_accepted": [
+    "Layer 2 final attribution",
+    "Layer 3",
+    "final bridge",
+    "N3 construction"
+  ]
+}

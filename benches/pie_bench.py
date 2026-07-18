@@ -56,6 +56,37 @@ KV_CACHE_DTYPES = [
 ]
 
 
+def reconstruct_token_arrivals(
+    first_arrival_s: float,
+    intertoken_us: list[int],
+    output_tokens: int,
+) -> list[float]:
+    arrivals = [first_arrival_s]
+    for gap_us in intertoken_us:
+        arrivals.append(arrivals[-1] + gap_us / 1_000_000.0)
+    if len(arrivals) != output_tokens:
+        raise ValueError(
+            f"token timing count is {len(arrivals)}, expected {output_tokens}"
+        )
+    return arrivals
+
+
+def reconstruct_return_anchored_arrivals(
+    last_arrival_s: float,
+    intertoken_us: list[int],
+    output_tokens: int,
+) -> list[float]:
+    arrivals = [last_arrival_s]
+    for gap_us in reversed(intertoken_us):
+        arrivals.append(arrivals[-1] - gap_us / 1_000_000.0)
+    arrivals.reverse()
+    if len(arrivals) != output_tokens:
+        raise ValueError(
+            f"token timing count is {len(arrivals)}, expected {output_tokens}"
+        )
+    return arrivals
+
+
 def bench_inferlet_paths(inferlet_dir: str | None) -> tuple[Path, Path, str]:
     if not inferlet_dir:
         raise FileNotFoundError(
@@ -523,6 +554,8 @@ async def run(args: argparse.Namespace):
         await client.install_program(wasm, manifest, force_overwrite=True)
 
         first_output_text: list[str | None] = [None]
+        measured_epoch: float | None = None
+        measured_epoch_unix_s: float | None = None
 
         def common_input(max_tokens: int | None = None) -> dict[str, Any]:
             return {
@@ -534,6 +567,7 @@ async def run(args: argparse.Namespace):
                 "wasm_delay_us": args.wasm_delay_us,
                 "return_text": args.dump_first_text,
                 "report_timing": args.report_timing,
+                "report_arrivals": args.report_arrivals,
                 "wait_for_start": args.defer_start,
                 **(
                     {"system_speculation": args.system_speculation}
@@ -552,17 +586,21 @@ async def run(args: argparse.Namespace):
             if prompt_token_ids is not None:
                 inp["prompt_tokens"] = prompt_token_ids[i]
             start = time.perf_counter()
+            client_send_s = (
+                start - measured_epoch if measured_epoch is not None else None
+            )
             try:
                 proc = await client.launch_process(pkg, input=inp)
-                return i, start, proc
+                return i, start, proc, client_send_s
             except Exception as e:
                 return RequestResult(False, time.perf_counter() - start, 0, error=f"{type(e).__name__}: {e}")
 
         async def wait_one(launched) -> RequestResult:
             if isinstance(launched, RequestResult):
                 return launched
-            i, start, proc = launched
+            i, start, proc, client_send_s = launched
             ttft_s: float | None = None
+            first_arrival_s: float | None = None
             try:
                 while True:
                     ev, msg = await asyncio.wait_for(
@@ -571,19 +609,51 @@ async def run(args: argparse.Namespace):
                     if ev == Event.Message and str(msg) == "t0":
                         # Launch-inclusive first-token stamp (see inferlet's
                         # report_timing contract).
-                        ttft_s = time.perf_counter() - start
+                        now = time.perf_counter()
+                        ttft_s = now - start
+                        first_arrival_s = (
+                            now - measured_epoch
+                            if measured_epoch is not None
+                            else None
+                        )
                         continue
                     if ev == Event.Return:
+                        returned = time.perf_counter()
                         obj = json.loads(msg)
                         if i == 0 and first_output_text[0] is None:
                             first_output_text[0] = obj.get("text", "")
+                        output_tokens = int(obj["num_output_tokens"])
+                        gaps = obj.get("intertoken_us") or []
+                        arrivals = None
+                        if measured_epoch is not None:
+                            if first_arrival_s is not None:
+                                arrivals = reconstruct_token_arrivals(
+                                    first_arrival_s, gaps, output_tokens
+                                )
+                            elif args.report_arrivals:
+                                arrivals = reconstruct_return_anchored_arrivals(
+                                    returned - measured_epoch,
+                                    gaps,
+                                    output_tokens,
+                                )
                         return RequestResult(
                             True,
-                            time.perf_counter() - start,
-                            int(obj["num_output_tokens"]),
+                            returned - start,
+                            output_tokens,
                             int(obj["num_prompt_tokens"]),
                             ttft_s=ttft_s,
-                            intertoken_us=obj.get("intertoken_us") or None,
+                            intertoken_us=gaps or None,
+                            client_send_s=client_send_s,
+                            token_arrival_s=arrivals,
+                            client_return_s=(
+                                returned - measured_epoch
+                                if measured_epoch is not None
+                                else None
+                            ),
+                            process_id=str(proc.process_id),
+                            guest_first_token_from_main_us=obj.get(
+                                "first_token_from_main_us"
+                            ),
                             prologue_us=obj.get("prologue_us") or None,
                         )
                     if ev == Event.Error:
@@ -682,7 +752,7 @@ async def run(args: argparse.Namespace):
                     if isinstance(item, RequestResult):
                         failed.append(item)
                         continue
-                    i, _start, proc = item
+                    i, _start, proc, _client_send_s = item
                     try:
                         while True:
                             ev, msg = await asyncio.wait_for(
@@ -705,7 +775,17 @@ async def run(args: argparse.Namespace):
                         )
                 start = time.perf_counter()
                 await asyncio.gather(*(proc.signal("start") for _i, proc in ready))
-                deferred = [(i, start, proc) for i, proc in ready]
+                deferred = [
+                    (
+                        i,
+                        start,
+                        proc,
+                        start - measured_epoch
+                        if measured_epoch is not None
+                        else None,
+                    )
+                    for i, proc in ready
+                ]
                 return failed + await asyncio.gather(
                     *(wait_one(item) for item in deferred)
                 )
@@ -731,7 +811,12 @@ async def run(args: argparse.Namespace):
             pass
         print("[pie-bench] measured-start", flush=True)
         cuda_profiler_start(args.cuda_profiler_capture)
-        start = time.perf_counter()
+        if args.report_timing or args.report_arrivals:
+            measured_epoch_unix_s = time.time()
+            measured_epoch = time.perf_counter()
+            start = measured_epoch
+        else:
+            start = time.perf_counter()
         try:
             if args.mode == "latency":
                 results = [await one(start_idx + i) for i in range(n)]
@@ -934,6 +1019,11 @@ async def run(args: argparse.Namespace):
             "ignore_eos": args.ignore_eos,
             "unique_prompts": args.unique_prompts,
             "cuda profiler capture": args.cuda_profiler_capture,
+            **(
+                {"client timing epoch unix s": measured_epoch_unix_s}
+                if args.report_timing or args.report_arrivals
+                else {}
+            ),
             "cpu affinity": cpu_affinity,
             **engine_config,
         },
@@ -994,6 +1084,13 @@ def build_parser() -> argparse.ArgumentParser:
             help="Collect per-request TTFT (launch-inclusive, client-stamped on "
                  "the inferlet's t0 message) and inter-token gap distributions; "
                  "adds ttft/intertoken summaries to the output.",
+        )
+        sp.add_argument(
+            "--report-arrivals",
+            action="store_true",
+            help="Collect Return-anchored per-token arrival timestamps without "
+            "sending a live first-token client message. Intended for "
+            "non-perturbing occupancy reconstruction.",
         )
         sp.add_argument(
             "--pretokenized-prompts",

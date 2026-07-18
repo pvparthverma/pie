@@ -1,0 +1,554 @@
+{
+  "schema": 1,
+  "comparison": "/home/ingim/Workspace/pie-wt/ptir-fusion-charlie/profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/comparison.json",
+  "window_definition": {
+    "ramp": "client epoch to first sustained full width",
+    "steady": "first sustained full width to first final departure",
+    "drain": "first final departure to client wall",
+    "n5_steady": [
+      0.3,
+      0.7
+    ]
+  },
+  "runs": [
+    {
+      "engine": "vllm",
+      "repetition": 1,
+      "result": "/home/ingim/Workspace/pie-wt/ptir-fusion-charlie/profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/01-1-vllm.json",
+      "occupancy_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/01-1-vllm.occupancy.csv",
+      "wall_s": 2.403181711000798,
+      "width": 256,
+      "summary_output_tok_per_s": 27270.513794276394,
+      "n5_steady": {
+        "start_s": 0.7209545133002393,
+        "end_s": 1.6822271977005583,
+        "lane_seconds": 246.08580720648166,
+        "tokens": 25600,
+        "per_lane_tok_per_s": 104.02875440321502,
+        "aggregate_tok_per_s": 26631.361127223045
+      },
+      "windows": [
+        {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.09682701699784957,
+          "duration_s": 0.09682701699784957,
+          "lane_seconds": 7.753181517713529,
+          "ideal_lane_seconds": 24.78771635144949,
+          "occupancy_deficit_lane_seconds": 17.03453483373596,
+          "tokens": 739,
+          "steady_rate_expected_tokens": 806.5538159497665,
+          "rate_residual_tokens": 67.55381594976654
+        },
+        {
+          "name": "steady",
+          "start_s": 0.09682701699784957,
+          "end_s": 2.3325640379989636,
+          "duration_s": 2.235737021001114,
+          "lane_seconds": 572.3486773762852,
+          "ideal_lane_seconds": 572.3486773762852,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 63233,
+          "steady_rate_expected_tokens": 59540.71999178252,
+          "rate_residual_tokens": -3692.28000821748
+        },
+        {
+          "name": "drain",
+          "start_s": 2.3325640379989636,
+          "end_s": 2.403181711000798,
+          "duration_s": 0.07061767300183419,
+          "lane_seconds": 14.465134614038107,
+          "ideal_lane_seconds": 18.078124288469553,
+          "occupancy_deficit_lane_seconds": 3.6129896744314465,
+          "tokens": 1564,
+          "steady_rate_expected_tokens": 1504.7899361732148,
+          "rate_residual_tokens": -59.210063826785245
+        }
+      ]
+    },
+    {
+      "engine": "pie",
+      "repetition": 1,
+      "result": "/home/ingim/Workspace/pie-wt/ptir-fusion-charlie/profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/01-2-pie.json",
+      "occupancy_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/01-2-pie.occupancy.csv",
+      "wall_s": 2.7502276169980178,
+      "width": 256,
+      "summary_output_tok_per_s": 23829.300380430017,
+      "n5_steady": {
+        "start_s": 0.8250682850994053,
+        "end_s": 1.9251593318986122,
+        "lane_seconds": 281.62330798059696,
+        "tokens": 27695,
+        "per_lane_tok_per_s": 98.34058195889136,
+        "aggregate_tok_per_s": 25175.18898147619
+      },
+      "windows": [
+        {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.35426449300398427,
+          "duration_s": 0.35426449300398427,
+          "lane_seconds": 49.43386838178198,
+          "ideal_lane_seconds": 90.69171020901997,
+          "occupancy_deficit_lane_seconds": 41.257841827237996,
+          "tokens": 6303,
+          "steady_rate_expected_tokens": 4861.355385143679,
+          "rate_residual_tokens": -1441.644614856321
+        },
+        {
+          "name": "steady",
+          "start_s": 0.35426449300398427,
+          "end_s": 2.3238862130019697,
+          "duration_s": 1.9696217199979855,
+          "lane_seconds": 504.2231603194843,
+          "ideal_lane_seconds": 504.2231603194843,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 52556,
+          "steady_rate_expected_tokens": 49585.599022969465,
+          "rate_residual_tokens": -2970.4009770305347
+        },
+        {
+          "name": "drain",
+          "start_s": 2.3238862130019697,
+          "end_s": 2.7502276169980178,
+          "duration_s": 0.42634140399604803,
+          "lane_seconds": 71.15914429873374,
+          "ideal_lane_seconds": 109.1433994229883,
+          "occupancy_deficit_lane_seconds": 37.98425512425456,
+          "tokens": 6677,
+          "steady_rate_expected_tokens": 6997.831662034202,
+          "rate_residual_tokens": 320.83166203420205
+        }
+      ]
+    },
+    {
+      "engine": "pie",
+      "repetition": 2,
+      "result": "/home/ingim/Workspace/pie-wt/ptir-fusion-charlie/profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/02-1-pie.json",
+      "occupancy_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/02-1-pie.occupancy.csv",
+      "wall_s": 2.789736776998325,
+      "width": 256,
+      "summary_output_tok_per_s": 23491.822074523756,
+      "n5_steady": {
+        "start_s": 0.8369210330994974,
+        "end_s": 1.9528157438988272,
+        "lane_seconds": 285.6690459646284,
+        "tokens": 28595,
+        "per_lane_tok_per_s": 100.09834948495133,
+        "aggregate_tok_per_s": 25625.17746814754
+      },
+      "windows": [
+        {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.2839801620012991,
+          "duration_s": 0.2839801620012991,
+          "lane_seconds": 32.64910516125405,
+          "ideal_lane_seconds": 72.69892147233257,
+          "occupancy_deficit_lane_seconds": 40.04981631107852,
+          "tokens": 3099,
+          "steady_rate_expected_tokens": 3268.121538802136,
+          "rate_residual_tokens": 169.121538802136
+        },
+        {
+          "name": "steady",
+          "start_s": 0.2839801620012991,
+          "end_s": 2.4355740920000244,
+          "duration_s": 2.1515939299987252,
+          "lane_seconds": 550.8080460796737,
+          "ideal_lane_seconds": 550.8080460796737,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 57318,
+          "steady_rate_expected_tokens": 55134.97629560635,
+          "rate_residual_tokens": -2183.0237043936504
+        },
+        {
+          "name": "drain",
+          "start_s": 2.4355740920000244,
+          "end_s": 2.789736776998325,
+          "duration_s": 0.3541626849983004,
+          "lane_seconds": 62.74907875907229,
+          "ideal_lane_seconds": 90.6656473595649,
+          "occupancy_deficit_lane_seconds": 27.91656860049261,
+          "tokens": 5119,
+          "steady_rate_expected_tokens": 6281.079215484354,
+          "rate_residual_tokens": 1162.0792154843539
+        }
+      ]
+    },
+    {
+      "engine": "vllm",
+      "repetition": 2,
+      "result": "/home/ingim/Workspace/pie-wt/ptir-fusion-charlie/profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/02-2-vllm.json",
+      "occupancy_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/02-2-vllm.occupancy.csv",
+      "wall_s": 2.403329175998806,
+      "width": 256,
+      "summary_output_tok_per_s": 27268.840512770672,
+      "n5_steady": {
+        "start_s": 0.7209987527996418,
+        "end_s": 1.682330423199164,
+        "lane_seconds": 246.1009076222777,
+        "tokens": 25344,
+        "per_lane_tok_per_s": 102.98214762742222,
+        "aggregate_tok_per_s": 26363.42979262009
+      },
+      "windows": [
+        {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.09480190800240962,
+          "duration_s": 0.09480190800240962,
+          "lane_seconds": 7.37854255529237,
+          "ideal_lane_seconds": 24.269288448616862,
+          "occupancy_deficit_lane_seconds": 16.890745893324492,
+          "tokens": 627,
+          "steady_rate_expected_tokens": 759.858158704336,
+          "rate_residual_tokens": 132.858158704336
+        },
+        {
+          "name": "steady",
+          "start_s": 0.09480190800240962,
+          "end_s": 2.352946491999319,
+          "duration_s": 2.258144583996909,
+          "lane_seconds": 578.0850135032088,
+          "ideal_lane_seconds": 578.0850135032088,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 63745,
+          "steady_rate_expected_tokens": 59532.436201787816,
+          "rate_residual_tokens": -4212.563798212184
+        },
+        {
+          "name": "drain",
+          "start_s": 2.352946491999319,
+          "end_s": 2.403329175998806,
+          "duration_s": 0.0503826839994872,
+          "lane_seconds": 9.72563774354785,
+          "ideal_lane_seconds": 12.897967103868723,
+          "occupancy_deficit_lane_seconds": 3.172329360320873,
+          "tokens": 1164,
+          "steady_rate_expected_tokens": 1001.5670618768742,
+          "rate_residual_tokens": -162.43293812312584
+        }
+      ]
+    },
+    {
+      "engine": "vllm",
+      "repetition": 3,
+      "result": "/home/ingim/Workspace/pie-wt/ptir-fusion-charlie/profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/03-1-vllm.json",
+      "occupancy_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/03-1-vllm.occupancy.csv",
+      "wall_s": 2.401627824998286,
+      "width": 256,
+      "summary_output_tok_per_s": 27288.15818914272,
+      "n5_steady": {
+        "start_s": 0.7204883474994858,
+        "end_s": 1.6811394774988002,
+        "lane_seconds": 245.9266892798245,
+        "tokens": 25600,
+        "per_lane_tok_per_s": 104.09606242806518,
+        "aggregate_tok_per_s": 26648.591981584686
+      },
+      "windows": [
+        {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.09458965099474881,
+          "duration_s": 0.09458965099474881,
+          "lane_seconds": 5.678459366521565,
+          "ideal_lane_seconds": 24.214950654655695,
+          "occupancy_deficit_lane_seconds": 18.53649128813413,
+          "tokens": 478,
+          "steady_rate_expected_tokens": 591.1052607126603,
+          "rate_residual_tokens": 113.10526071266031
+        },
+        {
+          "name": "steady",
+          "start_s": 0.09458965099474881,
+          "end_s": 2.3574053529955563,
+          "duration_s": 2.2628157020008075,
+          "lane_seconds": 579.2808197122067,
+          "ideal_lane_seconds": 579.2808197122067,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 64001,
+          "steady_rate_expected_tokens": 60300.85237214264,
+          "rate_residual_tokens": -3700.147627857361
+        },
+        {
+          "name": "drain",
+          "start_s": 2.3574053529955563,
+          "end_s": 2.401627824998286,
+          "duration_s": 0.044222472002729774,
+          "lane_seconds": 9.076642279367661,
+          "ideal_lane_seconds": 11.320952832698822,
+          "occupancy_deficit_lane_seconds": 2.244310553331161,
+          "tokens": 1057,
+          "steady_rate_expected_tokens": 944.8427213502719,
+          "rate_residual_tokens": -112.15727864972814
+        }
+      ]
+    },
+    {
+      "engine": "pie",
+      "repetition": 3,
+      "result": "/home/ingim/Workspace/pie-wt/ptir-fusion-charlie/profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/03-2-pie.json",
+      "occupancy_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/03-2-pie.occupancy.csv",
+      "wall_s": 2.7584173170034774,
+      "width": 256,
+      "summary_output_tok_per_s": 23758.55154186497,
+      "n5_steady": {
+        "start_s": 0.8275251951010432,
+        "end_s": 1.930892121902434,
+        "lane_seconds": 282.46193326115605,
+        "tokens": 27643,
+        "per_lane_tok_per_s": 97.86451462980709,
+        "aggregate_tok_per_s": 25053.315745230615
+      },
+      "windows": [
+        {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.2926596960011566,
+          "duration_s": 0.2926596960011566,
+          "lane_seconds": 35.69172647483171,
+          "ideal_lane_seconds": 74.92088217629609,
+          "occupancy_deficit_lane_seconds": 39.22915570146438,
+          "tokens": 4224,
+          "steady_rate_expected_tokens": 3492.953487759241,
+          "rate_residual_tokens": -731.0465122407591
+        },
+        {
+          "name": "steady",
+          "start_s": 0.2926596960011566,
+          "end_s": 2.38368468900444,
+          "duration_s": 2.091024993003283,
+          "lane_seconds": 535.3023982088405,
+          "ideal_lane_seconds": 535.3023982088405,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 56020,
+          "steady_rate_expected_tokens": 52387.10938087989,
+          "rate_residual_tokens": -3632.8906191201095
+        },
+        {
+          "name": "drain",
+          "start_s": 2.38368468900444,
+          "end_s": 2.7584173170034774,
+          "duration_s": 0.3747326279990375,
+          "lane_seconds": 64.67969331632776,
+          "ideal_lane_seconds": 95.9315527677536,
+          "occupancy_deficit_lane_seconds": 31.251859451425844,
+          "tokens": 5292,
+          "steady_rate_expected_tokens": 6329.846792807193,
+          "rate_residual_tokens": 1037.8467928071932
+        }
+      ]
+    }
+  ],
+  "engines": {
+    "pie": {
+      "curve_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/O_pie.csv",
+      "runs": 3,
+      "wall_s": 2.7584173170034774,
+      "summary_output_tok_per_s": 23758.55154186497,
+      "n5_steady_aggregate_tok_per_s": 25175.18898147619,
+      "n5_steady_per_lane_tok_per_s": 98.34058195889136,
+      "windows": {
+        "ramp": {
+          "start_s": 0.0,
+          "end_s": 0.2926596960011566,
+          "duration_s": 0.2926596960011566,
+          "lane_seconds": 35.69172647483171,
+          "ideal_lane_seconds": 74.92088217629609,
+          "occupancy_deficit_lane_seconds": 40.04981631107852,
+          "tokens": 4224.0,
+          "steady_rate_expected_tokens": 3492.953487759241,
+          "rate_residual_tokens": -731.0465122407591
+        },
+        "steady": {
+          "start_s": 0.2926596960011566,
+          "end_s": 2.38368468900444,
+          "duration_s": 2.091024993003283,
+          "lane_seconds": 535.3023982088405,
+          "ideal_lane_seconds": 535.3023982088405,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 56020.0,
+          "steady_rate_expected_tokens": 52387.10938087989,
+          "rate_residual_tokens": -2970.4009770305347
+        },
+        "drain": {
+          "start_s": 2.38368468900444,
+          "end_s": 2.7584173170034774,
+          "duration_s": 0.3747326279990375,
+          "lane_seconds": 64.67969331632776,
+          "ideal_lane_seconds": 95.9315527677536,
+          "occupancy_deficit_lane_seconds": 31.251859451425844,
+          "tokens": 5292.0,
+          "steady_rate_expected_tokens": 6329.846792807193,
+          "rate_residual_tokens": 1037.8467928071932
+        }
+      }
+    },
+    "vllm": {
+      "curve_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/O_vllm.csv",
+      "runs": 3,
+      "wall_s": 2.403181711000798,
+      "summary_output_tok_per_s": 27270.513794276394,
+      "n5_steady_aggregate_tok_per_s": 26631.361127223045,
+      "n5_steady_per_lane_tok_per_s": 104.02875440321502,
+      "windows": {
+        "ramp": {
+          "start_s": 0.0,
+          "end_s": 0.09480190800240962,
+          "duration_s": 0.09480190800240962,
+          "lane_seconds": 7.37854255529237,
+          "ideal_lane_seconds": 24.269288448616862,
+          "occupancy_deficit_lane_seconds": 17.03453483373596,
+          "tokens": 627.0,
+          "steady_rate_expected_tokens": 759.858158704336,
+          "rate_residual_tokens": 113.10526071266031
+        },
+        "steady": {
+          "start_s": 0.09480190800240962,
+          "end_s": 2.352946491999319,
+          "duration_s": 2.258144583996909,
+          "lane_seconds": 578.0850135032088,
+          "ideal_lane_seconds": 578.0850135032088,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 63745.0,
+          "steady_rate_expected_tokens": 59540.71999178252,
+          "rate_residual_tokens": -3700.147627857361
+        },
+        "drain": {
+          "start_s": 2.352946491999319,
+          "end_s": 2.403181711000798,
+          "duration_s": 0.0503826839994872,
+          "lane_seconds": 9.72563774354785,
+          "ideal_lane_seconds": 12.897967103868723,
+          "occupancy_deficit_lane_seconds": 3.172329360320873,
+          "tokens": 1164.0,
+          "steady_rate_expected_tokens": 1001.5670618768742,
+          "rate_residual_tokens": -112.15727864972814
+        }
+      }
+    }
+  },
+  "outer_frame": {
+    "ramp": {
+      "pie_lane_seconds": 35.69172647483171,
+      "vllm_lane_seconds": 7.37854255529237,
+      "integral_O_vllm_minus_O_pie_lane_seconds": -28.31318391953934,
+      "pie_minus_vllm_deficit_lane_seconds": 23.015281477342562,
+      "deficit_gap_tokens_at_vllm_steady_lane_rate": 2394.251064327333
+    },
+    "steady": {
+      "pie_lane_seconds": 535.3023982088405,
+      "vllm_lane_seconds": 578.0850135032088,
+      "integral_O_vllm_minus_O_pie_lane_seconds": 42.78261529436827,
+      "pie_minus_vllm_deficit_lane_seconds": 0.0,
+      "deficit_gap_tokens_at_vllm_steady_lane_rate": 0.0
+    },
+    "drain": {
+      "pie_lane_seconds": 64.67969331632776,
+      "vllm_lane_seconds": 9.72563774354785,
+      "integral_O_vllm_minus_O_pie_lane_seconds": -54.95405557277991,
+      "pie_minus_vllm_deficit_lane_seconds": 28.07953009110497,
+      "deficit_gap_tokens_at_vllm_steady_lane_rate": 2921.0785396052447
+    }
+  },
+  "pie_lane_states": [
+    {
+      "timeline_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/01-2-pie.lane-timelines.csv",
+      "processes": 258,
+      "measured_processes": 256,
+      "engine_epoch_unix_us": 1784337516647600.0,
+      "state_lane_seconds_ramp": {
+        "campaign_start_to_client_send": 0.6497557582624722,
+        "client_send_to_process_launch": 17.95322824173752,
+        "process_launch_to_prewarm_admitted": 0.001462999999999996,
+        "prewarm_admitted_to_instantiated": 7.447649999999997,
+        "instantiated_to_guest_main": 0.0015640000000001826,
+        "guest_main_to_execution_admitted": 0.021313999999999847,
+        "execution_admitted_to_first_fire_submitted": 4.0918540000000005,
+        "first_fire_submitted_to_first_prep_started": 0.3722550000000004,
+        "first_prep_started_to_first_prep_complete": 0.002371999999999875,
+        "first_prep_complete_to_first_ready": 0.033844,
+        "first_ready_to_first_wave_dispatch": 0.9600460000000006,
+        "first_wave_dispatch_to_client_first_token": 9.722495827237996
+      },
+      "layer1_ramp_deficit_lane_seconds": 41.257841827237996,
+      "layer2_ramp_total_lane_seconds": 41.25784182723799,
+      "residual_lane_seconds": 7.105427357601002e-15,
+      "residual_fraction": 1.7222004455187167e-16,
+      "straggler_demotions": {
+        "ramp_events": 49,
+        "ramp_pipelines": 59,
+        "steady_events": 228,
+        "steady_pipelines": 0,
+        "drain_events": 35,
+        "drain_pipelines": 0
+      }
+    },
+    {
+      "timeline_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/02-1-pie.lane-timelines.csv",
+      "processes": 258,
+      "measured_processes": 256,
+      "engine_epoch_unix_us": 1784337524562775.0,
+      "state_lane_seconds_ramp": {
+        "campaign_start_to_client_send": 0.5848894431692315,
+        "client_send_to_process_launch": 10.277845556830764,
+        "process_launch_to_prewarm_admitted": 6.684635000000002,
+        "prewarm_admitted_to_instantiated": 8.238964000000006,
+        "instantiated_to_guest_main": 0.0015589999999999563,
+        "guest_main_to_execution_admitted": 0.02502800000000002,
+        "execution_admitted_to_first_fire_submitted": 3.4581460000000006,
+        "first_fire_submitted_to_first_prep_started": 0.3375209999999999,
+        "first_prep_started_to_first_prep_complete": 0.002445000000000019,
+        "first_prep_complete_to_first_ready": 0.015661000000000105,
+        "first_ready_to_first_wave_dispatch": 0.7759809999999999,
+        "first_wave_dispatch_to_client_first_token": 9.64714131107852
+      },
+      "layer1_ramp_deficit_lane_seconds": 40.04981631107852,
+      "layer2_ramp_total_lane_seconds": 40.04981631107852,
+      "residual_lane_seconds": 0.0,
+      "residual_fraction": 0.0,
+      "straggler_demotions": {
+        "ramp_events": 41,
+        "ramp_pipelines": 298,
+        "steady_events": 240,
+        "steady_pipelines": 0,
+        "drain_events": 35,
+        "drain_pipelines": 147
+      }
+    },
+    {
+      "timeline_csv": "profiling-artifacts/n7-gap-ledger/headline-20260718T0118Z/ledger/03-2-pie.lane-timelines.csv",
+      "processes": 258,
+      "measured_processes": 256,
+      "engine_epoch_unix_us": 1784337566691593.0,
+      "state_lane_seconds_ramp": {
+        "campaign_start_to_client_send": 0.43584735946933506,
+        "client_send_to_process_launch": 13.255692640530665,
+        "process_launch_to_prewarm_admitted": 4.212447999999999,
+        "prewarm_admitted_to_instantiated": 6.656548000000002,
+        "instantiated_to_guest_main": 0.0014769999999998242,
+        "guest_main_to_execution_admitted": 0.02579700000000012,
+        "execution_admitted_to_first_fire_submitted": 3.811682000000002,
+        "first_fire_submitted_to_first_prep_started": 0.38524200000000014,
+        "first_prep_started_to_first_prep_complete": 0.0034699999999997736,
+        "first_prep_complete_to_first_ready": 0.02672600000000006,
+        "first_ready_to_first_wave_dispatch": 0.9730130000000007,
+        "first_wave_dispatch_to_client_first_token": 9.44121270146438
+      },
+      "layer1_ramp_deficit_lane_seconds": 39.22915570146438,
+      "layer2_ramp_total_lane_seconds": 39.229155701464386,
+      "residual_lane_seconds": -7.105427357601002e-15,
+      "residual_fraction": 1.8112618613751518e-16,
+      "straggler_demotions": {
+        "ramp_events": 43,
+        "ramp_pipelines": 60,
+        "steady_events": 234,
+        "steady_pipelines": 0,
+        "drain_events": 37,
+        "drain_pipelines": 10
+      }
+    }
+  ]
+}
