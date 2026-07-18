@@ -686,12 +686,14 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
             engine.forward_fn.invoke_graph_layout();
         const std::uint32_t graph_variant =
             make_graph_variant(/*small_spec=*/false,
-                               /*rs_verify=*/false, graph_layout);
+                               /*rs_verify=*/false, graph_layout,
+                               /*unfolded=*/true);
         if (try_graphs) {
             const ForwardGraphKey key{R, N, graph_variant};
-            cudaGraphExec_t exec = engine.graph_cache->get(key);
-            if (exec == nullptr) {
-                exec = capture_forward_graph_exec(
+            ForwardGraphEntry* entry = engine.graph_cache->get(key);
+            if (entry == nullptr) {
+                ForwardGraphEntry captured = capture_forward_graph_entry(
+                    /*folded=*/false,
                     engine, h_qo.data(), h_kvpi.data(), h_kvpp.data(),
                     h_kvlpl.data(),
                     N, R, is_pure_decode,
@@ -704,9 +706,11 @@ void tp_follower_serve(BatchEngine& engine, std::atomic<bool>& stop) {
                     pi.w_off.data(),
                     /*has_write_desc=*/true,
                     structured_window_left);
-                engine.graph_cache->put(key, exec);
+                engine.graph_cache->put(key, std::move(captured));
+                entry = engine.graph_cache->get(key);
             }
-            CUDA_CHECK(cudaGraphLaunch(exec, /*stream=*/nullptr));
+            CUDA_CHECK(cudaGraphLaunch(
+                entry->execs[0], /*stream=*/nullptr));
         } else {
             pie_cuda_driver::ForwardFn::ForwardInputs fwd_in;
             fwd_in.token_ids = reinterpret_cast<const std::int32_t*>(pi.tokens.data());

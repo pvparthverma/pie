@@ -1739,6 +1739,7 @@ void handle_fire_batch(
                 .precomputed_embeddings = precomputed_embeddings,
                 .stage_hooks =
                     has_attention_stages ? &stage_hooks : nullptr,
+                .staged_launch = staged_launch.get(),
             });
         dump_rs("POST");
         if (rs_is_fold) {

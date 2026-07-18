@@ -438,10 +438,12 @@ __device__ const T* fixed_decode_pointer(std::uint64_t address) {
         static_cast<std::uintptr_t>(address));
 }
 
-__global__ void compose_fixed_decode(
+// Body shared by the classic kernel and the graph-folded slot variant
+// (N3 increment 1): one block composes the whole wave cooperatively.
+__device__ inline void compose_fixed_decode_body(
     const FixedDecodeLane* lanes,
     std::uint32_t lane_count,
-    FixedDecodeOutputs output) {
+    const FixedDecodeOutputs& output) {
     extern __shared__ std::uint32_t page_offsets[];
     const std::uint32_t lane = threadIdx.x;
     bool valid = lane < lane_count;
@@ -638,212 +640,299 @@ __global__ void compose_fixed_decode(
     }
 }
 
+__global__ void compose_fixed_decode(
+    const FixedDecodeLane* lanes,
+    std::uint32_t lane_count,
+    FixedDecodeOutputs output) {
+    compose_fixed_decode_body(lanes, lane_count, output);
+}
+
+// Graph-folded variant (N3): lane count is DEVICE state in the slot
+// header — a captured launch with lattice-padded threads absorbs every
+// wave shape. Slot pointers + the constant outputs struct are baked
+// once per (bucket, staging-slot) exec at instantiation; nothing is
+// updated per replay. A zeroed header makes the node a no-op (the
+// standalone/envelope/non-deferred paths rely on that).
+struct ComposeSlotHeader {
+    std::uint32_t graph_lane_count = 0;
+};
+
+__global__ void compose_fixed_decode_slot(
+    const ComposeSlotHeader* header,
+    const FixedDecodeLane* lanes,
+    FixedDecodeOutputs output) {
+    compose_fixed_decode_body(lanes, header->graph_lane_count, output);
+}
+
 // Pinned host staging depth: single-sourced from runahead.hpp (must
 // EXCEED the scheduler's run-ahead, not match it — a depth-equal pool
 // blocks every submit in cudaEventSynchronize once the pipe is full).
 using pie_cuda_driver::kUploadStagingDepth;
 
-class FixedDecodeUploadArena {
+// N3 machinery fold (operator ruling A + correction C1): a rotating set of
+// kUploadStagingDepth DEVICE slots, each holding one in-flight wave's
+// machinery tables — pull tickets/lanes and fixed-decode compose
+// lanes/translation — at STABLE addresses that per-(bucket, staging-slot)
+// graph execs bake ONCE at instantiation. Nothing is updated per replay:
+// per-wave VALUES (tables, translation, the graph_lane_count headers) flow
+// through the slot's buffers, and a zeroed header no-ops the folded nodes
+// for waves whose kernels launch standalone (non-deferred, envelope,
+// overflow, prefill). Every buffer pre-allocates at its maximum and NEVER
+// grows — growth would orphan pointers baked into live graph execs, so the
+// grow-vs-captured-graphs safety clause is satisfied by construction;
+// overflowing waves take the standalone fallback (loudly, once).
+class FoldSlotArena {
   public:
-    FixedDecodeUploadArena() {
+    static constexpr std::size_t kPullTicketCap = 8192;
+    static constexpr std::size_t kTranslationCap = 65536;
+
+    FoldSlotArena() {
         CUDA_CHECK(cudaStreamCreateWithFlags(
             &copy_stream_, cudaStreamNonBlocking));
         try {
-            CUDA_CHECK(cudaEventCreateWithFlags(
-                &upload_done_, cudaEventDisableTiming));
+            for (Slot& slot : slots_) {
+                CUDA_CHECK(cudaMalloc(
+                    reinterpret_cast<void**>(&slot.d_pull_header),
+                    sizeof(PullSlotHeader)));
+                CUDA_CHECK(cudaMemset(
+                    slot.d_pull_header, 0, sizeof(PullSlotHeader)));
+                CUDA_CHECK(cudaMalloc(
+                    reinterpret_cast<void**>(&slot.d_pull_tickets),
+                    kPullTicketCap * sizeof(DeviceHostChannelTicket)));
+                CUDA_CHECK(cudaMalloc(
+                    reinterpret_cast<void**>(&slot.d_pull_lanes),
+                    kFixedDecodeMaxLanes *
+                        sizeof(PullValidateHostChannelLane)));
+                CUDA_CHECK(cudaMalloc(
+                    reinterpret_cast<void**>(&slot.d_compose_header),
+                    sizeof(ComposeSlotHeader)));
+                CUDA_CHECK(cudaMemset(
+                    slot.d_compose_header, 0, sizeof(ComposeSlotHeader)));
+                CUDA_CHECK(cudaMalloc(
+                    reinterpret_cast<void**>(&slot.d_compose_lanes),
+                    kFixedDecodeMaxLanes * sizeof(FixedDecodeLane)));
+                CUDA_CHECK(cudaMalloc(
+                    reinterpret_cast<void**>(&slot.d_translation),
+                    kTranslationCap * sizeof(std::uint32_t)));
+                CUDA_CHECK(cudaMallocHost(
+                    reinterpret_cast<void**>(&slot.h_staging),
+                    kHostStagingBytes));
+                CUDA_CHECK(cudaEventCreateWithFlags(
+                    &slot.reuse_done, cudaEventDisableTiming));
+                CUDA_CHECK(cudaEventCreateWithFlags(
+                    &slot.copy_done, cudaEventDisableTiming));
+                CUDA_CHECK(cudaEventCreateWithFlags(
+                    &slot.upload_done, cudaEventDisableTiming));
+            }
         } catch (...) {
-            cudaStreamDestroy(copy_stream_);
-            copy_stream_ = nullptr;
+            release();
             throw;
         }
     }
 
-    ~FixedDecodeUploadArena() noexcept {
-        if (copy_stream_ != nullptr) {
-            static_cast<void>(cudaStreamSynchronize(copy_stream_));
+    ~FoldSlotArena() noexcept { release(); }
+    FoldSlotArena(const FoldSlotArena&) = delete;
+    FoldSlotArena& operator=(const FoldSlotArena&) = delete;
+
+    // Rotate to the next slot for a new wave. The HOST staging reuse is
+    // gated on the slot's last copy completing; the DEVICE buffer reuse is
+    // gated stream-side: this wave's uploads wait on the slot's
+    // `reuse_done` (recorded after the previous occupant's consumers).
+    std::size_t acquire_slot(cudaStream_t consumer_stream) {
+        const std::size_t slot_index = next_slot_;
+        next_slot_ = (next_slot_ + 1) % slots_.size();
+        Slot& slot = slots_[slot_index];
+        if (slot.host_pending) {
+            CUDA_CHECK(cudaEventSynchronize(slot.copy_done));
+            slot.host_pending = false;
         }
-        if (device_lanes_ != nullptr) cudaFree(device_lanes_);
-        if (device_translation_ != nullptr) cudaFree(device_translation_);
-        if (device_done_ != nullptr) cudaEventDestroy(device_done_);
-        if (upload_done_ != nullptr) cudaEventDestroy(upload_done_);
-        for (HostSlot& slot : host_slots_) {
-            if (slot.lanes != nullptr) cudaFreeHost(slot.lanes);
-            if (slot.translation != nullptr) {
-                cudaFreeHost(slot.translation);
-            }
-            if (slot.copy_done != nullptr) {
-                cudaEventDestroy(slot.copy_done);
-            }
+        if (slot.device_pending) {
+            CUDA_CHECK(cudaStreamWaitEvent(
+                copy_stream_, slot.reuse_done, 0));
+            slot.device_pending = false;
         }
-        if (copy_stream_ != nullptr) {
-            static_cast<void>(cudaStreamDestroy(copy_stream_));
-        }
+        // Zero both graph headers up front: a wave that never uploads a
+        // family (no host channels; envelope compose; standalone launch)
+        // must still no-op that folded node — a stale count from the
+        // slot's previous occupant would replay the old wave's tables.
+        CUDA_CHECK(cudaMemsetAsync(
+            slot.d_pull_header, 0, sizeof(PullSlotHeader), copy_stream_));
+        CUDA_CHECK(cudaMemsetAsync(
+            slot.d_compose_header, 0, sizeof(ComposeSlotHeader),
+            copy_stream_));
+        finish_upload(slot, consumer_stream);
+        return slot_index;
     }
 
-    FixedDecodeUploadArena(const FixedDecodeUploadArena&) = delete;
-    FixedDecodeUploadArena& operator=(
-        const FixedDecodeUploadArena&) = delete;
-
-    void reserve(
-        std::size_t lanes,
-        std::size_t translations,
-        cudaStream_t stream) {
-        if (lanes <= lane_capacity_ &&
-            translations <= translation_capacity_) {
-            return;
+    // Upload this wave's pull tables into the slot. `graph_lane_count`
+    // is what the FOLDED node reads: the deferred count when the pull
+    // rides the graph, 0 when it launches standalone.
+    void upload_pull(
+        std::size_t slot_index,
+        std::span<const DeviceHostChannelTicket> tickets,
+        std::span<const PullValidateHostChannelLane> lanes,
+        std::uint32_t graph_lane_count,
+        cudaStream_t consumer_stream) {
+        Slot& slot = slots_[slot_index];
+        auto* header = reinterpret_cast<PullSlotHeader*>(
+            slot.h_staging + kPullHeaderOffset);
+        header->graph_lane_count = graph_lane_count;
+        std::memcpy(
+            slot.h_staging + kPullTicketsOffset,
+            tickets.data(), tickets.size_bytes());
+        std::memcpy(
+            slot.h_staging + kPullLanesOffset,
+            lanes.data(), lanes.size_bytes());
+        stage_copy(slot, slot.d_pull_header,
+                   kPullHeaderOffset, sizeof(PullSlotHeader));
+        if (!tickets.empty()) {
+            stage_copy(slot, slot.d_pull_tickets,
+                       kPullTicketsOffset, tickets.size_bytes());
         }
-        CUDA_CHECK(cudaStreamSynchronize(stream));
-        CUDA_CHECK(cudaStreamSynchronize(copy_stream_));
-        device_pending_ = false;
-        for (HostSlot& slot : host_slots_) slot.pending = false;
-
-        const std::size_t lane_capacity =
-            grown_capacity(lane_capacity_, lanes, kFixedDecodeMaxLanes);
-        const std::size_t translation_capacity =
-            grown_capacity(translation_capacity_, translations, 16384);
-        FixedDecodeLane* device_lanes = nullptr;
-        std::uint32_t* device_translation = nullptr;
-        CUDA_CHECK(cudaMalloc(
-            reinterpret_cast<void**>(&device_lanes),
-            lane_capacity * sizeof(FixedDecodeLane)));
-        try {
-            CUDA_CHECK(cudaMalloc(
-                reinterpret_cast<void**>(&device_translation),
-                translation_capacity * sizeof(std::uint32_t)));
-        } catch (...) {
-            cudaFree(device_lanes);
-            throw;
+        if (!lanes.empty()) {
+            stage_copy(slot, slot.d_pull_lanes,
+                       kPullLanesOffset, lanes.size_bytes());
         }
-        if (device_lanes_ != nullptr) cudaFree(device_lanes_);
-        if (device_translation_ != nullptr) cudaFree(device_translation_);
-        device_lanes_ = device_lanes;
-        device_translation_ = device_translation;
-        lane_capacity_ = lane_capacity;
-        translation_capacity_ = translation_capacity;
+        finish_upload(slot, consumer_stream);
     }
 
-    const std::uint32_t* translation_at(
-        std::size_t offset) const noexcept {
-        return device_translation_ + offset;
-    }
-
-    const FixedDecodeLane* upload(
+    // Upload this wave's compose tables. Same header contract as pull.
+    void upload_compose(
+        std::size_t slot_index,
         std::span<const FixedDecodeLane> lanes,
         std::span<const std::uint32_t> translation,
+        std::uint32_t graph_lane_count,
         cudaStream_t consumer_stream) {
-        if (device_pending_) {
-            CUDA_CHECK(cudaStreamWaitEvent(
-                copy_stream_, device_done_, 0));
-        }
-        HostSlot& slot = host_slots_[next_slot_];
-        next_slot_ = (next_slot_ + 1) % host_slots_.size();
-        acquire_host_slot(slot, copy_stream_);
+        Slot& slot = slots_[slot_index];
+        auto* header = reinterpret_cast<ComposeSlotHeader*>(
+            slot.h_staging + kComposeHeaderOffset);
+        header->graph_lane_count = graph_lane_count;
         std::memcpy(
-            slot.lanes, lanes.data(), lanes.size_bytes());
+            slot.h_staging + kComposeLanesOffset,
+            lanes.data(), lanes.size_bytes());
         std::memcpy(
-            slot.translation, translation.data(),
-            translation.size_bytes());
-
-        bool submitted = false;
-        try {
-            CUDA_CHECK(cudaMemcpyAsync(
-                device_translation_, slot.translation,
-                translation.size_bytes(),
-                cudaMemcpyHostToDevice, copy_stream_));
-            submitted = true;
-            CUDA_CHECK(cudaMemcpyAsync(
-                device_lanes_, slot.lanes, lanes.size_bytes(),
-                cudaMemcpyHostToDevice, copy_stream_));
-            CUDA_CHECK(cudaEventRecord(
-                slot.copy_done, copy_stream_));
-            CUDA_CHECK(cudaEventRecord(
-                upload_done_, copy_stream_));
-            CUDA_CHECK(cudaStreamWaitEvent(
-                consumer_stream, upload_done_, 0));
-            slot.pending = true;
-        } catch (...) {
-            if (submitted) {
-                static_cast<void>(
-                    cudaStreamSynchronize(copy_stream_));
-            }
-            slot.pending = false;
-            throw;
+            slot.h_staging + kTranslationOffset,
+            translation.data(), translation.size_bytes());
+        stage_copy(slot, slot.d_compose_header,
+                   kComposeHeaderOffset, sizeof(ComposeSlotHeader));
+        if (!lanes.empty()) {
+            stage_copy(slot, slot.d_compose_lanes,
+                       kComposeLanesOffset, lanes.size_bytes());
         }
-        return device_lanes_;
+        if (!translation.empty()) {
+            stage_copy(slot, slot.d_translation,
+                       kTranslationOffset, translation.size_bytes());
+        }
+        finish_upload(slot, consumer_stream);
     }
 
-    void mark_used(cudaStream_t stream) {
-        if (device_done_ == nullptr) {
-            CUDA_CHECK(cudaEventCreateWithFlags(
-                &device_done_, cudaEventDisableTiming));
-        }
-        CUDA_CHECK(cudaEventRecord(device_done_, stream));
-        device_pending_ = true;
+    // Recorded on the consumer stream AFTER the slot's last consumer of
+    // the wave (the folded graph launch, or the standalone machinery
+    // kernels). Gates the slot's next device reuse.
+    void mark_slot_used(std::size_t slot_index, cudaStream_t stream) {
+        Slot& slot = slots_[slot_index];
+        CUDA_CHECK(cudaEventRecord(slot.reuse_done, stream));
+        slot.device_pending = true;
+    }
+
+    const PullSlotHeader* pull_header(std::size_t i) const {
+        return slots_[i].d_pull_header;
+    }
+    const DeviceHostChannelTicket* pull_tickets(std::size_t i) const {
+        return slots_[i].d_pull_tickets;
+    }
+    const PullValidateHostChannelLane* pull_lanes(std::size_t i) const {
+        return slots_[i].d_pull_lanes;
+    }
+    const ComposeSlotHeader* compose_header(std::size_t i) const {
+        return slots_[i].d_compose_header;
+    }
+    const FixedDecodeLane* compose_lanes(std::size_t i) const {
+        return slots_[i].d_compose_lanes;
+    }
+    const std::uint32_t* translation_at(
+        std::size_t slot_index, std::size_t offset) const {
+        return slots_[slot_index].d_translation + offset;
+    }
+
+    static constexpr std::size_t slot_count() {
+        return kUploadStagingDepth;
     }
 
   private:
-    struct HostSlot {
-        FixedDecodeLane* lanes = nullptr;
-        std::uint32_t* translation = nullptr;
+    // Host pinned staging layout (one block per slot).
+    static constexpr std::size_t kPullHeaderOffset = 0;
+    static constexpr std::size_t kPullTicketsOffset = 64;
+    static constexpr std::size_t kPullLanesOffset =
+        kPullTicketsOffset +
+        kPullTicketCap * sizeof(DeviceHostChannelTicket);
+    static constexpr std::size_t kComposeHeaderOffset =
+        kPullLanesOffset +
+        kFixedDecodeMaxLanes * sizeof(PullValidateHostChannelLane);
+    static constexpr std::size_t kComposeLanesOffset =
+        kComposeHeaderOffset + 64;
+    static constexpr std::size_t kTranslationOffset =
+        kComposeLanesOffset +
+        kFixedDecodeMaxLanes * sizeof(FixedDecodeLane);
+    static constexpr std::size_t kHostStagingBytes =
+        kTranslationOffset + kTranslationCap * sizeof(std::uint32_t);
+
+    struct Slot {
+        PullSlotHeader* d_pull_header = nullptr;
+        DeviceHostChannelTicket* d_pull_tickets = nullptr;
+        PullValidateHostChannelLane* d_pull_lanes = nullptr;
+        ComposeSlotHeader* d_compose_header = nullptr;
+        FixedDecodeLane* d_compose_lanes = nullptr;
+        std::uint32_t* d_translation = nullptr;
+        std::uint8_t* h_staging = nullptr;
+        cudaEvent_t reuse_done = nullptr;
         cudaEvent_t copy_done = nullptr;
-        bool pending = false;
-        std::size_t lane_capacity = 0;
-        std::size_t translation_capacity = 0;
+        cudaEvent_t upload_done = nullptr;
+        bool host_pending = false;
+        bool device_pending = false;
     };
 
-    static std::size_t grown_capacity(
-        std::size_t current,
-        std::size_t required,
-        std::size_t minimum) {
-        if (current >= required) return current;
-        if (current == 0) return std::max(required, minimum);
-        if (current > std::numeric_limits<std::size_t>::max() / 2) {
-            return required;
-        }
-        return std::max(required, current * 2);
+    void stage_copy(
+        Slot& slot, void* device, std::size_t offset,
+        std::size_t bytes) {
+        CUDA_CHECK(cudaMemcpyAsync(
+            device, slot.h_staging + offset, bytes,
+            cudaMemcpyHostToDevice, copy_stream_));
     }
 
-    void acquire_host_slot(HostSlot& slot, cudaStream_t stream) {
-        if (slot.pending) {
-            CUDA_CHECK(cudaEventSynchronize(slot.copy_done));
-            slot.pending = false;
-        }
-        if (slot.lane_capacity < lane_capacity_) {
-            FixedDecodeLane* replacement = nullptr;
-            CUDA_CHECK(cudaMallocHost(
-                reinterpret_cast<void**>(&replacement),
-                lane_capacity_ * sizeof(FixedDecodeLane)));
-            if (slot.lanes != nullptr) cudaFreeHost(slot.lanes);
-            slot.lanes = replacement;
-            slot.lane_capacity = lane_capacity_;
-        }
-        if (slot.translation_capacity < translation_capacity_) {
-            std::uint32_t* replacement = nullptr;
-            CUDA_CHECK(cudaMallocHost(
-                reinterpret_cast<void**>(&replacement),
-                translation_capacity_ * sizeof(std::uint32_t)));
-            if (slot.translation != nullptr) {
-                cudaFreeHost(slot.translation);
-            }
-            slot.translation = replacement;
-            slot.translation_capacity = translation_capacity_;
-        }
-        if (slot.copy_done == nullptr) {
-            CUDA_CHECK(cudaEventCreateWithFlags(
-                &slot.copy_done, cudaEventDisableTiming));
-        }
-        static_cast<void>(stream);
+    void finish_upload(Slot& slot, cudaStream_t consumer_stream) {
+        CUDA_CHECK(cudaEventRecord(slot.copy_done, copy_stream_));
+        CUDA_CHECK(cudaEventRecord(slot.upload_done, copy_stream_));
+        CUDA_CHECK(cudaStreamWaitEvent(
+            consumer_stream, slot.upload_done, 0));
+        slot.host_pending = true;
     }
 
-    std::array<HostSlot, kUploadStagingDepth> host_slots_{};
-    FixedDecodeLane* device_lanes_ = nullptr;
-    std::uint32_t* device_translation_ = nullptr;
-    cudaEvent_t device_done_ = nullptr;
+    void release() noexcept {
+        if (copy_stream_ != nullptr) {
+            static_cast<void>(cudaStreamSynchronize(copy_stream_));
+        }
+        for (Slot& slot : slots_) {
+            if (slot.d_pull_header) cudaFree(slot.d_pull_header);
+            if (slot.d_pull_tickets) cudaFree(slot.d_pull_tickets);
+            if (slot.d_pull_lanes) cudaFree(slot.d_pull_lanes);
+            if (slot.d_compose_header) cudaFree(slot.d_compose_header);
+            if (slot.d_compose_lanes) cudaFree(slot.d_compose_lanes);
+            if (slot.d_translation) cudaFree(slot.d_translation);
+            if (slot.h_staging) cudaFreeHost(slot.h_staging);
+            if (slot.reuse_done) cudaEventDestroy(slot.reuse_done);
+            if (slot.copy_done) cudaEventDestroy(slot.copy_done);
+            if (slot.upload_done) cudaEventDestroy(slot.upload_done);
+            slot = Slot{};
+        }
+        if (copy_stream_ != nullptr) {
+            static_cast<void>(cudaStreamDestroy(copy_stream_));
+            copy_stream_ = nullptr;
+        }
+    }
+
+    std::array<Slot, kUploadStagingDepth> slots_{};
     cudaStream_t copy_stream_ = nullptr;
-    cudaEvent_t upload_done_ = nullptr;
-    bool device_pending_ = false;
-    std::size_t lane_capacity_ = 0;
-    std::size_t translation_capacity_ = 0;
     std::size_t next_slot_ = 0;
 };
 
@@ -1165,7 +1254,7 @@ struct Dispatch::Impl {
     DeviceChannelRegistry channels;
     std::unordered_map<std::uint64_t, BoundInstance> instances;
     DescriptorReadbackArena descriptor_readback;
-    FixedDecodeUploadArena fixed_decode_upload;
+    FoldSlotArena fold_slots;
     DecodeEnvelopeUploadArena decode_envelope_upload;
     std::vector<cudaEvent_t> available_publish_events;
     // W6: per-wave launch events (source_ready, phase_done, signature_*)
@@ -1274,6 +1363,17 @@ struct StagedLaunch::State {
     // lets the pull skip the old whole-device synchronize on the fire path.
     std::vector<std::vector<std::uint8_t>> writer_staging;
     DeviceHostChannelTicket* device_tickets = nullptr;
+    // N3 fold: the wave's staging slot in the fold arena, and whether the
+    // machinery kernels ride the folded graph (deferred) or launched
+    // standalone. `device_tickets` normally aliases the slot's persistent
+    // ticket buffer (NOT freed); the legacy mallocAsync path (overflow)
+    // sets `device_tickets_owned`.
+    std::size_t fold_slot = std::numeric_limits<std::size_t>::max();
+    bool fold_deferred = false;
+    bool device_tickets_owned = false;
+    bool compose_staged = false;
+    std::uint32_t compose_lane_count = 0;
+    FixedDecodeOutputs compose_outputs{};
     std::uint32_t* device_layer = nullptr;
     cudaEvent_t source_ready = nullptr;
     cudaEvent_t phase_done[2] = {nullptr, nullptr};
@@ -1301,10 +1401,14 @@ StagedLaunch::~StagedLaunch() {
     // stream-ordered frees and pool returns instead of the old plain
     // cudaFree (potentially device-synchronizing) + event destroys.
     if (state_->device_tickets != nullptr) {
-        if (state_->stream != nullptr) {
-            cudaFreeAsync(state_->device_tickets, state_->stream);
-        } else {
-            cudaFree(state_->device_tickets);
+        // N3 fold: slot-backed ticket buffers are arena-owned; only the
+        // legacy overflow path allocates.
+        if (state_->device_tickets_owned) {
+            if (state_->stream != nullptr) {
+                cudaFreeAsync(state_->device_tickets, state_->stream);
+            } else {
+                cudaFree(state_->device_tickets);
+            }
         }
         state_->device_tickets = nullptr;
     }
@@ -3660,10 +3764,84 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
             fire_timing::duration_us(begin_mark, now);
         begin_mark = now;
     }
-    state.device_tickets = launch_pull_validate_host_channels_batch(
-        state.ticket_staging,
-        state.pull_staging,
-        stream);
+    // N3 fold: acquire the wave's staging slot (headers zero on acquire)
+    // and decide whether the machinery kernels ride the folded forward
+    // graph. Deferral is legal exactly when nothing between here and the
+    // forward reads the pull results on-stream: the prologue phase is
+    // empty and RS is stateless. Everything else launches standalone —
+    // today's kernels, same order — so prefill/mixed/RS waves are the
+    // living fallback path.
+    state.fold_slot = impl_->fold_slots.acquire_slot(stream);
+    const bool stateful_rs = rs_launch_requires_readiness_settlement(
+        view.rs_slot_ids.size(),
+        view.rs_fold_lens.size(),
+        view.rs_buffer_slot_ids.size(),
+        view.rs_buffer_slot_indptr.size());
+    bool prologue_empty = true;
+    for (const auto& lane : state.lanes) {
+        if (!(*lane->phase_plans)[PTIR_STAGE_PROLOGUE].empty()) {
+            prologue_empty = false;
+            break;
+        }
+    }
+    const bool pull_overflow =
+        state.ticket_staging.size() > FoldSlotArena::kPullTicketCap ||
+        state.pull_staging.size() > kFixedDecodeMaxLanes;
+    state.fold_deferred = !stateful_rs && prologue_empty && !pull_overflow;
+    {
+        static std::atomic<int> fold_logged{0};
+        if (fold_logged.fetch_add(1) < 6) {
+            std::size_t prologue_ops = 0;
+            for (const auto& lane : state.lanes) {
+                prologue_ops +=
+                    (*lane->phase_plans)[PTIR_STAGE_PROLOGUE].size();
+            }
+            std::cerr << "[pie-driver-cuda] N3 fold first wave: deferred="
+                      << state.fold_deferred
+                      << " stateful_rs=" << stateful_rs
+                      << " prologue_empty=" << prologue_empty
+                      << " prologue_ops=" << prologue_ops
+                      << " pull_overflow=" << pull_overflow
+                      << " lanes=" << state.lanes.size()
+                      << " tickets=" << state.ticket_staging.size()
+                      << "\n";
+        }
+    }
+    if (pull_overflow) {
+        static std::atomic<bool> pull_overflow_warned{false};
+        if (!pull_overflow_warned.exchange(true)) {
+            std::cerr << "[pie-driver-cuda] pull-validate tables exceed "
+                      << "the fold-slot caps (tickets "
+                      << state.ticket_staging.size() << ", lanes "
+                      << state.pull_staging.size()
+                      << "); wave uses the legacy allocation path\n";
+        }
+        state.device_tickets = launch_pull_validate_host_channels_batch(
+            state.ticket_staging,
+            state.pull_staging,
+            stream);
+        state.device_tickets_owned = true;
+    } else if (!state.pull_staging.empty()) {
+        impl_->fold_slots.upload_pull(
+            state.fold_slot,
+            state.ticket_staging,
+            state.pull_staging,
+            state.fold_deferred
+                ? static_cast<std::uint32_t>(state.pull_staging.size())
+                : 0u,
+            stream);
+        state.device_tickets = const_cast<DeviceHostChannelTicket*>(
+            impl_->fold_slots.pull_tickets(state.fold_slot));
+        if (!state.fold_deferred) {
+            k_pull_validate_host_channels_batch<<<
+                static_cast<unsigned>(state.pull_staging.size()),
+                256, 0, stream>>>(
+                impl_->fold_slots.pull_tickets(state.fold_slot),
+                impl_->fold_slots.pull_lanes(state.fold_slot),
+                static_cast<std::uint32_t>(state.pull_staging.size()));
+            CUDA_CHECK(cudaGetLastError());
+        }
+    }
     if (begin_timing) {
         launch->begin_breakdown_.pull_validate_us = fire_timing::duration_us(
             begin_mark, fire_timing::Clock::now());
@@ -3676,11 +3854,6 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
             }
         }
     }
-    const bool stateful_rs = rs_launch_requires_readiness_settlement(
-        view.rs_slot_ids.size(),
-        view.rs_fold_lens.size(),
-        view.rs_buffer_slot_ids.size(),
-        view.rs_buffer_slot_indptr.size());
     auto settle_readiness = [&](const char* phase) {
         for (const auto& lane : state.lanes) {
             CUDA_CHECK(cudaMemcpyAsync(
@@ -4127,12 +4300,20 @@ bool Dispatch::finish(
     launch_settle_host_channels_batch(
         notify->settlement_lanes.values(), settlement_stream);
     if (state.device_tickets != nullptr) {
-        CUDA_CHECK(cudaFreeAsync(
-            state.device_tickets, settlement_stream));
+        if (state.device_tickets_owned) {
+            CUDA_CHECK(cudaFreeAsync(
+                state.device_tickets, settlement_stream));
+        }
         state.device_tickets = nullptr;
         for (auto& lane : state.lanes) {
             lane->device_tickets = nullptr;
         }
+    }
+    // N3 fold: settlement is the slot's last consumer this wave — its
+    // reuse event gates the slot's next occupant's uploads.
+    if (state.fold_slot != std::numeric_limits<std::size_t>::max()) {
+        impl_->fold_slots.mark_slot_used(
+            state.fold_slot, settlement_stream);
     }
     if (batch_copies) {
         CUDA_CHECK(cudaEventRecord(
@@ -4248,7 +4429,9 @@ void Dispatch::abort(
         state.owner->publications_recorded = true;
     }
     if (state.device_tickets != nullptr) {
-        cudaFreeAsync(state.device_tickets, stream);
+        if (state.device_tickets_owned) {
+            cudaFreeAsync(state.device_tickets, stream);
+        }
         state.device_tickets = nullptr;
         for (auto& lane : state.lanes) {
             lane->device_tickets = nullptr;
@@ -4624,6 +4807,23 @@ bool Dispatch::enqueue_decode_envelopes(
     return true;
 }
 
+namespace {
+// Chain-kill counter, shared by the standalone and folded compose paths.
+// Baking a folded exec needs it BEFORE the first wave, hence the hoist
+// out of enqueue_fixed_decode's lazy path.
+void ensure_fixed_decode_kill_counter(Dispatch::Impl& state) {
+    if (state.d_fixed_decode_kills == nullptr) {
+        CUDA_CHECK(cudaMalloc(
+            &state.d_fixed_decode_kills, sizeof(std::uint32_t)));
+        CUDA_CHECK(cudaMemset(
+            state.d_fixed_decode_kills, 0, sizeof(std::uint32_t)));
+        CUDA_CHECK(cudaMallocHost(
+            &state.h_fixed_decode_kills, sizeof(std::uint32_t)));
+        *state.h_fixed_decode_kills = 0;
+    }
+}
+}  // namespace
+
 bool Dispatch::enqueue_fixed_decode(
     const pie_native::LaunchView& view,
     std::uint32_t page_size,
@@ -4879,8 +5079,21 @@ bool Dispatch::enqueue_fixed_decode(
         ports[program].wire_position_offset = upload_values.size();
         upload_values.push_back(view.position_ids.data()[program]);
     }
-    state.fixed_decode_upload.reserve(
-        programs, upload_values.size(), staged.stream);
+    if (upload_values.size() > FoldSlotArena::kTranslationCap ||
+        staged.fold_slot == std::numeric_limits<std::size_t>::max()) {
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true)) {
+            std::cerr << "[pie-driver-cuda] fixed-decode translation "
+                      << "exceeds the fold-slot cap ("
+                      << upload_values.size() << " > "
+                      << FoldSlotArena::kTranslationCap
+                      << "); wave falls back to envelope compose\n";
+        }
+        if (err != nullptr) {
+            *err = "ptir fixed decode translation exceeds fold-slot cap";
+        }
+        return false;
+    }
     std::vector<FixedDecodeLane> lanes(programs);
     for (std::size_t program = 0; program < programs; ++program) {
         ProgramPorts& program_ports = ports[program];
@@ -4936,12 +5149,13 @@ bool Dispatch::enqueue_fixed_decode(
         if (program_ports.wire_position_offset !=
             std::numeric_limits<std::size_t>::max()) {
             lane.position = reinterpret_cast<std::uintptr_t>(
-                state.fixed_decode_upload.translation_at(
+                state.fold_slots.translation_at(
+                    staged.fold_slot,
                     program_ports.wire_position_offset));
         }
         lane.translation = reinterpret_cast<std::uintptr_t>(
-            state.fixed_decode_upload.translation_at(
-                program_ports.translation_begin));
+            state.fold_slots.translation_at(
+                staged.fold_slot, program_ports.translation_begin));
         if (has_write_bounds) {
             lane.write_lower_bound =
                 view.ptir_kv_write_lower_bounds.data()[program];
@@ -4955,12 +5169,7 @@ bool Dispatch::enqueue_fixed_decode(
     // Chain-kill diagnostic plumbing: report growth from earlier batches
     // (the mirror copy below is async on the launch stream), then arm this
     // batch's counter.
-    if (state.d_fixed_decode_kills == nullptr) {
-        CUDA_CHECK(cudaMalloc(&state.d_fixed_decode_kills, sizeof(std::uint32_t)));
-        CUDA_CHECK(cudaMemset(state.d_fixed_decode_kills, 0, sizeof(std::uint32_t)));
-        CUDA_CHECK(cudaMallocHost(&state.h_fixed_decode_kills, sizeof(std::uint32_t)));
-        *state.h_fixed_decode_kills = 0;
-    }
+    ensure_fixed_decode_kill_counter(state);
     if (const std::uint32_t seen = *state.h_fixed_decode_kills;
         seen > state.fixed_decode_kills_reported) {
         const std::uint32_t fresh = seen - state.fixed_decode_kills_reported;
@@ -4972,9 +5181,16 @@ bool Dispatch::enqueue_fixed_decode(
                   << "the affected chains are killed (successors dummy-run)\n";
     }
 
+    state.fold_slots.upload_compose(
+        staged.fold_slot,
+        lanes,
+        upload_values,
+        staged.fold_deferred
+            ? static_cast<std::uint32_t>(programs)
+            : 0u,
+        staged.stream);
     const FixedDecodeLane* device_lanes =
-        state.fixed_decode_upload.upload(
-            lanes, upload_values, staged.stream);
+        state.fold_slots.compose_lanes(staged.fold_slot);
     const FixedDecodeOutputs outputs{
         .token_ids = buffers.token_ids,
         .position_ids = buffers.position_ids,
@@ -4992,30 +5208,201 @@ bool Dispatch::enqueue_fixed_decode(
         .page_size = page_size,
         .device_pages = device_pages,
     };
-    std::uint32_t threads = 32;
-    while (threads < programs) threads *= 2;
-    compose_fixed_decode<<<
-        1,
-        threads,
-        programs * sizeof(std::uint32_t),
-        staged.stream>>>(
-        device_lanes,
-        static_cast<std::uint32_t>(programs),
-        outputs);
-    CUDA_CHECK(cudaGetLastError());
-    CUDA_CHECK(cudaMemcpyAsync(
-        state.h_fixed_decode_kills,
-        state.d_fixed_decode_kills,
-        sizeof(std::uint32_t),
-        cudaMemcpyDeviceToHost,
-        staged.stream));
-    state.fixed_decode_upload.mark_used(staged.stream);
+    staged.compose_staged = true;
+    staged.compose_lane_count = static_cast<std::uint32_t>(programs);
+    staged.compose_outputs = outputs;
+    if (!staged.fold_deferred) {
+        // Standalone path (prologue work, stateful RS, graphs off): the
+        // classic kernel with explicit count — exactly today's launch,
+        // reading the slot's persistent buffers. The folded node no-ops
+        // (graph_lane_count uploaded as 0 above).
+        std::uint32_t threads = 32;
+        while (threads < programs) threads *= 2;
+        compose_fixed_decode<<<
+            1,
+            threads,
+            programs * sizeof(std::uint32_t),
+            staged.stream>>>(
+            device_lanes,
+            static_cast<std::uint32_t>(programs),
+            outputs);
+        CUDA_CHECK(cudaGetLastError());
+        CUDA_CHECK(cudaMemcpyAsync(
+            state.h_fixed_decode_kills,
+            state.d_fixed_decode_kills,
+            sizeof(std::uint32_t),
+            cudaMemcpyDeviceToHost,
+            staged.stream));
+    }
+    // Deferred waves launch inside the folded forward graph; the
+    // kill-mirror copy is enqueued after the graph launch, and the
+    // slot's reuse event records in the notify path after settlement
+    // (the settle kernel reads the slot's ticket buffer).
     {
         std::lock_guard<std::mutex> lock(state.stats_mutex);
         ++state.stats.fixed_decode_batches;
         state.stats.fixed_decode_lanes += programs;
     }
     return true;
+}
+
+// ---- N3 machinery fold hooks (operator ruling A, corrections C1/C2) ----
+
+// Compose slot-kernel launch shape: lattice-padded to the fixed-decode
+// lane cap (the classic kernel pads to pow2(programs); the slot variant
+// pads to pow2(kFixedDecodeMaxLanes) so one captured shape absorbs
+// every wave).
+constexpr unsigned kComposeSlotThreads = 512;
+static_assert(kComposeSlotThreads >= kFixedDecodeMaxLanes &&
+                  (kComposeSlotThreads & (kComposeSlotThreads - 1)) == 0,
+              "compose slot threads must pad the lane cap to a pow2");
+
+void Dispatch::capture_front_matter_placeholders(cudaStream_t stream) {
+    Impl& state = *impl_;
+    // Placeholder args use slot 0; every exec re-bakes its own slot's
+    // pointers at instantiation, so only func/grid/shmem identity
+    // matters here. Capture records, never executes.
+    k_pull_validate_slot<<<
+        static_cast<unsigned>(kFixedDecodeMaxLanes), 256, 0, stream>>>(
+        state.fold_slots.pull_header(0),
+        state.fold_slots.pull_tickets(0),
+        state.fold_slots.pull_lanes(0));
+    CUDA_CHECK(cudaGetLastError());
+    compose_fixed_decode_slot<<<
+        1,
+        kComposeSlotThreads,
+        kFixedDecodeMaxLanes * sizeof(std::uint32_t),
+        stream>>>(
+        state.fold_slots.compose_header(0),
+        state.fold_slots.compose_lanes(0),
+        FixedDecodeOutputs{});
+    CUDA_CHECK(cudaGetLastError());
+}
+
+void Dispatch::bake_front_matter(cudaGraphExec_t exec,
+                                 cudaGraphNode_t pull_node,
+                                 cudaGraphNode_t compose_node,
+                                 std::size_t slot_index,
+                                 const FixedDecodeDeviceBuffers& buffers,
+                                 std::uint32_t page_size,
+                                 std::uint32_t device_pages) {
+    Impl& state = *impl_;
+    ensure_fixed_decode_kill_counter(state);
+    {
+        const PullSlotHeader* header =
+            state.fold_slots.pull_header(slot_index);
+        const DeviceHostChannelTicket* tickets =
+            state.fold_slots.pull_tickets(slot_index);
+        const PullValidateHostChannelLane* lanes =
+            state.fold_slots.pull_lanes(slot_index);
+        void* args[3] = {&header, &tickets, &lanes};
+        cudaKernelNodeParams params{};
+        params.func = reinterpret_cast<void*>(&k_pull_validate_slot);
+        params.gridDim =
+            dim3(static_cast<unsigned>(kFixedDecodeMaxLanes), 1, 1);
+        params.blockDim = dim3(256, 1, 1);
+        params.sharedMemBytes = 0;
+        params.kernelParams = args;
+        CUDA_CHECK(cudaGraphExecKernelNodeSetParams(
+            exec, pull_node, &params));
+    }
+    {
+        const ComposeSlotHeader* header =
+            state.fold_slots.compose_header(slot_index);
+        const FixedDecodeLane* lanes =
+            state.fold_slots.compose_lanes(slot_index);
+        FixedDecodeOutputs outputs{
+            .token_ids = buffers.token_ids,
+            .position_ids = buffers.position_ids,
+            .qo_indptr = buffers.qo_indptr,
+            .kv_page_indices = buffers.kv_page_indices,
+            .kv_page_indptr = buffers.kv_page_indptr,
+            .kv_last_page_lens = buffers.kv_last_page_lens,
+            .w_page = buffers.w_page,
+            .w_off = buffers.w_off,
+            .row_valid = buffers.row_valid,
+            .rs_slot_ids = buffers.rs_slot_ids,
+            .sample_indices = buffers.sample_indices,
+            .chain_kills = state.d_fixed_decode_kills,
+            .dummy_page = buffers.dummy_page,
+            .page_size = page_size,
+            .device_pages = device_pages,
+        };
+        void* args[3] = {&header, &lanes, &outputs};
+        cudaKernelNodeParams params{};
+        params.func =
+            reinterpret_cast<void*>(&compose_fixed_decode_slot);
+        params.gridDim = dim3(1, 1, 1);
+        params.blockDim = dim3(kComposeSlotThreads, 1, 1);
+        params.sharedMemBytes = static_cast<unsigned>(
+            kFixedDecodeMaxLanes * sizeof(std::uint32_t));
+        params.kernelParams = args;
+        CUDA_CHECK(cudaGraphExecKernelNodeSetParams(
+            exec, compose_node, &params));
+    }
+}
+
+FrontMatterFuncs Dispatch::front_matter_funcs() {
+    return FrontMatterFuncs{
+        reinterpret_cast<const void*>(&k_pull_validate_slot),
+        reinterpret_cast<const void*>(&compose_fixed_decode_slot),
+    };
+}
+
+void Dispatch::launch_front_matter(StagedLaunch& launch,
+                                   cudaStream_t stream) {
+    Impl& state = *impl_;
+    StagedLaunch::State& staged = *launch.state_;
+    if (!staged.fold_deferred) return;
+    if (!staged.pull_staging.empty()) {
+        k_pull_validate_host_channels_batch<<<
+            static_cast<unsigned>(staged.pull_staging.size()),
+            256, 0, stream>>>(
+            state.fold_slots.pull_tickets(staged.fold_slot),
+            state.fold_slots.pull_lanes(staged.fold_slot),
+            static_cast<std::uint32_t>(staged.pull_staging.size()));
+        CUDA_CHECK(cudaGetLastError());
+    }
+    if (staged.compose_staged && staged.compose_lane_count > 0) {
+        std::uint32_t threads = 32;
+        while (threads < staged.compose_lane_count) threads *= 2;
+        compose_fixed_decode<<<
+            1,
+            threads,
+            staged.compose_lane_count * sizeof(std::uint32_t),
+            stream>>>(
+            state.fold_slots.compose_lanes(staged.fold_slot),
+            staged.compose_lane_count,
+            staged.compose_outputs);
+        CUDA_CHECK(cudaGetLastError());
+    }
+    finish_front_matter(launch, stream);
+}
+
+void Dispatch::finish_front_matter(StagedLaunch& launch,
+                                   cudaStream_t stream) {
+    Impl& state = *impl_;
+    StagedLaunch::State& staged = *launch.state_;
+    if (!staged.compose_staged ||
+        state.d_fixed_decode_kills == nullptr) {
+        return;
+    }
+    CUDA_CHECK(cudaMemcpyAsync(
+        state.h_fixed_decode_kills,
+        state.d_fixed_decode_kills,
+        sizeof(std::uint32_t),
+        cudaMemcpyDeviceToHost,
+        stream));
+}
+
+std::size_t Dispatch::fold_slot_count() { return kUploadStagingDepth; }
+
+std::size_t Dispatch::fold_slot_of(const StagedLaunch& launch) {
+    return launch.state_->fold_slot;
+}
+
+bool Dispatch::fold_deferred(const StagedLaunch& launch) {
+    return launch.state_->fold_deferred;
 }
 
 bool Dispatch::resolve_descriptors(const pie_native::LaunchView& view,
