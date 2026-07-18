@@ -155,25 +155,6 @@ impl Linker {
         .await?;
         let mut store = Store::new(&engine, process_ctx);
 
-        // Warm cache hits skip all per-launch WasmLinker construction and
-        // host-binding registration. The cache is only eligible when no
-        // per-program linker mutation (dependencies/Python modules) is needed.
-        let instance_pre_key =
-            cacheable_instance_pre.then(|| (program_name.clone(), main.generation));
-        if let Some(pre) = instance_pre_key.as_ref().and_then(|key| {
-            instance_pre_cache
-                .lock()
-                .unwrap()
-                .get(key)
-                .cloned()
-        }) {
-            let instance = pre
-                .instantiate_async(&mut store)
-                .await
-                .map_err(|e| anyhow!("Instantiation error: {e}"))?;
-            return Ok((store, instance));
-        }
-
         // 5. Create and configure linker
         let mut linker = WasmLinker::<ProcessCtx>::new(&engine);
 
@@ -247,16 +228,26 @@ impl Linker {
         }
 
         // 7. Instantiate the main component
-        let instance = if let Some(cache_key) = instance_pre_key {
-            // Built OUTSIDE the lock (pre-linking is CPU work); concurrent
-            // cold misses may build equivalent values and last-insert wins.
-            let pre = linker
-                .instantiate_pre(&component)
-                .map_err(|e| anyhow!("Instantiation pre-link error: {e}"))?;
-            instance_pre_cache
-                .lock()
-                .unwrap()
-                .insert(cache_key, pre.clone());
+        let instance = if cacheable_instance_pre {
+            let cache_key = (program_name.clone(), main.generation);
+            let cached = instance_pre_cache.lock().unwrap().get(&cache_key).cloned();
+            let pre = match cached {
+                Some(pre) => pre,
+                None => {
+                    // Built OUTSIDE the lock (pre-linking is CPU work);
+                    // concurrent misses build twice and last-insert wins —
+                    // both values are equivalent, so no double-checked
+                    // ceremony is needed.
+                    let pre = linker
+                        .instantiate_pre(&component)
+                        .map_err(|e| anyhow!("Instantiation pre-link error: {e}"))?;
+                    instance_pre_cache
+                        .lock()
+                        .unwrap()
+                        .insert(cache_key, pre.clone());
+                    pre
+                }
+            };
             pre.instantiate_async(&mut store)
                 .await
                 .map_err(|e| anyhow!("Instantiation error: {e}"))?
