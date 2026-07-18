@@ -35,16 +35,6 @@ impl Session {
 
     pub(super) async fn handle_query(&mut self, corr_id: u32, subject: String, _record: String) {
         match subject.as_str() {
-            "n10_actor_ledger" if crate::scheduler::n10_actor_timing_enabled() => {
-                let ledger = serde_json::json!({
-                    "session": super::take_n10_session_launch_ledger(),
-                    "process_tasks": crate::inferlet::take_n10_process_tasks(),
-                    "linker_tasks": crate::inferlet::take_n10_linker_tasks(),
-                });
-                let body = serde_json::to_string(&ledger)
-                    .expect("N10 Session ledger must serialize");
-                self.send_response(corr_id, true, body).await;
-            }
             pie_client::message::QUERY_MODEL_STATUS => {
                 let mut stats = serde_json::Map::new();
 
@@ -381,10 +371,7 @@ impl Session {
         inferlet: String,
         input: String,
         capture_outputs: bool,
-        enqueued_us: Option<u64>,
     ) {
-        let timing_enabled = crate::scheduler::n10_actor_timing_enabled();
-        let handle_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
         let program_name = match ProgramName::parse(&inferlet) {
             Ok(p) => p,
             Err(e) => {
@@ -392,13 +379,11 @@ impl Session {
                 return;
             }
         };
-        let parse_finished_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
 
         // Install program and dependencies (handles both uploaded and registry).
         // Uploaded programs are installed during add_program, so repeated hot
         // launches can skip the program-manager round trip in this session.
-        let installed_before_launch = self.installed_programs.contains(&program_name);
-        if !installed_before_launch {
+        if !self.installed_programs.contains(&program_name) {
             if let Err(e) = program::install(&program_name).await {
                 self.send_response(corr_id, false, e.to_string()).await;
                 return;
@@ -408,46 +393,27 @@ impl Session {
 
         // Launch the process
         let client_id = if capture_outputs { Some(self.id) } else { None };
-        let spawn_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
-        let spawned = process::spawn(
+        match process::spawn(
             self.username.clone(),
             program_name,
             input,
             client_id,
             capture_outputs,
             None,
-        );
-        let spawn_returned_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
-        let (process_id, ok, response) = match spawned {
+        ) {
             Ok(process_id) => {
                 if capture_outputs {
                     // Client mapping was pre-registered by process::spawn
                     self.attached_processes.push(process_id);
-                    (Some(process_id), true, process_id.to_string())
+                    self.send_response(corr_id, true, process_id.to_string())
+                        .await;
                 } else {
-                    (Some(process_id), true, String::new())
+                    self.send_response(corr_id, true, String::new()).await;
                 }
             }
-            Err(e) => (None, false, e.to_string()),
-        };
-        let response_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
-        self.send_response(corr_id, ok, response).await;
-        if timing_enabled {
-            let handle_finished_us = crate::scheduler::fire_timing_now_us();
-            super::record_n10_session_launch(super::N10SessionLaunchLedger {
-                client_id: self.id,
-                corr_id,
-                process_id,
-                success: ok,
-                installed_before_launch,
-                enqueued_us,
-                handle_started_us,
-                parse_finished_us,
-                spawn_started_us,
-                spawn_returned_us,
-                response_started_us,
-                handle_finished_us,
-            });
+            Err(e) => {
+                self.send_response(corr_id, false, e.to_string()).await;
+            }
         }
     }
 }

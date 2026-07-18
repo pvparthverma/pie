@@ -98,12 +98,7 @@ pub fn close_session(client_id: ClientId) {
 
 /// Submit one client message to a live in-process session.
 pub fn send_client_message(client_id: ClientId, msg: ClientMessage) -> Result<()> {
-    let enqueued_us =
-        crate::scheduler::n10_actor_timing_enabled().then(crate::scheduler::fire_timing_now_us);
-    CLIENT_SERVICES.send(
-        &client_id,
-        SessionMessage::ClientRequest { msg, enqueued_us },
-    )
+    CLIENT_SERVICES.send(&client_id, SessionMessage::ClientRequest(msg))
 }
 
 /// Long-poll outgoing server messages for a session.
@@ -161,34 +156,6 @@ pub async fn recv_messages(
 
 static CLIENT_SERVICES: LazyLock<ServiceMap<ClientId, SessionMessage>> =
     LazyLock::new(ServiceMap::new);
-
-#[derive(Clone, serde::Serialize)]
-struct N10SessionLaunchLedger {
-    client_id: ClientId,
-    corr_id: u32,
-    process_id: Option<ProcessId>,
-    success: bool,
-    installed_before_launch: bool,
-    enqueued_us: Option<u64>,
-    handle_started_us: Option<u64>,
-    parse_finished_us: Option<u64>,
-    spawn_started_us: Option<u64>,
-    spawn_returned_us: Option<u64>,
-    response_started_us: Option<u64>,
-    handle_finished_us: u64,
-}
-
-static N10_SESSION_LAUNCH_LEDGER: LazyLock<
-    crossbeam_queue::SegQueue<N10SessionLaunchLedger>,
-> = LazyLock::new(crossbeam_queue::SegQueue::new);
-
-fn record_n10_session_launch(row: N10SessionLaunchLedger) {
-    N10_SESSION_LAUNCH_LEDGER.push(row);
-}
-
-fn take_n10_session_launch_ledger() -> Vec<N10SessionLaunchLedger> {
-    std::iter::from_fn(|| N10_SESSION_LAUNCH_LEDGER.pop()).collect()
-}
 
 /// Sends a typed process event to a client.
 pub(crate) fn send_event(
@@ -258,10 +225,7 @@ enum SessionMessage {
     /// Binary file to push to the client.
     File { process_id: ProcessId, data: Bytes },
     /// WebSocket message received from client.
-    ClientRequest {
-        msg: ClientMessage,
-        enqueued_us: Option<u64>,
-    },
+    ClientRequest(ClientMessage),
     /// Register a file waiter for a process (client → process delivery).
     ReceiveFile {
         process_id: ProcessId,
@@ -333,8 +297,8 @@ impl ServiceHandler for Session {
 
     async fn handle(&mut self, msg: SessionMessage) {
         match msg {
-            SessionMessage::ClientRequest { msg, enqueued_us } => {
-                self.handle_client_message(msg, enqueued_us).await;
+            SessionMessage::ClientRequest(client_msg) => {
+                self.handle_client_message(client_msg).await;
             }
             SessionMessage::Event {
                 process_id,
@@ -394,7 +358,7 @@ impl Session {
 // =============================================================================
 
 impl Session {
-    async fn handle_client_message(&mut self, message: ClientMessage, enqueued_us: Option<u64>) {
+    async fn handle_client_message(&mut self, message: ClientMessage) {
         match message {
             ClientMessage::AuthIdentify { corr_id, .. } => {
                 self.send_response(corr_id, true, "Already authenticated".to_string())
@@ -446,7 +410,7 @@ impl Session {
                 input,
                 capture_outputs,
             } => {
-                self.handle_launch_process(corr_id, inferlet, input, capture_outputs, enqueued_us)
+                self.handle_launch_process(corr_id, inferlet, input, capture_outputs)
                     .await
             }
 
