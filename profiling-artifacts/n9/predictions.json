@@ -1,0 +1,90 @@
+{
+  "schema": 1,
+  "written_before_arms": true,
+  "shape": "256 requests, concurrency 0, 128 output tokens",
+  "e1": {
+    "lead_window_hypothesis": {
+      "predicted_median_preenqueue_lead_us": {
+        "depth_1": -1000,
+        "depth_2": 1000,
+        "depth_3": 4800
+      },
+      "predicted_missing_plus_deferred_per_wave": {
+        "depth_1": 3,
+        "depth_2": 8,
+        "depth_3": 75
+      },
+      "predicted_transition_idle_share": {
+        "depth_1": 0.25,
+        "depth_2": 0.15,
+        "depth_3": 0.085
+      },
+      "predicted_drain_idle_component_ms": {
+        "depth_1": 15,
+        "depth_2": 20,
+        "depth_3": 38
+      }
+    },
+    "decision_rule": {
+      "confirmed_if": [
+        "missing+deferred is monotone depth1 <= depth2 <= depth3 in every run",
+        "median preenqueue lead increases by roughly one wave period per depth step",
+        "depth2 steady gain versus depth3 is at least 10% in all three paired comparisons"
+      ],
+      "lead_story_refuted_if": "missing collapses but lead does not shrink",
+      "report_depth1_even_if_loses": true
+    },
+    "battery": [
+      "whole_tok_per_s",
+      "steady_tok_per_s",
+      "missing",
+      "deferred",
+      "depth_capped",
+      "absolute_demotions",
+      "late_host_share",
+      "median_preenqueue_lead",
+      "preenqueued_fraction",
+      "drain_idle_wave_component",
+      "c1_sha"
+    ]
+  },
+  "e2": {
+    "prediction": "supply-bound",
+    "capacity_bound_threshold": "queued-but-deferred prefills >=20/wave median with one dominant constraint",
+    "supply_bound_threshold": "queued-but-deferred prefills <5/wave median and first-fire arrival span reproduces lane-start spread within 10%",
+    "mixed_rule": "5-20 deferred prefills/wave or multiple constraints each >20% of deferred total",
+    "predicted_deferred_prefills_per_wave": 2,
+    "predicted_supply_span_ms": 240,
+    "confirming_intervention": "none if supply-bound; admission timeline is confirmation"
+  },
+  "e3": {
+    "period_confirmed_threshold_us_per_join": 100,
+    "period_refuted_threshold_us_per_join": 20,
+    "demotion_zero_threshold_abs_per_join": 0.1,
+    "prediction": {
+      "period": "refuted in all three runs; expected 5-12 us/join",
+      "demotions": "mixed/undecided; expected unstable sign"
+    },
+    "stop_rule": "mixed runs or 20-100 us/join reports confidence intervals and stops without reruling"
+  },
+  "e4": {
+    "predicted_owner": "system-level CPU scheduling contention across 256 guest continuations",
+    "predicted_settle_to_guest_p99_ms": {
+      "production_depth3": 25,
+      "depth2": 10,
+      "fleet128": 5
+    },
+    "decision_rule": {
+      "system_level": "p99 shrinks >=50% at fleet128 or depth2 and external run-queue/off-CPU evidence rises with fleet size",
+      "engine_internal": "tail remains within 20% across fleet/depth and correlates with engine allocator/epoch/runtime counters",
+      "parked": "external evidence identifies system scheduling but no single engine owner"
+    }
+  },
+  "global": {
+    "promotion_requires_n": 3,
+    "new_vantage_perturbation_limit_fraction": 0.005,
+    "stop_if_missing_rises_materially": true,
+    "anchor_tok_per_s": 33273,
+    "gate_1_tok_per_s": 36600
+  }
+}
