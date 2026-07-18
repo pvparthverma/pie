@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "status": "exploratory-not-ratified",
+  "reason": "Uses the non-perturbing N7 scalar vantage after A1 per-lane classification fail-stopped. Most arms are n=1 and cannot replace the missing A1 table.",
+  "eligibility_baseline": {
+    "active": 256.0,
+    "missing": 46.19,
+    "deferred": 29.44,
+    "depth_capped": 0.0,
+    "dispatched": 180.37
+  },
+  "arms": {
+    "depth_2": {
+      "whole_tok_per_s": 29497.353767459146,
+      "steady_tok_per_s": 39833.310065004494,
+      "missing": 4.52112676056338,
+      "deferred": 2.183098591549296,
+      "depth_capped": 0.0,
+      "prediction_verdict": {
+        "credit_exhaustion": "refuted",
+        "lead_window_depth_cost": "confirmed directionally"
+      }
+    },
+    "depth_4_experiment_reverted": {
+      "whole_tok_per_s": 25347.76051404971,
+      "steady_tok_per_s": 31740.783181541283,
+      "missing": 46.53763440860215,
+      "deferred": 32.97849462365591,
+      "depth_capped": 0.0
+    },
+    "worker_threads_32": {
+      "whole_tok_per_s": 27242.38571501935,
+      "steady_tok_per_s": 34508.15811359148,
+      "missing": 43.752808988764045,
+      "deferred": 25.696629213483146
+    },
+    "worker_threads_128": {
+      "whole_tok_per_s": 22477.916016807772,
+      "steady_tok_per_s": 26987.83602573424,
+      "missing": 69.05454545454545,
+      "deferred": 43.88181818181818,
+      "prediction_verdict": "host-order parallelism refuted; excess workers worsen scheduling"
+    },
+    "shape_128_requests": {
+      "whole_tok_per_s": 25738.99459251321,
+      "steady_tok_per_s": 32676.457978776543,
+      "missing": 0.0,
+      "deferred": 0.0,
+      "prediction_verdict": "both constant-fraction noise and simple halving are refuted; fleet/depth structure has a threshold"
+    },
+    "cohort_release": {
+      "status": "hung_over_300s_and_was_terminated",
+      "accepted": false
+    }
+  },
+  "ramp_movie_directional": {
+    "pie": {
+      "waves": 40,
+      "mean_width": 87.225,
+      "mean_period_us": 6235.51282051282,
+      "prefill_rows": 256,
+      "decode_rows": 3233,
+      "mixed_waves": 37,
+      "prefill_rows_per_wave": 6.4
+    },
+    "vllm": {
+      "steps": 6,
+      "mean_width": 99.33333333333333,
+      "mean_period_us": 11068.8844,
+      "prefill_rows": 256,
+      "decode_rows": 340,
+      "mixed_steps": 4,
+      "prefill_rows_per_step": 42.666666666666664
+    },
+    "verdict": "Pie ramp is slower because 256 prefills are spread across about 40 mixed waves instead of 6-7 steps; Pie wave periods are faster, not slower."
+  },
+  "join_marginal_directional": {
+    "period_us_per_join_controlled_for_width_runs": [
+      11.189082003241332,
+      7.073692504308386,
+      4.522099664585949
+    ],
+    "demotions_per_join_runs": [
+      0.01143108375467135,
+      -0.04635405463540546,
+      0.9376686402018828
+    ],
+    "verdict": "Period slope is small; demotion slope is unstable. This provisionally contradicts a large per-join absorption cost and requires operator re-ruling if reproduced at n=3."
+  },
+  "identity_and_drain_directional": {
+    "idle_wave_count_mean": 54.65234375,
+    "idle_wave_count_stdev": 6.571061342920566,
+    "coefficient_of_variation": 0.12023384345562611,
+    "identity_verdict": "rotating, fairly uniform misses; no concentrated slow cohort",
+    "entry_only_r_squared": 0.7365487959492826,
+    "entry_plus_idle_count_r_squared": 0.8649787388348946,
+    "idle_wave_ms_per_count": 3.790680173218375,
+    "median_abs_residual_ms_after_both": 20.42954656427497,
+    "drain_verdict": "Problem 1 explains most of the excess drain; about 20 ms median residual remains unowned."
+  },
+  "experiment_state": {
+    "depth_4_source_reverted": true,
+    "production_engine_rebuilt": true,
+    "standing_rulings_changed": false
+  }
+}

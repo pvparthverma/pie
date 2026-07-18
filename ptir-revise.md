@@ -3864,3 +3864,39 @@ Raw record: `profiling-artifacts/n8/FAIL-STOP.json`. A future N8 attempt
 requires a preallocated lock-free binary snapshot drained entirely outside
 the scheduler critical path (or equivalent external observer) before any
 hypothesis arm.
+
+### Iteration 83 — N8 scalar explorations after fail-stop (NOT ratified)
+
+Per operator "continue", non-perturbing N7 scalar arms and offline ramp/drain
+analysis were run after the A1 stop. They are directional only (mostly n=1),
+do not fill A1's per-lane reason table, and change no ruling.
+
+- Depth 2: missing/deferred **4.52/2.18**, steady 39.8k; depth 3 baseline
+  46.19/29.44; depth-4 experiment 46.54/32.98, steady 31.7k. Depth-4 cap and
+  staging changes were reverted. Credit-exhaustion prediction is refuted;
+  structural pre-enqueue/depth cost is strongly supported.
+- Worker threads 32: missing/deferred 43.75/25.70; 128:
+  **69.05/43.88** and 27.0k steady. More host threads worsen the line;
+  simple host-order serialization is refuted.
+- 128-request fleet: missing/deferred **0/0**. The phenomenon has a
+  fleet/depth threshold, not constant fractional latency noise.
+- Cohort-release arm hung beyond 300 s and was terminated; no result.
+
+Corrected ramp movie (measured waves only): Pie uses ~40 waves, mean width
+87.2 and 6.24 ms period, spreading 256 prefills at **6.4/wave**; vLLM uses
+6–7 steps, width ~99 and 11.1 ms, at **42.7 prefills/step**. Pie's waves are
+faster; the 147.5 ms is wave-count/prefill-spread, not slower waves. Prefills
+mix with decodes in 37/40 Pie waves and 4/6 vLLM steps.
+
+Join-period slopes controlled for width are only 4.5–11.2 µs/join; demotion
+slopes are unstable. If reproduced at n=3 this is a standing-ruling
+contradiction (large absorption marginal refuted) requiring operator
+re-ruling; no re-rule is inferred here.
+
+Combined per-lane idle-wave count is rotating-uniform (mean 54.65, CV 12%),
+not a slow cohort. Adding idle count to entry time raises drain R² from
+0.737 to **0.865**, at **3.79 ms per missed wave**; median residual falls to
+20.4 ms. Problem 1 therefore mirrors into most drain excess, with ~20 ms
+still unowned.
+
+Exploratory record: `profiling-artifacts/n8/scalar-exploratory.json`.
