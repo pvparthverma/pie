@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "round": "N10 follow-up: PIE_LINKER_PREINSTANTIATE",
+  "written_before_arms": true,
+  "operator_override": "The operator explicitly requested the flag arm after N10, superseding the original do-not-run note for this follow-up only.",
+  "source_commit": "a1c790f7",
+  "shape": {
+    "model": "Qwen/Qwen3-0.6B",
+    "device": "RTX 4090",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens_per_request": 128,
+    "runahead_depth": 2,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "repetitions": 3
+  },
+  "arms": {
+    "off": "PIE_LINKER_PREINSTANTIATE unset",
+    "on": "PIE_LINKER_PREINSTANTIATE=1"
+  },
+  "predictions": {
+    "prewarm_admitted_to_instantiated_spread_change_ms": {
+      "point": -5.0,
+      "range": [-10.0, 5.0]
+    },
+    "first_ready_span_change_fraction": {
+      "point": -0.02,
+      "range": [-0.05, 0.05]
+    },
+    "whole_tok_per_s_change_fraction": {
+      "point": 0.01,
+      "range": [-0.02, 0.02]
+    },
+    "steady_tok_per_s_change_fraction": {
+      "point": 0.0,
+      "range": [-0.01, 0.01]
+    }
+  },
+  "interpretation": {
+    "confound": "The full per-instance WasmLinker and host bindings are constructed before the InstancePre cache lookup. This arm measures only the end-to-end flag effect and cannot isolate all linker work.",
+    "meaningful_effect": "n=3 median first-ready span improves by at least 10% without worsening steady by more than 1% or crossing the battery stop rule.",
+    "null_effect": "n=3 median first-ready span changes by less than 5% and whole changes by less than 2%.",
+    "no_remedy": true
+  },
+  "discipline": {
+    "interleaving": "off/on per repetition",
+    "stop_threshold_missing_per_wave": 15.486486486486486,
+    "stop": "Stop the arm immediately if either a control or candidate run crosses the missing threshold; report n=1 or partial n without promotion.",
+    "battery": [
+      "whole tok/s",
+      "steady tok/s",
+      "missing per wave",
+      "deferred per wave",
+      "depth-capped per wave",
+      "absolute demotions",
+      "first-ready span",
+      "prewarm-admitted-to-instantiated spread"
+    ],
+    "provenance": "All arms use one clean production-source build and record its embedded engine SHA-256."
+  }
+}
