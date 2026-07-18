@@ -90,6 +90,21 @@ Fire-timing stderr locks were only 0.004%. These are now the leading
 shared-poll-delay candidates, but their exact ramp-only shares remain
 conditional because the BCC capture was not limited to 0–300 ms.
 
+N12 attempted to ratify guest3/cap2 as the new anchor. Clean-engine n=3
+produced 27,098 whole / 39,579 steady, device first-full 283.4 ms, missing
+0.55/wave, and 367 demotions. Whole was -1.883% from the 27,618 N11 point,
+outside the ±1.5% G0 range by 0.383 percentage points. N12 stopped before
+worker-captivity phases; guest3/cap2 remains provisional rather than ratified.
+
+The operator overrode G0 and completed N12. Exact dual-window BCC estimates
+ramp RPC/KV captive fraction at 62.6%/7.03% (69.6% combined, H-CAP MAJOR),
+but both ramp captures failed G2 and magnitudes are conditional. The accepted
+5 ms timeline passed G3 in both runs and places 80.9% of captive worker-time
+before device first-full, confirming ramp concentration. Steady RPC fraction
+is only 0.25× ramp, while steady KV mutex fraction rises to 21.0%.
+Optimized stacks do not retain caller frames above recv/Mutex::lock, so
+bind/copy/close and host/preemption/reclaim rankings remain unresolved.
+
 ## Open steady lines
 
 - N3 is reopened. The fixed-path token payload is device-carried, but

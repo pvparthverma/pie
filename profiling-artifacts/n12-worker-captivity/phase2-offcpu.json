@@ -1,0 +1,160 @@
+{
+  "ramp-r1": {
+    "main_offcpu_us": 4760930,
+    "categories": {
+      "other": {
+        "us": 333190,
+        "captive_fraction": 0.059498214285714286,
+        "offcpu_share": 0.06998422577101533
+      },
+      "wasmtime": {
+        "us": 11186,
+        "captive_fraction": 0.0019975,
+        "offcpu_share": 0.0023495409510326764
+      },
+      "stdio": {
+        "us": 483,
+        "captive_fraction": 8.625e-05,
+        "offcpu_share": 0.00010145076697199916
+      },
+      "epoll": {
+        "us": 76551,
+        "captive_fraction": 0.013669821428571429,
+        "offcpu_share": 0.01607900137158076
+      },
+      "kv_mutex": {
+        "us": 445987,
+        "captive_fraction": 0.07964053571428571,
+        "offcpu_share": 0.09367644556840786
+      },
+      "idle_park": {
+        "us": 1042782,
+        "captive_fraction": 0.18621107142857143,
+        "offcpu_share": 0.21902905524760918
+      },
+      "rpc_recv": {
+        "us": 2850751,
+        "captive_fraction": 0.5090626785714286,
+        "offcpu_share": 0.5987802803233822
+      }
+    },
+    "rpc_plus_kv_captive_fraction": 0.5887032142857143,
+    "threads": 16
+  },
+  "ramp-r2": {
+    "main_offcpu_us": 4864729,
+    "categories": {
+      "wasmtime": {
+        "us": 14546,
+        "captive_fraction": 0.0025975,
+        "offcpu_share": 0.002990094617809132
+      },
+      "other": {
+        "us": 134133,
+        "captive_fraction": 0.023952321428571427,
+        "offcpu_share": 0.027572553373476714
+      },
+      "stdio": {
+        "us": 1867,
+        "captive_fraction": 0.00033339285714285713,
+        "offcpu_share": 0.00038378294042689737
+      },
+      "rpc_recv": {
+        "us": 3697316,
+        "captive_fraction": 0.660235,
+        "offcpu_share": 0.7600250702557121
+      },
+      "epoll": {
+        "us": 48286,
+        "captive_fraction": 0.0086225,
+        "offcpu_share": 0.009925732759214337
+      },
+      "kv_mutex": {
+        "us": 341894,
+        "captive_fraction": 0.0610525,
+        "offcpu_share": 0.07028017388018942
+      },
+      "idle_park": {
+        "us": 626687,
+        "captive_fraction": 0.11190839285714285,
+        "offcpu_share": 0.1288225921731714
+      }
+    },
+    "rpc_plus_kv_captive_fraction": 0.7212875,
+    "threads": 16
+  },
+  "steady-r1": {
+    "main_offcpu_us": 2155247,
+    "categories": {
+      "other": {
+        "us": 522902,
+        "captive_fraction": 0.09337535714285715,
+        "offcpu_share": 0.24261813147170602
+      },
+      "wasmtime": {
+        "us": 76,
+        "captive_fraction": 1.3571428571428572e-05,
+        "offcpu_share": 3.526277962572271e-05
+      },
+      "rpc_recv": {
+        "us": 588276,
+        "captive_fraction": 0.10504928571428572,
+        "offcpu_share": 0.27295061772502177
+      },
+      "epoll": {
+        "us": 51871,
+        "captive_fraction": 0.009262678571428571,
+        "offcpu_share": 0.024067311078498195
+      },
+      "idle_park": {
+        "us": 152727,
+        "captive_fraction": 0.027272678571428573,
+        "offcpu_share": 0.07086287557760201
+      },
+      "kv_mutex": {
+        "us": 839395,
+        "captive_fraction": 0.14989196428571427,
+        "offcpu_share": 0.38946580136754627
+      }
+    },
+    "rpc_plus_kv_captive_fraction": 0.25494125,
+    "threads": 16
+  },
+  "steady-r2": {
+    "main_offcpu_us": 2320240,
+    "categories": {
+      "other": {
+        "us": 548766,
+        "captive_fraction": 0.09799392857142857,
+        "offcpu_share": 0.23651260214460573
+      },
+      "wasmtime": {
+        "us": 69,
+        "captive_fraction": 1.232142857142857e-05,
+        "offcpu_share": 2.9738302934179222e-05
+      },
+      "epoll": {
+        "us": 49521,
+        "captive_fraction": 0.008843035714285715,
+        "offcpu_share": 0.02134305071889115
+      },
+      "idle_park": {
+        "us": 119478,
+        "captive_fraction": 0.021335357142857142,
+        "offcpu_share": 0.05149381098507051
+      },
+      "kv_mutex": {
+        "us": 811231,
+        "captive_fraction": 0.14486267857142857,
+        "offcpu_share": 0.34963236561734995
+      },
+      "rpc_recv": {
+        "us": 791175,
+        "captive_fraction": 0.14128125,
+        "offcpu_share": 0.3409884322311485
+      }
+    },
+    "rpc_plus_kv_captive_fraction": 0.28614392857142856,
+    "threads": 16
+  }
+}

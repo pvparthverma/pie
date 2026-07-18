@@ -4491,3 +4491,46 @@ second.
 
 Report: `ptir-n11-fire-timing-report.md`; machine result:
 `profiling-artifacts/n11-fire-timing/final-report.json`.
+
+### Iteration 103 — N12 stops at guest3/cap2 anchor reproduction
+
+N12 predictions were committed before arms (`4f0c1968`). Phase 0 used the
+clean production engine `8db6b8eb...`, compiled guest3 `f5a7f4f...`, cap2,
+workers16, prewarm64, and compact ledger only.
+
+Whole runs were 27,098 / 26,843 / 28,303; median 27,098. N5 steady median was
+39,579, device first-full 283.404 ms, sustained-full 278.906 ms, missing
+0.55/wave, deferred 1.25/wave, depth-capped zero, and demotions367.
+
+G0 required 27,203.73–28,032.27 whole (±1.5% around 27,618). The observed
+-1.883% misses the lower bound by 105.9 tok/s, so **G0 failed**. Per the work
+order, Phase 1 call-site parsing, Phase 2 ramp/steady off-CPU windows, and
+Phase 3 timeline were not run. No anchor was ratified; 29,781 remains
+unreproducible-historical and 27,618 remains provisional.
+
+Report: `ptir-n12-worker-captivity-report.md`; machine result:
+`profiling-artifacts/n12-worker-captivity/final-report.json`.
+
+### Iteration 104 — N12 override: worker captivity is ramp-concentrated
+
+The operator overrode the failed G0 (`c69ba3a5`) and authorized Phases 1–3.
+Phase 1 could not split call sites: optimized N11 stacks terminate at
+`SubmissionCompletion` recv (3.153 main-worker core-s) and
+`Mutex<KvStore>::lock` (2.058 core-s), with caller frames unknown.
+
+Phase 2 attached BCC before client fire and captured exact 350 ms windows.
+Ramp RPC captivity was 56.8/68.4%, KV mutex 8.0/6.1%, combined 64.8/74.5%.
+Both ramp runs failed G2 (+3.53/+2.52% whole), so H-CAP MAJOR is conditional.
+Steady RPC was 13.9/17.3% and KV 21.0/21.1%; only steady run2 passed G2.
+RPC is ramp-heavy rather than steady-heavy.
+
+Phase 3 used privileged BPF interval events and 5 ms buckets over 0–500 ms.
+Both sampler runs passed G3 (+0.095/+0.448% whole). Captive worker-time before
+device first-full was 78.4/83.3%, median 80.9%, passing the ≥60% rule.
+Average ramp workers were approximately 7.2 RPC-captive, 1.6 KV-captive,
+2.4 on-CPU, and 4.8 idle.
+
+Strict result: G0 anchor not ratified; H-CAP MAJOR conditional; ramp
+concentration accepted; caller ranking unresolved. Report:
+`ptir-n12-worker-captivity-report.md`; machine result:
+`profiling-artifacts/n12-worker-captivity/final-report.json`.

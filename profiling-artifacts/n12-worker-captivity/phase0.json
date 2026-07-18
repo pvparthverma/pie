@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "anchor_label": "anchor-guest3-cap2-2026-07-18",
+  "runs": [
+    {
+      "repetition": 1,
+      "whole_tok_per_s": 27097.833419731105,
+      "steady_tok_per_s": 39940.112597334686,
+      "steady_missing_per_wave": 0.5526315789473685,
+      "steady_deferred_per_wave": 1.25,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 188,
+      "device_first_full_ms": 347.052096,
+      "device_sustained_full_ms": 342.25349,
+      "sha": "66fdcecbbed100f1",
+      "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+    },
+    {
+      "repetition": 2,
+      "whole_tok_per_s": 26843.14663696969,
+      "steady_tok_per_s": 38680.00110873768,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 0.7702702702702703,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 498,
+      "device_first_full_ms": 283.40431,
+      "device_sustained_full_ms": 278.906138,
+      "sha": "66fdcecbbed100f1",
+      "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+    },
+    {
+      "repetition": 3,
+      "whole_tok_per_s": 28303.00689948527,
+      "steady_tok_per_s": 39578.69060216259,
+      "steady_missing_per_wave": 3.493150684931507,
+      "steady_deferred_per_wave": 1.4246575342465753,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 367,
+      "device_first_full_ms": 267.304957,
+      "device_sustained_full_ms": 252.392143,
+      "sha": "66fdcecbbed100f1",
+      "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+    }
+  ],
+  "medians": {
+    "whole_tok_per_s": 27097.833419731105,
+    "steady_tok_per_s": 39578.69060216259,
+    "steady_missing_per_wave": 0.5526315789473685,
+    "steady_deferred_per_wave": 1.25,
+    "steady_depth_capped_per_wave": 0.0,
+    "absolute_demotions": 367,
+    "device_first_full_ms": 283.40431,
+    "device_sustained_full_ms": 278.906138
+  },
+  "G0": {
+    "reference": 27618,
+    "range": [
+      27203.73,
+      28032.27
+    ],
+    "passed": false,
+    "delta_fraction": -0.018834331967155338
+  }
+}

@@ -1,0 +1,697 @@
+{
+  "schema": 1,
+  "status": "complete-under-G0-override",
+  "provenance": {
+    "predictions_commit": "4f0c1968",
+    "G0_override_commit": "c69ba3a5",
+    "timeline_sampler_commit": "e541b712",
+    "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "guest3_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "phase_0": {
+    "schema": 1,
+    "anchor_label": "anchor-guest3-cap2-2026-07-18",
+    "runs": [
+      {
+        "repetition": 1,
+        "whole_tok_per_s": 27097.833419731105,
+        "steady_tok_per_s": 39940.112597334686,
+        "steady_missing_per_wave": 0.5526315789473685,
+        "steady_deferred_per_wave": 1.25,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 188,
+        "device_first_full_ms": 347.052096,
+        "device_sustained_full_ms": 342.25349,
+        "sha": "66fdcecbbed100f1",
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+      },
+      {
+        "repetition": 2,
+        "whole_tok_per_s": 26843.14663696969,
+        "steady_tok_per_s": 38680.00110873768,
+        "steady_missing_per_wave": 0.0,
+        "steady_deferred_per_wave": 0.7702702702702703,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 498,
+        "device_first_full_ms": 283.40431,
+        "device_sustained_full_ms": 278.906138,
+        "sha": "66fdcecbbed100f1",
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+      },
+      {
+        "repetition": 3,
+        "whole_tok_per_s": 28303.00689948527,
+        "steady_tok_per_s": 39578.69060216259,
+        "steady_missing_per_wave": 3.493150684931507,
+        "steady_deferred_per_wave": 1.4246575342465753,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 367,
+        "device_first_full_ms": 267.304957,
+        "device_sustained_full_ms": 252.392143,
+        "sha": "66fdcecbbed100f1",
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+      }
+    ],
+    "medians": {
+      "whole_tok_per_s": 27097.833419731105,
+      "steady_tok_per_s": 39578.69060216259,
+      "steady_missing_per_wave": 0.5526315789473685,
+      "steady_deferred_per_wave": 1.25,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 367,
+      "device_first_full_ms": 283.40431,
+      "device_sustained_full_ms": 278.906138
+    },
+    "G0": {
+      "reference": 27618,
+      "range": [
+        27203.73,
+        28032.27
+      ],
+      "passed": false,
+      "delta_fraction": -0.018834331967155338
+    }
+  },
+  "phase_1": {
+    "source": "profiling-artifacts/n11-fire-timing/offcpu-bcc-v3/offcpu.txt",
+    "submission_completion": {
+      "core_seconds": 3.153234,
+      "call_site": "unresolved",
+      "split_possible": false,
+      "top_raw_stack": {
+        "us": 220296,
+        "frames": [
+          "finish_task_switch.isra.0",
+          "schedule",
+          "futex_do_wait",
+          "__futex_wait",
+          "futex_wait",
+          "do_futex",
+          "__x64_sys_futex",
+          "x64_sys_call",
+          "do_syscall_64",
+          "entry_SYSCALL_64_after_hwframe",
+          "syscall",
+          "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_",
+          "-                tokio-rt-worker (674677)"
+        ]
+      }
+    },
+    "kv_mutex": {
+      "core_seconds": 2.05822,
+      "caller_family": "unresolved",
+      "split_possible": false,
+      "top_raw_stack": {
+        "us": 140508,
+        "frames": [
+          "finish_task_switch.isra.0",
+          "schedule",
+          "futex_do_wait",
+          "__futex_wait",
+          "futex_wait",
+          "do_futex",
+          "__x64_sys_futex",
+          "x64_sys_call",
+          "do_syscall_64",
+          "entry_SYSCALL_64_after_hwframe",
+          "syscall",
+          "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_",
+          "-                tokio-rt-worker (674676)"
+        ]
+      }
+    }
+  },
+  "phase_2": {
+    "controls": {
+      "ramp": {
+        "whole_tok_per_s": 27075.004064660847,
+        "steady_tok_per_s": 39654.4535087047,
+        "missing_per_wave": 2.210526315789474,
+        "deferred_per_wave": 1.1973684210526316,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 504,
+        "device_first_full_ms": 269.618544,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+      },
+      "steady": {
+        "whole_tok_per_s": 27208.827057796,
+        "steady_tok_per_s": 39453.961720311796,
+        "missing_per_wave": 4.5131578947368425,
+        "deferred_per_wave": 1.4078947368421053,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 682,
+        "device_first_full_ms": 322.212862,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+      }
+    },
+    "captures": [
+      {
+        "window": "ramp",
+        "repetition": 1,
+        "battery": {
+          "whole_tok_per_s": 28031.223117964295,
+          "steady_tok_per_s": 40246.55058723221,
+          "missing_per_wave": 0.17567567567567569,
+          "deferred_per_wave": 1.5135135135135136,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 513,
+          "device_first_full_ms": 258.591801,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "whole_delta_fraction": 0.03531741125577659,
+        "G2_passed": false,
+        "gate_status": "conditional",
+        "offcpu": {
+          "main_worker_threads": 16,
+          "categories": {
+            "other_block": {
+              "us": 90389,
+              "captive_fraction": 0.016140892857142857
+            },
+            "rpc_recv": {
+              "us": 3181772,
+              "captive_fraction": 0.5681735714285714
+            },
+            "kv_mutex": {
+              "us": 445987,
+              "captive_fraction": 0.07964053571428571
+            },
+            "idle_park": {
+              "us": 1042782,
+              "captive_fraction": 0.18621107142857143
+            }
+          },
+          "rpc_plus_kv_captive_fraction": 0.6478141071428571,
+          "examples": {
+            "other_block": {
+              "us": 19217,
+              "tid": 684114,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ]
+            },
+            "rpc_recv": {
+              "us": 192583,
+              "tid": 684117,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_"
+              ]
+            },
+            "kv_mutex": {
+              "us": 35542,
+              "tid": 684112,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ]
+            },
+            "idle_park": {
+              "us": 71365,
+              "tid": 684104,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall"
+              ]
+            }
+          }
+        },
+        "raw": "profiling-artifacts/n12-worker-captivity/phase2-external/ramp-r1.offcpu.txt"
+      },
+      {
+        "window": "ramp",
+        "repetition": 2,
+        "battery": {
+          "whole_tok_per_s": 27756.518293391968,
+          "steady_tok_per_s": 40430.25568065181,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 1.44,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 485,
+          "device_first_full_ms": 298.539106,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "whole_delta_fraction": 0.025171343542683244,
+        "G2_passed": false,
+        "gate_status": "conditional",
+        "offcpu": {
+          "main_worker_threads": 16,
+          "categories": {
+            "other_block": {
+              "us": 67886,
+              "captive_fraction": 0.0121225
+            },
+            "rpc_recv": {
+              "us": 3828256,
+              "captive_fraction": 0.6836171428571428
+            },
+            "kv_mutex": {
+              "us": 341900,
+              "captive_fraction": 0.06105357142857143
+            },
+            "idle_park": {
+              "us": 626687,
+              "captive_fraction": 0.11190839285714285
+            }
+          },
+          "rpc_plus_kv_captive_fraction": 0.7446707142857143,
+          "examples": {
+            "other_block": {
+              "us": 10715,
+              "tid": 684558,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ]
+            },
+            "rpc_recv": {
+              "us": 245049,
+              "tid": 684564,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_"
+              ]
+            },
+            "kv_mutex": {
+              "us": 25948,
+              "tid": 684555,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ]
+            },
+            "idle_park": {
+              "us": 46715,
+              "tid": 684567,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall"
+              ]
+            }
+          }
+        },
+        "raw": "profiling-artifacts/n12-worker-captivity/phase2-external/ramp-r2.offcpu.txt"
+      },
+      {
+        "window": "steady",
+        "repetition": 1,
+        "battery": {
+          "whole_tok_per_s": 27436.442135662786,
+          "steady_tok_per_s": 40428.729508071214,
+          "missing_per_wave": 3.3636363636363638,
+          "deferred_per_wave": 1.8051948051948052,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 372,
+          "device_first_full_ms": 260.869911,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "whole_delta_fraction": 0.008365486589454685,
+        "G2_passed": false,
+        "gate_status": "conditional",
+        "offcpu": {
+          "main_worker_threads": 16,
+          "categories": {
+            "other_block": {
+              "us": 52097,
+              "captive_fraction": 0.009303035714285715
+            },
+            "rpc_recv": {
+              "us": 777131,
+              "captive_fraction": 0.13877339285714285
+            },
+            "kv_mutex": {
+              "us": 1173292,
+              "captive_fraction": 0.20951642857142858
+            },
+            "idle_park": {
+              "us": 152727,
+              "captive_fraction": 0.027272678571428573
+            }
+          },
+          "rpc_plus_kv_captive_fraction": 0.34828982142857146,
+          "examples": {
+            "other_block": {
+              "us": 41659,
+              "tid": 685582,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ]
+            },
+            "rpc_recv": {
+              "us": 52097,
+              "tid": 685580,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_"
+              ]
+            },
+            "kv_mutex": {
+              "us": 67772,
+              "tid": 685576,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ]
+            },
+            "idle_park": {
+              "us": 33502,
+              "tid": 685573,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall"
+              ]
+            }
+          }
+        },
+        "raw": "profiling-artifacts/n12-worker-captivity/phase2-external/steady-r1.offcpu.txt"
+      },
+      {
+        "window": "steady",
+        "repetition": 2,
+        "battery": {
+          "whole_tok_per_s": 27303.69570608216,
+          "steady_tok_per_s": 39024.920300120786,
+          "missing_per_wave": 3.506666666666667,
+          "deferred_per_wave": 2.7066666666666666,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 556,
+          "device_first_full_ms": 257.669391,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "whole_delta_fraction": 0.0034866864376270623,
+        "G2_passed": true,
+        "gate_status": "accepted",
+        "offcpu": {
+          "main_worker_threads": 16,
+          "categories": {
+            "other_block": {
+              "us": 49932,
+              "captive_fraction": 0.008916428571428572
+            },
+            "kv_mutex": {
+              "us": 1183198,
+              "captive_fraction": 0.21128535714285715
+            },
+            "rpc_recv": {
+              "us": 967632,
+              "captive_fraction": 0.17279142857142857
+            },
+            "idle_park": {
+              "us": 119478,
+              "captive_fraction": 0.021335357142857142
+            }
+          },
+          "rpc_plus_kv_captive_fraction": 0.3840767857142857,
+          "examples": {
+            "other_block": {
+              "us": 32194,
+              "tid": 686176,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ]
+            },
+            "kv_mutex": {
+              "us": 71125,
+              "tid": 686187,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ]
+            },
+            "rpc_recv": {
+              "us": 60091,
+              "tid": 686186,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall",
+                "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_"
+              ]
+            },
+            "idle_park": {
+              "us": 33981,
+              "tid": 686187,
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "syscall"
+              ]
+            }
+          }
+        },
+        "raw": "profiling-artifacts/n12-worker-captivity/phase2-external/steady-r2.offcpu.txt"
+      }
+    ],
+    "median_fractions": {
+      "ramp_rpc_recv_fraction": 0.6258953571428572,
+      "ramp_kv_mutex_fraction": 0.07034705357142856,
+      "ramp_combined_fraction": 0.6962424107142857,
+      "steady_rpc_recv_fraction": 0.15578241071428572,
+      "steady_kv_mutex_fraction": 0.21040089285714286,
+      "steady_combined_fraction": 0.3661833035714286
+    },
+    "H_CAP": "MAJOR",
+    "H_CAP_gate_status": "conditional",
+    "steady_rpc_at_least_2x_ramp": false
+  },
+  "phase_3": {
+    "runs": [
+      {
+        "repetition": 1,
+        "battery": {
+          "whole_tok_per_s": 27100.781263675373,
+          "steady_tok_per_s": 39975.47187438199,
+          "missing_per_wave": 1.0263157894736843,
+          "deferred_per_wave": 0.5789473684210527,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 582,
+          "device_first_full_ms": 274.327929,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "control_battery": {
+          "whole_tok_per_s": 27075.004064660847,
+          "steady_tok_per_s": 39654.4535087047,
+          "missing_per_wave": 2.210526315789474,
+          "deferred_per_wave": 1.1973684210526316,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 504,
+          "device_first_full_ms": 269.618544,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "whole_delta_fraction": 0.0009520663026667542,
+        "G3_passed": true,
+        "gate_status": "accepted",
+        "device_first_full_ms": 274.327929,
+        "captive_worker_slots_5ms": 898,
+        "captive_slots_before_first_full": 704,
+        "captive_before_first_full_fraction": 0.7839643652561247,
+        "timeline_csv": "profiling-artifacts/n12-worker-captivity/derived/timeline-r1.timeline-overlay.csv",
+        "raw_intervals_csv": "profiling-artifacts/n12-worker-captivity/phase3/timeline-r1.intervals.csv"
+      },
+      {
+        "repetition": 2,
+        "battery": {
+          "whole_tok_per_s": 27330.707827492522,
+          "steady_tok_per_s": 39626.52370862334,
+          "missing_per_wave": 1.4266666666666667,
+          "deferred_per_wave": 1.1866666666666668,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 521,
+          "device_first_full_ms": 284.165453,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "control_battery": {
+          "whole_tok_per_s": 27208.827057796,
+          "steady_tok_per_s": 39453.961720311796,
+          "missing_per_wave": 4.5131578947368425,
+          "deferred_per_wave": 1.4078947368421053,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 682,
+          "device_first_full_ms": 322.212862,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
+        },
+        "whole_delta_fraction": 0.004479456958494721,
+        "G3_passed": true,
+        "gate_status": "accepted",
+        "device_first_full_ms": 284.165453,
+        "captive_worker_slots_5ms": 869,
+        "captive_slots_before_first_full": 724,
+        "captive_before_first_full_fraction": 0.8331415420023015,
+        "timeline_csv": "profiling-artifacts/n12-worker-captivity/derived/timeline-r2.timeline-overlay.csv",
+        "raw_intervals_csv": "profiling-artifacts/n12-worker-captivity/phase3/timeline-r2.intervals.csv"
+      }
+    ],
+    "median_captive_before_first_full_fraction": 0.8085529536292131,
+    "coincidence_verdict": "RAMP_CONCENTRATED",
+    "gate_status": "accepted"
+  },
+  "strict_verdicts": {
+    "G0_anchor_ratified": false,
+    "G0_continued_by_operator_override": true,
+    "H_CAP": "MAJOR",
+    "H_CAP_status": "conditional",
+    "ramp_concentrated": "RAMP_CONCENTRATED",
+    "ramp_concentrated_status": "accepted",
+    "phase_1_call_site_ranking": "UNRESOLVED: optimized stacks end at recv/Mutex::lock"
+  }
+}
