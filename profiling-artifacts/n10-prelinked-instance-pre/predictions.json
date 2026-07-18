@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "experiment": "prelinked InstancePre cache hit",
+  "written_before_implementation": true,
+  "source_commit": "b5675a9a",
+  "ledger_line": "prewarm_admitted_to_instantiated",
+  "shape": {
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "runahead_depth": 2,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "repetitions": 3
+  },
+  "prior_flag_arm": {
+    "off_link_work_p50_ms": 12.013,
+    "off_service_p50_ms": 12.4315,
+    "off_first_ready_span_ms": 271.773,
+    "off_whole_tok_per_s": 28013.646,
+    "off_steady_tok_per_s": 39828.056
+  },
+  "predictions": {
+    "link_work_p50_ms": {
+      "point": 4.0,
+      "maximum_for_mechanism": 6.0
+    },
+    "prewarm_to_instantiated_service_p50_ms": {
+      "point": 5.0,
+      "maximum": 8.0
+    },
+    "prewarm_admitted_to_instantiated_spread_change_ms": {
+      "point": -10.0,
+      "range": [-25.0, 5.0]
+    },
+    "first_ready_span_change_fraction": {
+      "point": -0.05,
+      "range": [-0.15, 0.05]
+    },
+    "whole_tok_per_s_change_fraction": {
+      "point": 0.02,
+      "range": [-0.02, 0.06]
+    },
+    "steady_tok_per_s_change_fraction": {
+      "point": 0.0,
+      "range": [-0.01, 0.02]
+    }
+  },
+  "decision_rules": {
+    "mechanism_confirmed": "paired n=3 candidate link_work p50 is at most half of baseline",
+    "useful": "mechanism confirmed and (whole improves at least 2% or first-ready span improves at least 10%) while steady is no worse than 1%",
+    "stop": "stop if any run exceeds 15.4865 missing/wave or changes first-output SHA",
+    "landing": "not authorized; preserve on an experiment branch and report"
+  },
+  "provenance": {
+    "single_build_for_both_arms": true,
+    "clean_source_required": true,
+    "embedded_engine_sha_required": true
+  }
+}
