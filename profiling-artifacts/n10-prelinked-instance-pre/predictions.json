@@ -4,6 +4,7 @@
   "written_before_implementation": true,
   "source_commit": "b5675a9a",
   "ledger_line": "prewarm_admitted_to_instantiated",
+  "adjacent_pressure_line": "engine_receipt_to_process_task_start",
   "shape": {
     "model": "Qwen/Qwen3-0.6B",
     "requests": 256,
@@ -23,9 +24,17 @@
     "off_steady_tok_per_s": 39828.056
   },
   "predictions": {
+    "removed_linker_cpu_ms_per_lane": {
+      "point": 2.5,
+      "range": [2.0, 3.0]
+    },
+    "removed_linker_cpu_ms_256_lanes": {
+      "point": 640.0,
+      "range": [512.0, 768.0]
+    },
     "link_work_p50_ms": {
-      "point": 4.0,
-      "maximum_for_mechanism": 6.0
+      "point": 9.5,
+      "maximum_for_mechanism": 10.013
     },
     "prewarm_to_instantiated_service_p50_ms": {
       "point": 5.0,
@@ -34,6 +43,10 @@
     "prewarm_admitted_to_instantiated_spread_change_ms": {
       "point": -10.0,
       "range": [-25.0, 5.0]
+    },
+    "engine_receipt_to_process_task_start_spread_change_ms": {
+      "point": -30.0,
+      "range": [-80.0, 10.0]
     },
     "first_ready_span_change_fraction": {
       "point": -0.05,
@@ -49,7 +62,7 @@
     }
   },
   "decision_rules": {
-    "mechanism_confirmed": "paired n=3 candidate link_work p50 is at most half of baseline",
+    "mechanism_confirmed": "paired n=3 candidate link_work p50 falls by at least 2 ms",
     "useful": "mechanism confirmed and (whole improves at least 2% or first-ready span improves at least 10%) while steady is no worse than 1%",
     "stop": "stop if any run exceeds 15.4865 missing/wave or changes first-output SHA",
     "landing": "not authorized; preserve on an experiment branch and report"

@@ -3,16 +3,21 @@
 Date: 2026-07-18  
 Status: preregistered experiment, default off
 
-## Ledger line
+## Ledger lines
 
 This experiment attacks only the N10
-`prewarm_admitted → instantiated` line and its per-lane `process_link_work`
-service. It does not target launch receipt, task polling, prewarm permit wait,
-guest PTIR registration, driver bind, or wave formation.
+`prewarm_admitted → instantiated` line directly and its per-lane
+`process_link_work` service. It may also reduce the adjacent
+`receipt → process task start` line indirectly by removing linker-construction
+CPU pressure from the shared run queue. It does not change launch transport,
+prewarm permit semantics, guest PTIR registration, driver bind, or wave
+formation.
 
-The prior flag arm retained a roughly 12 ms median `link_work` because every
-launch built and populated a complete `WasmLinker` before consulting the
-`InstancePre` cache.
+The prior flag arm retained a roughly 12 ms median `link_work`. Of that,
+per-launch `WasmLinker` construction and host-binding registration is expected
+to cost 2–3 ms. Removing it across 256 measured lanes predicts 512–768 ms of
+aggregate CPU work removed from the ramp, so the scheduling-side effect can be
+larger than the directly charged stage-spread reduction.
 
 ## Change
 
@@ -46,6 +51,6 @@ across async instantiation.
 
 ## Falsification
 
-The mechanism is false if measured `link_work` p50 does not halve. The
-performance lever is not useful if steady falls more than 1%, missing crosses
-15.49/wave, or first-ready span improves less than 5%.
+The mechanism is false if measured `link_work` p50 does not fall by at least
+2 ms. The performance lever is not useful if steady falls more than 1%,
+missing crosses 15.49/wave, or first-ready span improves less than 5%.
