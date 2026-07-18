@@ -4053,3 +4053,52 @@ proposed here.
 
 Artifacts: `profiling-artifacts/supply-span/analysis.json`,
 `final-report.json`, and per-run `*-waterfall.csv`.
+
+### Iteration 87 — 4×4 host/prewarm factorial: worker count owns; width has a knee
+
+Follow-up experiment requested after the supply-span report. Predictions
+committed first (`2242fb12`). One experiment binary exposed only
+`PIE_EXPERIMENT_MAX_PREWARM_PROCESSES`; depth2, c0/256, n=3 per cell.
+Experiment hash `8e2999b0...`; override removed and production rebuilt to
+`261eaa43...`; no default changed.
+
+Whole tok/s matrix (prewarm 16/32/64/128):
+
+| workers | 16 | 32 | 64 | 128 |
+|---:|---:|---:|---:|---:|
+| 16 | 28,479 | 29,412 | **29,781** | 28,553 |
+| 32 | 28,912 | 28,418 | 29,169 | 28,749 |
+| 64 | 25,100 | 25,258 | 25,568 | 24,668 |
+| 128 | 22,215 | 23,139 | 22,101 | 21,351 |
+
+**Worker count is the dominant control.** Workers16–32 beat workers64 by
+~14–17% and workers128 by ~25–39%. More workers do not remove serialization;
+they create host run-queue/scheduler contention and move the envelope between
+receipt, task, permit, and prep.
+
+Prewarm width is a secondary knee. At workers16: 16→32 gains 3.3%;
+32→64 gains only 1.25%; 64→128 loses 4.1%. Raw best is workers16/prewarm64
+(29,781 whole, 40,596 steady) but has 266.2 ms ready span and 185.3 ms slot
+p99. The Pareto cell workers16/prewarm32 is only 1.24% slower, with 246.6 ms
+ready span and 95.7 ms p99.
+
+No cell is width-saturated on average: average slot concurrency stays below
+70% of the configured limit in every cell, though limits are reached
+transiently. At workers16, mean service rises **1.8→10.0→30.5→52.4 ms** as
+prewarm width grows 16→32→64→128. This confirms service inflation and
+diminishing returns, not a single fixed-width serial lock.
+
+Bottleneck migration is explicit:
+
+- low-worker cells alternate receipt→task and task→permit queues;
+- workers64/prewarm16 is conveyor-bound; width32 removes it but launch receipt
+  becomes dominant;
+- high-worker cells accumulate task→permit and admission→prep backlog;
+- max/max collapses into launch receipt plus prep.
+
+Predictions: max/max-not-best CONFIRMED; high-parallelism herd CONFIRMED but
+its stage depends on release pattern; expected 32–64-worker optimum REFUTED.
+Raw best versus balanced Pareto is an operator objective choice, not a
+self-ratified default.
+
+Report: `profiling-artifacts/supply-sweep/final-report.json`.

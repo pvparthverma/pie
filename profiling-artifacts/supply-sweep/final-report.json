@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "status": "experiment-complete-no-default-change",
+  "shape": "depth2, c0/256, 128 output tokens, n=3/cell",
+  "experiment_hash": "8e2999b08c606613064a9ad708bf02977742e1bfaf1e273f8a3464439d3a18c6",
+  "restored_production_hash": "261eaa43dab21cf0c338030a4040f53c15743955277e4424da03b376a773aa5b",
+  "matrix_whole_tok_per_s": {
+    "workers16": {"prewarm16": 28479, "prewarm32": 29412, "prewarm64": 29781, "prewarm128": 28553},
+    "workers32": {"prewarm16": 28912, "prewarm32": 28418, "prewarm64": 29169, "prewarm128": 28749},
+    "workers64": {"prewarm16": 25100, "prewarm32": 25258, "prewarm64": 25568, "prewarm128": 24668},
+    "workers128": {"prewarm16": 22215, "prewarm32": 23139, "prewarm64": 22101, "prewarm128": 21351}
+  },
+  "matrix_ready_span_ms": {
+    "workers16": {"prewarm16": 268.7, "prewarm32": 246.6, "prewarm64": 266.2, "prewarm128": 280.7},
+    "workers32": {"prewarm16": 282.9, "prewarm32": 271.4, "prewarm64": 264.5, "prewarm128": 257.2},
+    "workers64": {"prewarm16": 472.1, "prewarm32": 258.4, "prewarm64": 245.1, "prewarm128": 248.8},
+    "workers128": {"prewarm16": 331.5, "prewarm32": 518.6, "prewarm64": 930.3, "prewarm128": 811.6}
+  },
+  "raw_best": {
+    "workers": 16,
+    "prewarm": 64,
+    "whole_tok_per_s": 29780.61615789265,
+    "steady_tok_per_s": 40595.82861905708,
+    "ready_span_ms": 266.177,
+    "slot_mean_service_ms": 30.51976953125,
+    "slot_p99_service_ms": 185.30599999999998
+  },
+  "balanced_pareto_cell": {
+    "workers": 16,
+    "prewarm": 32,
+    "whole_tok_per_s": 29412.48806424409,
+    "difference_from_raw_best_fraction": -0.012361332341036757,
+    "ready_span_ms": 246.591,
+    "slot_mean_service_ms": 9.9906953125,
+    "slot_p99_service_ms": 95.74244999999986,
+    "reason": "Within 3% of best, 19.6 ms smaller ready span, roughly half the service p99."
+  },
+  "axis_verdicts": {
+    "worker_threads": "Dominant. 16-32 workers outperform 64 by about 14-17% and 128 by roughly 25-39%. Excess workers create scheduler/run-queue contention and move backlog between receipt, task, permit, and prep stages.",
+    "prewarm_width": "Secondary knee. At workers16, width16->32 gains 3.3%, 32->64 only 1.25%, and width128 regresses 4.1% from width64. No width wins across all worker settings.",
+    "nominal_width": "Not the fundamental owner. Every cell's average slot occupancy is below 70% of configured width, although limits are reached transiently.",
+    "service_time": "Expands with width. At workers16, mean service rises 1.8->10.0->30.5->52.4 ms across prewarm16/32/64/128.",
+    "stage_migration": "There is no single serial lock. Low-worker cells alternate between receipt->task and task->permit queues; high-worker cells accumulate permit and admission->prep backlog; workers128/prewarm128 collapses into launch receipt plus prep."
+  },
+  "prediction_verdicts": {
+    "workers16_32_task_queue_always_dominates": "REFUTED: ownership migrates with prewarm width.",
+    "workers64_width16_32_conveyor_owned": "PARTIAL: width16 is conveyor-bound and widening to32 cuts ready span 45%, but launch receipt becomes dominant.",
+    "high_parallelism_herd": "CONFIRMED, but location differs: task->permit and admission->prep dominate; guest->admission dominates only the simultaneous-release B5 arm.",
+    "optimum_workers32_64": "REFUTED: workers16 wins.",
+    "no_max_max_corner_wins": "CONFIRMED."
+  },
+  "design_study_inputs_only": [
+    "Raw throughput optimum and balanced Pareto cell differ; operator must choose objective.",
+    "Worker count and prewarm width must be co-designed; changing either alone moves the queue.",
+    "Width above32 yields diminishing throughput and rapidly increasing service tails at workers16.",
+    "No experiment result is self-ratified as a production default."
+  ],
+  "production_state": {
+    "experiment_env_removed": true,
+    "source_clean": true,
+    "production_binary_rebuilt": true
+  },
+  "artifacts": {
+    "predictions": "predictions.json",
+    "full_analysis": "analysis.json",
+    "cell_table": "cells.csv"
+  }
+}
