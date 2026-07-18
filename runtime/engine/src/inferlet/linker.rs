@@ -16,7 +16,7 @@
 pub(super) mod dynamic;
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Result, anyhow};
 use tokio::sync::oneshot;
@@ -84,92 +84,6 @@ pub async fn instantiate(
 
 type InstancePreCache = Arc<Mutex<HashMap<(ProgramName, u64), InstancePre<ProcessCtx>>>>;
 
-#[derive(Clone)]
-struct ProgramSnapshot {
-    component: InstalledComponent,
-    manifest: program::Manifest,
-}
-
-static MUTEX_PROGRAM_SNAPSHOTS: LazyLock<Mutex<HashMap<ProgramName, ProgramSnapshot>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static RWLOCK_PROGRAM_SNAPSHOTS: LazyLock<RwLock<HashMap<ProgramName, ProgramSnapshot>>> =
-    LazyLock::new(|| RwLock::new(HashMap::new()));
-
-#[derive(Clone, Copy)]
-enum ProgramLookupMode {
-    Actor,
-    Mutex,
-    RwLock,
-}
-
-impl ProgramLookupMode {
-    fn configured() -> Self {
-        match std::env::var("PIE_PROGRAM_LOOKUP").as_deref() {
-            Ok("mutex") => Self::Mutex,
-            Ok("rwlock") => Self::RwLock,
-            Ok("actor") | Err(_) => Self::Actor,
-            Ok(value) => panic!("invalid PIE_PROGRAM_LOOKUP={value}"),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Actor => "actor",
-            Self::Mutex => "mutex",
-            Self::RwLock => "rwlock",
-        }
-    }
-}
-
-async fn lookup_program(
-    program_name: &ProgramName,
-) -> Result<(InstalledComponent, program::Manifest, bool)> {
-    let mode = ProgramLookupMode::configured();
-    let cached = match mode {
-        ProgramLookupMode::Actor => None,
-        ProgramLookupMode::Mutex => MUTEX_PROGRAM_SNAPSHOTS
-            .lock()
-            .unwrap()
-            .get(program_name)
-            .cloned(),
-        ProgramLookupMode::RwLock => RWLOCK_PROGRAM_SNAPSHOTS
-            .read()
-            .unwrap()
-            .get(program_name)
-            .cloned(),
-    };
-    if let Some(snapshot) = cached {
-        return Ok((snapshot.component, snapshot.manifest, true));
-    }
-
-    let component = program::get_wasm_component(program_name)
-        .await
-        .ok_or_else(|| anyhow!("Component not found for program: {}", program_name))?;
-    let manifest = program::fetch_manifest(program_name)
-        .await
-        .ok_or_else(|| anyhow!("Manifest not found for: {}", program_name))?;
-    let snapshot = ProgramSnapshot {
-        component: component.clone(),
-        manifest: manifest.clone(),
-    };
-    match mode {
-        ProgramLookupMode::Actor => {}
-        ProgramLookupMode::Mutex => {
-            MUTEX_PROGRAM_SNAPSHOTS
-                .lock()
-                .unwrap()
-                .insert(program_name.clone(), snapshot);
-        }
-        ProgramLookupMode::RwLock => {
-            RWLOCK_PROGRAM_SNAPSHOTS
-                .write()
-                .unwrap()
-                .insert(program_name.clone(), snapshot);
-        }
-    }
-    Ok((component, manifest, false))
-}
-
 struct Linker {
     engine: Engine,
     policy: InstancePolicy,
@@ -194,34 +108,17 @@ impl Linker {
         program_name: &ProgramName,
         output: OutputMode,
     ) -> Result<(Store<ProcessCtx>, Instance)> {
-        let timing = crate::scheduler::fire_timing_enabled();
-        let lookup_started_us = timing.then(crate::scheduler::fire_timing_now_us);
-        // 1. Get the main component and manifest. Direct experiment arms
-        // populate an immutable snapshot on the warmup miss.
-        let (main, manifest, direct_cache_hit) = lookup_program(program_name).await?;
-        let lookup_finished_us = timing.then(crate::scheduler::fire_timing_now_us);
+        // 1. Get the main component (with snapshot status + python-runtime decl)
+        let main = program::get_wasm_component(program_name)
+            .await
+            .ok_or_else(|| anyhow!("Component not found for program: {}", program_name))?;
 
         // 2. Resolve dependencies and reconcile the python-runtime requirement
         //    across the main program and its direct dependencies. Also tracks
         //    whether any Python component in the graph was snapshotted — that
         //    determines which shared-module variant we use for instantiation.
         let (dependency_components, python_runtime, any_snapshotted) =
-            Self::resolve_dependencies_and_runtime(program_name, &main, &manifest).await?;
-        if let (Some(started_us), Some(finished_us)) =
-            (lookup_started_us, lookup_finished_us)
-        {
-            crate::scheduler::fire_timing_write(&serde_json::json!({
-                "schema": 1,
-                "source": "runtime",
-                "event": "program_lookup",
-                "process_id": process_id,
-                "mode": ProgramLookupMode::configured().name(),
-                "direct_cache_hit": direct_cache_hit,
-                "lookup_us": finished_us.saturating_sub(started_us),
-                "dependency_resolution_us": crate::scheduler::fire_timing_now_us()
-                    .saturating_sub(finished_us),
-            }));
-        }
+            Self::resolve_dependencies_and_runtime(program_name, &main).await?;
         let component = main.component;
         let cacheable_instance_pre = dependency_components.is_empty()
             && python_runtime.is_none()
@@ -382,8 +279,11 @@ impl Linker {
     async fn resolve_dependencies_and_runtime(
         program_name: &ProgramName,
         main: &InstalledComponent,
-        manifest: &program::Manifest,
     ) -> Result<(Vec<Component>, Option<String>, bool)> {
+        let manifest = program::fetch_manifest(program_name)
+            .await
+            .ok_or_else(|| anyhow!("Manifest not found for: {}", program_name))?;
+
         let mut python_runtime: Option<String> = main.python_runtime.clone();
         let mut any_snapshotted = main.snapshotted;
 
