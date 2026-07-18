@@ -1,0 +1,135 @@
+{
+  "schema": 1,
+  "round": "N11 instrument vs phenomenon with singleton addendum",
+  "written_before_instrumentation_and_arms": true,
+  "source": {
+    "behavioral_base": "dd87bef6443fb06c6917a587d8856d4dcf067208",
+    "current_commit_before_n11_instrumentation": "25a70513",
+    "tree_delta_vs_dd87bef6": "none in production code; only revert history",
+    "ratified_pin_commit": "60ecd69da492b34f4cb536ac51c1fe0237590eb3",
+    "ratified_pin_engine_sha256": "8e2999b08c606613064a9ad708bf02977742e1bfaf1e273f8a3464439d3a18c6",
+    "ratified_anchor": {
+      "whole_tok_per_s": 29780.61615789265,
+      "steady_tok_per_s": 40595.82861905708,
+      "absolute_demotions": 66
+    }
+  },
+  "shape": {
+    "model": "Qwen/Qwen3-0.6B",
+    "driver": "cuda_native",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "runahead_depth": 2,
+    "worker_threads": 16,
+    "prewarm_width": 64
+  },
+  "hypotheses": {
+    "H_I": "Full fire timing materially inflates the ramp envelope or perturbs whole throughput through stderr serialization/backing-store latency.",
+    "H_P": "A long ramp envelope exists independently of full fire timing.",
+    "singleton_working_model": "ProgramService rendezvous is an amplifier of shared poll delay, not the root disease; receipt-to-task delay precedes ProgramService contact."
+  },
+  "common_device_vantage": {
+    "environment": "PIE_LEDGER_TIMING=1 in every arm, PIE_FIRE_TIMING unset except B/C",
+    "records_used": "source=cuda,event=cuda_settled fire_count and settled_monotonic_ns",
+    "reason": "compact driver settlement series provides the device row-count curve without full engine fire events",
+    "envelope": "first measured settlement to first wave with fire_count 256; sustained-full also reports first of three consecutive waves >=250"
+  },
+  "arms": {
+    "A": {
+      "repetitions": 3,
+      "PIE_FIRE_TIMING": false,
+      "PIE_LEDGER_TIMING": true,
+      "roundtrip_ledger": false,
+      "stderr_route": "workspace regular file opened directly by shell; no pipe, no consumer, pipe buffer N/A"
+    },
+    "B": {
+      "repetitions": 3,
+      "PIE_FIRE_TIMING": true,
+      "PIE_LEDGER_TIMING": true,
+      "roundtrip_ledger": false,
+      "stderr_route": "prior-round route: workspace regular file opened directly by shell; no pipe, no consumer, pipe buffer N/A"
+    },
+    "C": {
+      "repetitions": 3,
+      "PIE_FIRE_TIMING": true,
+      "PIE_LEDGER_TIMING": true,
+      "roundtrip_ledger": false,
+      "stderr_route": "tmpfs /dev/shm regular file, copied after process exit; no pipe, no consumer, pipe buffer N/A"
+    },
+    "D": {
+      "repetitions": 3,
+      "PIE_FIRE_TIMING": false,
+      "PIE_LEDGER_TIMING": true,
+      "roundtrip_ledger": true,
+      "roundtrip_records": [
+        "process spawn to Process::run first poll",
+        "get_component send to response received",
+        "fetch_manifest send to response received"
+      ],
+      "storage": "fixed-capacity in-memory queues, serialized by a post-wall query"
+    }
+  },
+  "external_sampler": {
+    "interval_ms": 10,
+    "window_ms": 300,
+    "fields": [
+      "schedstat CPU ns",
+      "schedstat runqueue-wait ns",
+      "thread comm",
+      "thread state from /proc status",
+      "wchan"
+    ],
+    "engine_code_change": false,
+    "applied_to_all_arms": true
+  },
+  "decision_rules": {
+    "envelope_instrument_material": "median E_A <= 0.6 * median E_B",
+    "envelope_fire_timing_acquitted": "median E_A >= 0.85 * median E_B",
+    "battery_tree_drift": "after A n=3, median whole <=28000 or median demotions >=200; stop B/C/D and bisect current tree vs ratified pin",
+    "convoy_confirmed": "B sleeping main workers cluster in pipe/write/futex-family wchans and A does not",
+    "pipe_backpressure_dominant": "C approximately A while B is materially worse than A",
+    "lock_syscall_volume_dominant": "C approximately B",
+    "roundtrip_ledger_gate": "D whole and N5 steady each within absolute 0.5% of A before roundtrip values are used",
+    "roundtrip_artifact": "D get_component and fetch_manifest roundtrip p90 <=2 ms",
+    "wake_topology_confirmed": "D roundtrip p90 >=20 ms and accepted external workers remain idle",
+    "roundtrip_between": "p90 between 2 and 20 ms: no verdict",
+    "R1_amplifier_confirmed": "at least 50% of p90+ tail-lane releases fall in shared <=1 ms clusters",
+    "R1_amplifier_weakened": "tail releases are scattered independently",
+    "R2_common_cause_confirmed": "top-quartile Jaccard >=0.5 or Spearman rho >=0.6",
+    "R2_distinct_mechanisms": "Jaccard <=0.25 and rho <=0.3",
+    "offcpu_escalation": "only if A median device envelope >=180 ms and sleeping-worker anomaly exists"
+  },
+  "predictions": {
+    "A": {
+      "whole_tok_per_s": 29700,
+      "demotions": 100,
+      "device_envelope_ms": 230
+    },
+    "B": {
+      "whole_tok_per_s": 27200,
+      "device_envelope_ms": 280,
+      "sleeping_worker_signature": "futex/write family"
+    },
+    "C": {
+      "whole_tok_per_s": 27500,
+      "device_envelope_ms": 270
+    },
+    "D": {
+      "get_component_p90_ms": 10,
+      "manifest_p90_ms": 10,
+      "whole_delta_vs_A_fraction": 0
+    }
+  },
+  "discipline": {
+    "same_binary_sha_all_arms": true,
+    "no_fire_timing_fix": true,
+    "no_program_service_bypass": true,
+    "no_design_proposals": true,
+    "hard_stop": [
+      "first-output SHA differs from 66fdcecbbed100f1",
+      "any logical request fails"
+    ]
+  }
+}
