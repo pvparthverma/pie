@@ -323,31 +323,7 @@ impl ServiceHandler for Session {
 
 impl Session {
     async fn send(&self, msg: WireServerMessage) {
-        let n11_started_us = crate::n11_roundtrip::stamp();
-        let capacity_before = n11_started_us.map(|_| self.out_tx.capacity());
-        let (message_kind, event_kind) = match &msg {
-            WireServerMessage::Response { .. } => ("response", None),
-            WireServerMessage::ProcessEvent { event, .. } => {
-                ("process_event", Some(event.clone()))
-            }
-            WireServerMessage::File { .. } => ("file", None),
-        };
-        let success = self.out_tx.send(msg).await.is_ok();
-        if let (Some(started_us), Some(capacity_before)) =
-            (n11_started_us, capacity_before)
-        {
-            crate::n11_roundtrip::record(
-                crate::n11_roundtrip::RoundtripRow::SessionSend {
-                    message_kind,
-                    event_kind,
-                    capacity_before,
-                    started_us,
-                    finished_us: crate::scheduler::fire_timing_now_us(),
-                    success,
-                },
-            );
-        }
-        if !success {
+        if self.out_tx.send(msg).await.is_err() {
             tracing::error!("inproc session sink closed for client {}", self.id);
         }
     }

@@ -108,27 +108,17 @@ impl Linker {
         program_name: &ProgramName,
         output: OutputMode,
     ) -> Result<(Store<ProcessCtx>, Instance)> {
-        let component_send_us = crate::n11_roundtrip::stamp();
         // 1. Get the main component (with snapshot status + python-runtime decl)
         let main = program::get_wasm_component(program_name)
             .await
             .ok_or_else(|| anyhow!("Component not found for program: {}", program_name))?;
-        let component_received_us =
-            component_send_us.map(|_| crate::scheduler::fire_timing_now_us());
 
         // 2. Resolve dependencies and reconcile the python-runtime requirement
         //    across the main program and its direct dependencies. Also tracks
         //    whether any Python component in the graph was snapshotted — that
         //    determines which shared-module variant we use for instantiation.
         let (dependency_components, python_runtime, any_snapshotted) =
-            Self::resolve_dependencies_and_runtime(
-                process_id,
-                program_name,
-                &main,
-                component_send_us,
-                component_received_us,
-            )
-            .await?;
+            Self::resolve_dependencies_and_runtime(program_name, &main).await?;
         let component = main.component;
         let cacheable_instance_pre = dependency_components.is_empty()
             && python_runtime.is_none()
@@ -278,36 +268,12 @@ impl Linker {
     /// shared modules at instantiate time. Returns an error if multiple
     /// python-runtime declarations conflict.
     async fn resolve_dependencies_and_runtime(
-        process_id: ProcessId,
         program_name: &ProgramName,
         main: &InstalledComponent,
-        component_send_us: Option<u64>,
-        component_received_us: Option<u64>,
     ) -> Result<(Vec<Component>, Option<String>, bool)> {
-        let manifest_send_us =
-            component_send_us.map(|_| crate::scheduler::fire_timing_now_us());
         let manifest = program::fetch_manifest(program_name)
             .await
             .ok_or_else(|| anyhow!("Manifest not found for: {}", program_name))?;
-        if let (
-            Some(component_send_us),
-            Some(component_received_us),
-            Some(manifest_send_us),
-        ) = (
-            component_send_us,
-            component_received_us,
-            manifest_send_us,
-        ) {
-            crate::n11_roundtrip::record(
-                crate::n11_roundtrip::RoundtripRow::ProgramLookup {
-                    process_id,
-                    component_send_us,
-                    component_received_us,
-                    manifest_send_us,
-                    manifest_received_us: crate::scheduler::fire_timing_now_us(),
-                },
-            );
-        }
 
         let mut python_runtime: Option<String> = main.python_runtime.clone();
         let mut any_snapshotted = main.snapshotted;

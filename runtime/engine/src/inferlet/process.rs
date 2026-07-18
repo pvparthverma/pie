@@ -258,7 +258,6 @@ pub fn spawn(
     result_tx: Option<oneshot::Sender<Result<String, String>>>,
 ) -> Result<ProcessId> {
     let id = Uuid::new_v4();
-    let n11_spawn_us = crate::n11_roundtrip::stamp();
     if crate::scheduler::fire_timing_enabled() {
         crate::scheduler::fire_timing_write(&serde_json::json!({
             "schema": 1,
@@ -280,7 +279,6 @@ pub fn spawn(
         client_id,
         capture_outputs,
         result_tx,
-        n11_spawn_us,
     );
     if let Err(error) = SERVICES.spawn(id, || process) {
         if let Some(orchestrator) = crate::store::reclaim::contention() {
@@ -435,7 +433,6 @@ impl Process {
         client_id: Option<ClientId>,
         capture_outputs: bool,
         result_tx: Option<oneshot::Sender<Result<String, String>>>,
-        n11_spawn_us: Option<u64>,
     ) -> Self {
         let result_tx: SharedResultTx = Arc::new(Mutex::new(result_tx));
 
@@ -446,7 +443,6 @@ impl Process {
             input.clone(),
             capture_outputs,
             result_tx.clone(),
-            n11_spawn_us,
         ));
 
         Process {
@@ -507,17 +503,7 @@ impl Process {
         input: String,
         capture_outputs: bool,
         result_tx: SharedResultTx,
-        n11_spawn_us: Option<u64>,
     ) {
-        if let Some(spawn_us) = n11_spawn_us {
-            crate::n11_roundtrip::record(
-                crate::n11_roundtrip::RoundtripRow::ProcessPoll {
-                    process_id,
-                    spawn_us,
-                    first_poll_us: crate::scheduler::fire_timing_now_us(),
-                },
-            );
-        }
         // Prewarm admission: a bounded next cohort instantiates (and may
         // compile/register its hash-deduped program) while the active cohort
         // executes. The REAL concurrency permit is acquired lazily by

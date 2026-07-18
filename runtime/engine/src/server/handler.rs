@@ -35,22 +35,6 @@ impl Session {
 
     pub(super) async fn handle_query(&mut self, corr_id: u32, subject: String, _record: String) {
         match subject.as_str() {
-            "n11_roundtrip_start" => {
-                match crate::n11_roundtrip::start() {
-                    Ok(()) => self.send_response(corr_id, true, String::new()).await,
-                    Err(error) => self.send_response(corr_id, false, error.to_string()).await,
-                }
-            }
-            "n11_roundtrip_take" => {
-                match crate::n11_roundtrip::take() {
-                    Ok(rows) => {
-                        let body = serde_json::to_string(&rows)
-                            .expect("N11 roundtrip rows must serialize");
-                        self.send_response(corr_id, true, body).await;
-                    }
-                    Err(error) => self.send_response(corr_id, false, error.to_string()).await,
-                }
-            }
             pie_client::message::QUERY_MODEL_STATUS => {
                 let mut stats = serde_json::Map::new();
 
