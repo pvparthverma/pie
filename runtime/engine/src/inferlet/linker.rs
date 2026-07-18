@@ -108,10 +108,18 @@ impl Linker {
         program_name: &ProgramName,
         output: OutputMode,
     ) -> Result<(Store<ProcessCtx>, Instance)> {
+        // Diagnostic sub-stamps (iteration 76 provenance): split the span
+        // into program-service round-trips vs ctx/store vs link+instantiate.
+        let timing = crate::scheduler::fire_timing_enabled();
+        let mut stamps = [0u64; 4];
+        let stamp_t0 = timing.then(crate::scheduler::fire_timing_now_us);
         // 1. Get the main component (with snapshot status + python-runtime decl)
         let main = program::get_wasm_component(program_name)
             .await
             .ok_or_else(|| anyhow!("Component not found for program: {}", program_name))?;
+        if timing {
+            stamps[0] = crate::scheduler::fire_timing_now_us();
+        }
 
         // 2. Resolve dependencies and reconcile the python-runtime requirement
         //    across the main program and its direct dependencies. Also tracks
@@ -119,6 +127,9 @@ impl Linker {
         //    determines which shared-module variant we use for instantiation.
         let (dependency_components, python_runtime, any_snapshotted) =
             Self::resolve_dependencies_and_runtime(program_name, &main).await?;
+        if timing {
+            stamps[1] = crate::scheduler::fire_timing_now_us();
+        }
         let component = main.component;
         let cacheable_instance_pre = dependency_components.is_empty()
             && python_runtime.is_none()
@@ -154,6 +165,9 @@ impl Linker {
         )
         .await?;
         let mut store = Store::new(&engine, process_ctx);
+        if timing {
+            stamps[2] = crate::scheduler::fire_timing_now_us();
+        }
 
         // 5. Create and configure linker
         let mut linker = WasmLinker::<ProcessCtx>::new(&engine);
@@ -228,11 +242,15 @@ impl Linker {
         }
 
         // 7. Instantiate the main component
+        let mut pre_hit = false;
         let instance = if cacheable_instance_pre {
             let cache_key = (program_name.clone(), main.generation);
             let cached = instance_pre_cache.lock().unwrap().get(&cache_key).cloned();
             let pre = match cached {
-                Some(pre) => pre,
+                Some(pre) => {
+                    pre_hit = true;
+                    pre
+                }
                 None => {
                     // Built OUTSIDE the lock (pre-linking is CPU work);
                     // concurrent misses build twice and last-insert wins —
@@ -257,6 +275,20 @@ impl Linker {
                 .await
                 .map_err(|e| anyhow!("Instantiation error: {e}"))?
         };
+        if let Some(t0) = stamp_t0 {
+            stamps[3] = crate::scheduler::fire_timing_now_us();
+            crate::scheduler::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "runtime",
+                "event": "instantiate_breakdown",
+                "process_id": process_id,
+                "pre_hit": pre_hit,
+                "get_component_us": stamps[0].saturating_sub(t0),
+                "resolve_deps_us": stamps[1].saturating_sub(stamps[0]),
+                "ctx_store_us": stamps[2].saturating_sub(stamps[1]),
+                "instantiate_us": stamps[3].saturating_sub(stamps[2]),
+            }));
+        }
 
         Ok((store, instance))
     }

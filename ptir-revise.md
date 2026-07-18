@@ -3546,3 +3546,57 @@ Consequences for the gate arithmetic:
   needs BOTH N3 (steady above the band) and N6 (ramp absorption);
   either alone caps below 36.6k — confirming the operator's
   arithmetic from followup-3/4.
+
+### Iteration 78 — N3 increment 1 (machinery front fold): built, gated green, INERT by architecture — REVERTED
+
+The operator-ratified fold ([pull_validate + compose_fixed_decode] join
+the front of the forward capture; ruling A + corrections C1/C2) was
+implemented in full and passed every correctness gate:
+
+- c1 bitwise `b3335f87f7c5dcad` on BOTH shapes; full 256-shape clean
+  (256/256, exact 32,768 tokens, ZERO chain-kill FAIL-STOPs, zero CUDA
+  errors); untracked_ready 0 everywhere.
+- C1 landed stronger than specified: the forward capture contains
+  library-internal ALLOCATION NODES, and CUDA caps such a graph at ONE
+  live instantiation (verified by bisect: the 801 instantiate failure
+  reproduced with zero front nodes and vanished single-exec). So each
+  staging slot gets its OWN capture; source graphs are destroyed after
+  the one-time bake (execs are self-contained; nothing updates per
+  replay). FoldSlotArena: kUploadStagingDepth device slots, all buffers
+  pre-allocated at maxima, no grow() path exists — the
+  grow-vs-captured-graphs safety clause held by construction.
+- C2 structural: one compose function ever captured; envelope waves
+  zero the slot header (in-graph no-op); no function mutation path.
+
+**A/B (BH vs BC, 3 instrumented pairs): wash** — 26,902/26,521/26,320
+vs 26,456/27,691/26,452 (1/3, median +0.2%); steady density-confounded;
+demotions absolute 135/140/143 vs 131/122/131. The wash was then
+EXPLAINED, not accepted: a one-shot deferral probe showed the fold
+NEVER ENGAGED. Every envelope-geometry pass carries a SYNTHESIZED
+prologue stage (`auto_geometry` → `geometry.trace()`: the klen/page
+bookkeeping, compiled into the per-program fused prologue kernel,
+pass_commit-gated). The deferral predicate (prologue empty) is
+structurally false on the entire production path — the fifth
+architecture-evolution collision against the iteration-51 design
+(auto-geometry postdates it).
+
+Activation options put to the operator: (a) fold the prologue —
+forbidden (program identity in the graph key); (b) move geometry
+maintenance into the compose machinery (the elegant completion: the
+template already reads and validates the same state; the synthesized
+per-program prologue kernel would disappear entirely); (c) split
+pass_commit init — rejected (hidden invariant, weakens retry
+semantics). **Operator ruling: (b) is not worth the complexity for the
+benefit. The fold arc is closed.** Implementation preserved at commit
+`667f2c84b`, reverted at `f184ede3d` (the arena/iteration-61 pattern);
+BC remains the installed default. Task #31's graph-fold scope is
+REFUTED-BY-ARCHITECTURE end to end (epilogue: forbidden pattern;
+pull+compose: no legal activation without (b)).
+
+Remaining steady levers, unblocked and next: the argmax two-stage
+emission (~19µs/wave, design ground-truthed in iteration 51; bump
+kCudaGeneratedEmitterVersion) and the settle_prep split (~0.3ms host
+prep off the critical path). Gate arithmetic unchanged: steady
+34.4–35.8k needs ~38.5k for gate-1 at ratio 0.95; N6 (membership =
+dispatch span) remains the ramp collector, implementable now on this
+engine since N3's shape is settled.
