@@ -1,0 +1,558 @@
+{
+  "schema": 1,
+  "status": "partial: actor observer void; E-A3 and E-A4 stopped at n=1",
+  "provenance": {
+    "predictions_commit": "80761283",
+    "diagnostic_source_commit": "afc9e108",
+    "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+    "source_clean_before_arms": true,
+    "shape": "Qwen3-0.6B, RTX 4090, c0/256 + 2 warmup, 128 output tokens, depth2, workers16, prewarm64"
+  },
+  "perturbation_gate": {
+    "off": {
+      "name": "control-r1",
+      "whole_tok_per_s": 26724.94869475322,
+      "steady_tok_per_s": 40638.34781151782,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 0.4805194805194805,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 441,
+      "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "launch_connections": 1,
+      "spreads_ms": {
+        "client_send": 2.3943739929199217,
+        "engine_receipt": 16.612,
+        "process_task_start": 78.836,
+        "prewarm_admitted": 239.082,
+        "instantiated": 283.489,
+        "guest_main": 283.488,
+        "execution_admitted": 283.475,
+        "first_prep_complete": 298.82,
+        "first_ready": 298.85
+      },
+      "waterfall_added_ms": {
+        "inherited_client_send": 2.3943739929199217,
+        "client_send_to_engine_receipt": 14.217626007080076,
+        "engine_receipt_to_process_task_start": 62.224000000000004,
+        "process_task_start_to_prewarm_admitted": 160.24599999999998,
+        "prewarm_admitted_to_instantiated": 44.40699999999998,
+        "instantiated_to_guest_main": -0.0009999999999763531,
+        "guest_main_to_execution_admitted": -0.012999999999976808,
+        "execution_admitted_to_first_prep_complete": 15.34499999999997,
+        "first_prep_complete_to_first_ready": 0.03000000000002956,
+        "residual": 0.0
+      },
+      "waterfall_residual_ms": 0.0,
+      "session_distributions_ms": null,
+      "session_sum_handle_occupancy_ms": null,
+      "program_installed_at_window_start": null,
+      "measured_launches_by_client_id": {},
+      "process_spawn_to_first_poll_ms": null,
+      "linker_spawn_to_first_poll_ms": null,
+      "singleton_hop_total_ms": null,
+      "queue_growth_csv": "profiling-artifacts/n10/derived/control-r1.queue-growth.csv",
+      "waterfall_csv": "profiling-artifacts/n10/derived/control-r1.waterfall.csv"
+    },
+    "on": {
+      "name": "baseline-r1",
+      "whole_tok_per_s": 27132.018317258196,
+      "steady_tok_per_s": 39419.176087611995,
+      "steady_missing_per_wave": 1.631578947368421,
+      "steady_deferred_per_wave": 0.4342105263157895,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 348,
+      "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "launch_connections": 1,
+      "spreads_ms": {
+        "client_send": 2.284695999145508,
+        "engine_receipt": 36.692,
+        "process_task_start": 188.015,
+        "prewarm_admitted": 188.015,
+        "instantiated": 254.626,
+        "guest_main": 254.628,
+        "execution_admitted": 254.624,
+        "first_prep_complete": 271.075,
+        "first_ready": 274.855
+      },
+      "waterfall_added_ms": {
+        "inherited_client_send": 2.284695999145508,
+        "client_send_to_engine_receipt": 34.407304000854495,
+        "engine_receipt_to_process_task_start": 151.32299999999998,
+        "process_task_start_to_prewarm_admitted": 0.0,
+        "prewarm_admitted_to_instantiated": 66.61100000000002,
+        "instantiated_to_guest_main": 0.001999999999981128,
+        "guest_main_to_execution_admitted": -0.003999999999990678,
+        "execution_admitted_to_first_prep_complete": 16.450999999999993,
+        "first_prep_complete_to_first_ready": 3.7800000000000296,
+        "residual": 0.0
+      },
+      "waterfall_residual_ms": 0.0,
+      "session_distributions_ms": {
+        "mailbox_wait": {
+          "p50": 0.375,
+          "p90": 1.5445,
+          "p99": 1.6378
+        },
+        "handle_occupancy": {
+          "p50": 0.004,
+          "p90": 0.007,
+          "p99": 0.02314999999999992
+        },
+        "parse": {
+          "p50": 0.0,
+          "p90": 0.001,
+          "p99": 0.009349999999999966
+        },
+        "installed_guard": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p99": 0.001
+        },
+        "spawn": {
+          "p50": 0.003,
+          "p90": 0.005,
+          "p99": 0.012449999999999989
+        },
+        "respond": {
+          "p50": 0.0,
+          "p90": 0.0,
+          "p99": 0.001
+        }
+      },
+      "session_sum_handle_occupancy_ms": 1.407,
+      "program_installed_at_window_start": true,
+      "measured_launches_by_client_id": {
+        "1": 256
+      },
+      "process_spawn_to_first_poll_ms": {
+        "p50": 1.1185,
+        "p90": 80.475,
+        "p99": 128.85945
+      },
+      "linker_spawn_to_first_poll_ms": {
+        "p50": 0.001,
+        "p90": 0.003,
+        "p99": 13.898399999999999
+      },
+      "singleton_hop_total_ms": {
+        "p50": 13.105,
+        "p90": 81.6965,
+        "p99": 203.98294999999996
+      },
+      "queue_growth_csv": "profiling-artifacts/n10/derived/baseline-r1.queue-growth.csv",
+      "waterfall_csv": "profiling-artifacts/n10/derived/baseline-r1.waterfall.csv"
+    },
+    "delta_fraction": {
+      "whole_tok_per_s": 0.015231820541713237,
+      "steady_tok_per_s": -0.030000523878588536
+    },
+    "threshold_fraction": 0.005,
+    "passed": false,
+    "actor_measurements_admissible": false
+  },
+  "runs": {
+    "control": [
+      {
+        "name": "control-r1",
+        "whole_tok_per_s": 26724.94869475322,
+        "steady_tok_per_s": 40638.34781151782,
+        "steady_missing_per_wave": 0.0,
+        "steady_deferred_per_wave": 0.4805194805194805,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 441,
+        "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+        "first_request_sha256_prefix": "66fdcecbbed100f1",
+        "launch_connections": 1,
+        "spreads_ms": {
+          "client_send": 2.3943739929199217,
+          "engine_receipt": 16.612,
+          "process_task_start": 78.836,
+          "prewarm_admitted": 239.082,
+          "instantiated": 283.489,
+          "guest_main": 283.488,
+          "execution_admitted": 283.475,
+          "first_prep_complete": 298.82,
+          "first_ready": 298.85
+        },
+        "waterfall_added_ms": {
+          "inherited_client_send": 2.3943739929199217,
+          "client_send_to_engine_receipt": 14.217626007080076,
+          "engine_receipt_to_process_task_start": 62.224000000000004,
+          "process_task_start_to_prewarm_admitted": 160.24599999999998,
+          "prewarm_admitted_to_instantiated": 44.40699999999998,
+          "instantiated_to_guest_main": -0.0009999999999763531,
+          "guest_main_to_execution_admitted": -0.012999999999976808,
+          "execution_admitted_to_first_prep_complete": 15.34499999999997,
+          "first_prep_complete_to_first_ready": 0.03000000000002956,
+          "residual": 0.0
+        },
+        "waterfall_residual_ms": 0.0,
+        "session_distributions_ms": null,
+        "session_sum_handle_occupancy_ms": null,
+        "program_installed_at_window_start": null,
+        "measured_launches_by_client_id": {},
+        "process_spawn_to_first_poll_ms": null,
+        "linker_spawn_to_first_poll_ms": null,
+        "singleton_hop_total_ms": null,
+        "queue_growth_csv": "profiling-artifacts/n10/derived/control-r1.queue-growth.csv",
+        "waterfall_csv": "profiling-artifacts/n10/derived/control-r1.waterfall.csv"
+      },
+      {
+        "name": "control-r2",
+        "whole_tok_per_s": 27153.79890227154,
+        "steady_tok_per_s": 38669.80059126286,
+        "steady_missing_per_wave": 2.0,
+        "steady_deferred_per_wave": 1.7972972972972974,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 356,
+        "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+        "first_request_sha256_prefix": "66fdcecbbed100f1",
+        "launch_connections": 1,
+        "spreads_ms": {
+          "client_send": 2.577769012451172,
+          "engine_receipt": 156.542,
+          "process_task_start": 210.934,
+          "prewarm_admitted": 210.933,
+          "instantiated": 258.295,
+          "guest_main": 258.293,
+          "execution_admitted": 258.279,
+          "first_prep_complete": 268.405,
+          "first_ready": 268.416
+        },
+        "waterfall_added_ms": {
+          "inherited_client_send": 2.577769012451172,
+          "client_send_to_engine_receipt": 153.96423098754883,
+          "engine_receipt_to_process_task_start": 54.391999999999996,
+          "process_task_start_to_prewarm_admitted": -0.0010000000000047748,
+          "prewarm_admitted_to_instantiated": 47.36200000000002,
+          "instantiated_to_guest_main": -0.0020000000000095497,
+          "guest_main_to_execution_admitted": -0.014000000000010004,
+          "execution_admitted_to_first_prep_complete": 10.125999999999976,
+          "first_prep_complete_to_first_ready": 0.011000000000024102,
+          "residual": 0.0
+        },
+        "waterfall_residual_ms": 0.0,
+        "session_distributions_ms": null,
+        "session_sum_handle_occupancy_ms": null,
+        "program_installed_at_window_start": null,
+        "measured_launches_by_client_id": {},
+        "process_spawn_to_first_poll_ms": null,
+        "linker_spawn_to_first_poll_ms": null,
+        "singleton_hop_total_ms": null,
+        "queue_growth_csv": "profiling-artifacts/n10/derived/control-r2.queue-growth.csv",
+        "waterfall_csv": "profiling-artifacts/n10/derived/control-r2.waterfall.csv"
+      },
+      {
+        "name": "control-r3",
+        "whole_tok_per_s": 25594.96345100566,
+        "steady_tok_per_s": 34092.900611199024,
+        "steady_missing_per_wave": 31.788235294117648,
+        "steady_deferred_per_wave": 12.611764705882353,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 458,
+        "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+        "first_request_sha256_prefix": "66fdcecbbed100f1",
+        "launch_connections": 1,
+        "spreads_ms": {
+          "client_send": 2.271233993530273,
+          "engine_receipt": 13.864,
+          "process_task_start": 13.858,
+          "prewarm_admitted": 214.913,
+          "instantiated": 226.203,
+          "guest_main": 226.205,
+          "execution_admitted": 226.218,
+          "first_prep_complete": 245.408,
+          "first_ready": 246.004
+        },
+        "waterfall_added_ms": {
+          "inherited_client_send": 2.271233993530273,
+          "client_send_to_engine_receipt": 11.592766006469727,
+          "engine_receipt_to_process_task_start": -0.006000000000000227,
+          "process_task_start_to_prewarm_admitted": 201.055,
+          "prewarm_admitted_to_instantiated": 11.289999999999992,
+          "instantiated_to_guest_main": 0.0020000000000095497,
+          "guest_main_to_execution_admitted": 0.012999999999976808,
+          "execution_admitted_to_first_prep_complete": 19.189999999999998,
+          "first_prep_complete_to_first_ready": 0.5960000000000036,
+          "residual": 0.0
+        },
+        "waterfall_residual_ms": 0.0,
+        "session_distributions_ms": null,
+        "session_sum_handle_occupancy_ms": null,
+        "program_installed_at_window_start": null,
+        "measured_launches_by_client_id": {},
+        "process_spawn_to_first_poll_ms": null,
+        "linker_spawn_to_first_poll_ms": null,
+        "singleton_hop_total_ms": null,
+        "queue_growth_csv": "profiling-artifacts/n10/derived/control-r3.queue-growth.csv",
+        "waterfall_csv": "profiling-artifacts/n10/derived/control-r3.waterfall.csv"
+      }
+    ],
+    "sharded": [
+      {
+        "name": "sharded-r1",
+        "whole_tok_per_s": 26013.501577447933,
+        "steady_tok_per_s": 34253.46555520431,
+        "steady_missing_per_wave": 27.0,
+        "steady_deferred_per_wave": 13.268292682926829,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 619,
+        "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+        "first_request_sha256_prefix": "66fdcecbbed100f1",
+        "launch_connections": 8,
+        "spreads_ms": {
+          "client_send": 6.303276992797851,
+          "engine_receipt": 84.874,
+          "process_task_start": 97.976,
+          "prewarm_admitted": 188.221,
+          "instantiated": 210.677,
+          "guest_main": 210.68,
+          "execution_admitted": 210.673,
+          "first_prep_complete": 238.259,
+          "first_ready": 238.581
+        },
+        "waterfall_added_ms": {
+          "inherited_client_send": 6.303276992797851,
+          "client_send_to_engine_receipt": 78.57072300720215,
+          "engine_receipt_to_process_task_start": 13.102000000000004,
+          "process_task_start_to_prewarm_admitted": 90.245,
+          "prewarm_admitted_to_instantiated": 22.45599999999999,
+          "instantiated_to_guest_main": 0.0030000000000143245,
+          "guest_main_to_execution_admitted": -0.007000000000005002,
+          "execution_admitted_to_first_prep_complete": 27.585999999999984,
+          "first_prep_complete_to_first_ready": 0.32200000000000273,
+          "residual": 0.0
+        },
+        "waterfall_residual_ms": 0.0,
+        "session_distributions_ms": null,
+        "session_sum_handle_occupancy_ms": null,
+        "program_installed_at_window_start": null,
+        "measured_launches_by_client_id": {},
+        "process_spawn_to_first_poll_ms": null,
+        "linker_spawn_to_first_poll_ms": null,
+        "singleton_hop_total_ms": null,
+        "queue_growth_csv": "profiling-artifacts/n10/derived/sharded-r1.queue-growth.csv",
+        "waterfall_csv": "profiling-artifacts/n10/derived/sharded-r1.waterfall.csv"
+      }
+    ],
+    "birth6": [
+      {
+        "name": "birth6-r1",
+        "whole_tok_per_s": 26295.080227004502,
+        "steady_tok_per_s": 36586.25626372384,
+        "steady_missing_per_wave": 24.296296296296298,
+        "steady_deferred_per_wave": 6.395061728395062,
+        "steady_depth_capped_per_wave": 0.0,
+        "absolute_demotions": 726,
+        "embedded_engine_sha256": "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050",
+        "first_request_sha256_prefix": "66fdcecbbed100f1",
+        "launch_connections": 1,
+        "spreads_ms": {
+          "client_send": 7.642837997436524,
+          "engine_receipt": 7.572,
+          "process_task_start": 17.166,
+          "prewarm_admitted": 157.641,
+          "instantiated": 231.73,
+          "guest_main": 231.73,
+          "execution_admitted": 231.711,
+          "first_prep_complete": 249.762,
+          "first_ready": 250.041
+        },
+        "waterfall_added_ms": {
+          "inherited_client_send": 7.642837997436524,
+          "client_send_to_engine_receipt": -0.07083799743652364,
+          "engine_receipt_to_process_task_start": 9.594000000000001,
+          "process_task_start_to_prewarm_admitted": 140.475,
+          "prewarm_admitted_to_instantiated": 74.089,
+          "instantiated_to_guest_main": 0.0,
+          "guest_main_to_execution_admitted": -0.018999999999977035,
+          "execution_admitted_to_first_prep_complete": 18.050999999999988,
+          "first_prep_complete_to_first_ready": 0.27899999999999636,
+          "residual": 0.0
+        },
+        "waterfall_residual_ms": 0.0,
+        "session_distributions_ms": null,
+        "session_sum_handle_occupancy_ms": null,
+        "program_installed_at_window_start": null,
+        "measured_launches_by_client_id": {},
+        "process_spawn_to_first_poll_ms": null,
+        "linker_spawn_to_first_poll_ms": null,
+        "singleton_hop_total_ms": null,
+        "queue_growth_csv": "profiling-artifacts/n10/derived/birth6-r1.queue-growth.csv",
+        "waterfall_csv": "profiling-artifacts/n10/derived/birth6-r1.waterfall.csv"
+      }
+    ]
+  },
+  "arms": {
+    "control": {
+      "whole_tok_per_s": 26724.94869475322,
+      "steady_tok_per_s": 38669.80059126286,
+      "steady_missing_per_wave": 2.0,
+      "steady_deferred_per_wave": 1.7972972972972974,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 441.0,
+      "conserving_headline_run": "control-r2",
+      "spreads_ms": {
+        "client_send": 2.577769012451172,
+        "engine_receipt": 156.542,
+        "process_task_start": 210.934,
+        "prewarm_admitted": 210.933,
+        "instantiated": 258.295,
+        "guest_main": 258.293,
+        "execution_admitted": 258.279,
+        "first_prep_complete": 268.405,
+        "first_ready": 268.416
+      },
+      "waterfall_added_ms": {
+        "inherited_client_send": 2.577769012451172,
+        "client_send_to_engine_receipt": 153.96423098754883,
+        "engine_receipt_to_process_task_start": 54.391999999999996,
+        "process_task_start_to_prewarm_admitted": -0.0010000000000047748,
+        "prewarm_admitted_to_instantiated": 47.36200000000002,
+        "instantiated_to_guest_main": -0.0020000000000095497,
+        "guest_main_to_execution_admitted": -0.014000000000010004,
+        "execution_admitted_to_first_prep_complete": 10.125999999999976,
+        "first_prep_complete_to_first_ready": 0.011000000000024102,
+        "residual": 0.0
+      },
+      "embedded_engine_sha256es": [
+        "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050"
+      ],
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "launch_connections": [
+        1
+      ],
+      "max_abs_waterfall_residual_ms": 0.0
+    },
+    "sharded_stopped_n1": {
+      "whole_tok_per_s": 26013.501577447933,
+      "steady_tok_per_s": 34253.46555520431,
+      "steady_missing_per_wave": 27.0,
+      "steady_deferred_per_wave": 13.268292682926829,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 619.0,
+      "conserving_headline_run": "sharded-r1",
+      "spreads_ms": {
+        "client_send": 6.303276992797851,
+        "engine_receipt": 84.874,
+        "process_task_start": 97.976,
+        "prewarm_admitted": 188.221,
+        "instantiated": 210.677,
+        "guest_main": 210.68,
+        "execution_admitted": 210.673,
+        "first_prep_complete": 238.259,
+        "first_ready": 238.581
+      },
+      "waterfall_added_ms": {
+        "inherited_client_send": 6.303276992797851,
+        "client_send_to_engine_receipt": 78.57072300720215,
+        "engine_receipt_to_process_task_start": 13.102000000000004,
+        "process_task_start_to_prewarm_admitted": 90.245,
+        "prewarm_admitted_to_instantiated": 22.45599999999999,
+        "instantiated_to_guest_main": 0.0030000000000143245,
+        "guest_main_to_execution_admitted": -0.007000000000005002,
+        "execution_admitted_to_first_prep_complete": 27.585999999999984,
+        "first_prep_complete_to_first_ready": 0.32200000000000273,
+        "residual": 0.0
+      },
+      "embedded_engine_sha256es": [
+        "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050"
+      ],
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "launch_connections": [
+        8
+      ],
+      "max_abs_waterfall_residual_ms": 0.0
+    },
+    "birth6_stopped_n1": {
+      "whole_tok_per_s": 26295.080227004502,
+      "steady_tok_per_s": 36586.25626372384,
+      "steady_missing_per_wave": 24.296296296296298,
+      "steady_deferred_per_wave": 6.395061728395062,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 726.0,
+      "conserving_headline_run": "birth6-r1",
+      "spreads_ms": {
+        "client_send": 7.642837997436524,
+        "engine_receipt": 7.572,
+        "process_task_start": 17.166,
+        "prewarm_admitted": 157.641,
+        "instantiated": 231.73,
+        "guest_main": 231.73,
+        "execution_admitted": 231.711,
+        "first_prep_complete": 249.762,
+        "first_ready": 250.041
+      },
+      "waterfall_added_ms": {
+        "inherited_client_send": 7.642837997436524,
+        "client_send_to_engine_receipt": -0.07083799743652364,
+        "engine_receipt_to_process_task_start": 9.594000000000001,
+        "process_task_start_to_prewarm_admitted": 140.475,
+        "prewarm_admitted_to_instantiated": 74.089,
+        "instantiated_to_guest_main": 0.0,
+        "guest_main_to_execution_admitted": -0.018999999999977035,
+        "execution_admitted_to_first_prep_complete": 18.050999999999988,
+        "first_prep_complete_to_first_ready": 0.27899999999999636,
+        "residual": 0.0
+      },
+      "embedded_engine_sha256es": [
+        "507949b06560c8cd9fcf69476b63129c1f13928d8ae0caf9fd921a9a0a7d7050"
+      ],
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "launch_connections": [
+        1
+      ],
+      "max_abs_waterfall_residual_ms": 0.0
+    }
+  },
+  "verdicts": {
+    "H1": {
+      "verdict": "VOID: perturbation gate failed",
+      "decision_rule_applied": false
+    },
+    "H2": {
+      "verdict": "VOID: perturbation gate failed",
+      "decision_rule_applied": false
+    },
+    "H3": {
+      "verdict": "VOID: perturbation gate failed",
+      "decision_rule_applied": false
+    },
+    "E-A3": {
+      "verdict": "STOPPED AT N=1: missing stop rule",
+      "promoted": false,
+      "missing_per_wave": 27.0,
+      "stop_threshold": 15.486486486486486,
+      "launch_to_receipt_compression": 1.9595623547136733,
+      "predicted_minimum_compression": 4.0,
+      "saved_launch_to_receipt_ms": 75.39350798034668,
+      "receipt_to_task_start_reappearance_ms": -41.28999999999999,
+      "first_ready_span_change_ms": -29.835000000000008
+    },
+    "E-A4": {
+      "verdict": "STOPPED AT N=1: missing stop rule",
+      "promoted": false,
+      "missing_per_wave": 24.296296296296298,
+      "stop_threshold": 15.486486486486486,
+      "first_ready_span_change_fraction": 0.06845717095851216,
+      "steady_change_fraction": -0.05388040009727335,
+      "missing_change": 22.296296296296298
+    }
+  },
+  "process_actor_task": {
+    "measured": false,
+    "reason": "Process actor creation uses generic service.rs; E-A2 authorized skipping rather than perturbing every service."
+  },
+  "code_notes_only": {
+    "linker_preinstantiate": "The full WasmLinker is built before an InstancePre cache hit can help; PIE_LINKER_PREINSTANTIATE defaults off. No flag arm was run.",
+    "program_install": "Install is inline in ProgramService. All measured Session rows must report installed_before_launch=true."
+  }
+}

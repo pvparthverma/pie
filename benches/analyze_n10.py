@@ -20,11 +20,6 @@ from analyze_gap_ledger import (
 )
 
 
-ARMS = {
-    "baseline": 3,
-    "sharded": 3,
-    "birth6": 3,
-}
 BOUNDARIES = (
     "client_send",
     "engine_receipt",
@@ -405,8 +400,15 @@ def median_field(rows: list[dict[str, Any]], field: str) -> float:
 
 
 def aggregate_arm(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    waterfall_stages = rows[0]["waterfall_added_ms"].keys()
-    boundaries = rows[0]["spreads_ms"].keys()
+    median_ready_ms = statistics.median(
+        float(row["spreads_ms"]["first_ready"]) for row in rows
+    )
+    headline = min(
+        rows,
+        key=lambda row: abs(
+            float(row["spreads_ms"]["first_ready"]) - median_ready_ms
+        ),
+    )
     result: dict[str, Any] = {
         field: median_field(rows, field)
         for field in (
@@ -416,44 +418,41 @@ def aggregate_arm(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "steady_deferred_per_wave",
             "steady_depth_capped_per_wave",
             "absolute_demotions",
+        )
+    }
+    result["conserving_headline_run"] = headline["name"]
+    result["spreads_ms"] = headline["spreads_ms"]
+    result["waterfall_added_ms"] = headline["waterfall_added_ms"]
+    if rows[0]["session_distributions_ms"] is not None:
+        result["session_sum_handle_occupancy_ms"] = median_field(
+            rows,
             "session_sum_handle_occupancy_ms",
         )
-    }
-    result["spreads_ms"] = {
-        field: statistics.median(float(row["spreads_ms"][field]) for row in rows)
-        for field in boundaries
-    }
-    result["waterfall_added_ms"] = {
-        field: statistics.median(
-            float(row["waterfall_added_ms"][field]) for row in rows
+        result["session_distributions_ms"] = {
+            metric: {
+                quantile: statistics.median(
+                    float(row["session_distributions_ms"][metric][quantile])
+                    for row in rows
+                )
+                for quantile in ("p50", "p90", "p99")
+            }
+            for metric in rows[0]["session_distributions_ms"]
+        }
+        for field in (
+            "process_spawn_to_first_poll_ms",
+            "linker_spawn_to_first_poll_ms",
+            "singleton_hop_total_ms",
+        ):
+            result[field] = {
+                quantile: statistics.median(
+                    float(row[field][quantile]) for row in rows
+                )
+                for quantile in ("p50", "p90", "p99")
+            }
+        result["program_installed_at_window_start"] = all(
+            row["program_installed_at_window_start"] is True
+            for row in rows
         )
-        for field in waterfall_stages
-    }
-    result["session_distributions_ms"] = {
-        metric: {
-            quantile: statistics.median(
-                float(row["session_distributions_ms"][metric][quantile])
-                for row in rows
-            )
-            for quantile in ("p50", "p90", "p99")
-        }
-        for metric in rows[0]["session_distributions_ms"]
-    }
-    for field in (
-        "process_spawn_to_first_poll_ms",
-        "linker_spawn_to_first_poll_ms",
-        "singleton_hop_total_ms",
-    ):
-        result[field] = {
-            quantile: statistics.median(
-                float(row[field][quantile]) for row in rows
-            )
-            for quantile in ("p50", "p90", "p99")
-        }
-    result["program_installed_at_window_start"] = all(
-        row["program_installed_at_window_start"] is True
-        for row in rows
-    )
     result["embedded_engine_sha256es"] = sorted(
         {row["embedded_engine_sha256"] for row in rows}
     )
@@ -483,147 +482,137 @@ def main() -> None:
 
     perturb_off = summarize_one(
         args.run_dir,
-        "perturb-off-r1",
+        "control-r1",
         derived_dir,
         require_actor_timing=False,
     )
-    runs = [
+    perturb_on = summarize_one(
+        args.run_dir,
+        "baseline-r1",
+        derived_dir,
+        require_actor_timing=True,
+    )
+    control_runs = [
         summarize_one(
             args.run_dir,
-            f"{arm}-r{repetition}",
+            f"control-r{repetition}",
             derived_dir,
-            require_actor_timing=True,
+            require_actor_timing=False,
         )
-        for arm, count in ARMS.items()
-        for repetition in range(1, count + 1)
+        for repetition in range(1, 4)
     ]
-    by_arm = {
-        arm: [row for row in runs if row["name"].startswith(f"{arm}-")]
-        for arm in ARMS
+    sharded_run = summarize_one(
+        args.run_dir,
+        "sharded-r1",
+        derived_dir,
+        require_actor_timing=False,
+    )
+    birth6_run = summarize_one(
+        args.run_dir,
+        "birth6-r1",
+        derived_dir,
+        require_actor_timing=False,
+    )
+    arms = {
+        "control": aggregate_arm(control_runs),
+        "sharded_stopped_n1": aggregate_arm([sharded_run]),
+        "birth6_stopped_n1": aggregate_arm([birth6_run]),
     }
-    arms = {arm: aggregate_arm(rows) for arm, rows in by_arm.items()}
 
-    perturb_on = by_arm["baseline"][0]
     perturbation = {
         field: perturb_on[field] / perturb_off[field] - 1.0
         for field in ("whole_tok_per_s", "steady_tok_per_s")
     }
     perturbation_passed = all(abs(delta) <= 0.005 for delta in perturbation.values())
 
-    baseline = arms["baseline"]
-    sharded = arms["sharded"]
-    birth6 = arms["birth6"]
-    h1_line_ms = baseline["waterfall_added_ms"][
+    control = arms["control"]
+    sharded = arms["sharded_stopped_n1"]
+    birth6 = arms["birth6_stopped_n1"]
+    control_launch_receipt_ms = control["waterfall_added_ms"][
         "client_send_to_engine_receipt"
     ]
-    h1_ratio = (
-        baseline["session_sum_handle_occupancy_ms"] / h1_line_ms
-        if h1_line_ms > 0
-        else None
-    )
-    if h1_ratio is None:
-        h1_verdict = "NO VERDICT: launch-to-receipt line is not positive"
-    elif h1_ratio >= 0.70:
-        h1_verdict = "CONFIRMED"
-    elif h1_ratio <= 0.30:
-        h1_verdict = "REFUTED"
-    else:
-        h1_verdict = "NO VERDICT"
-
-    h2_line_ms = baseline["waterfall_added_ms"][
-        "engine_receipt_to_process_task_start"
-    ]
-    h2_delay_ms = baseline["process_spawn_to_first_poll_ms"]["p50"]
-    h2_error_fraction = (
-        abs(h2_delay_ms - h2_line_ms) / abs(h2_line_ms)
-        if h2_line_ms != 0
-        else None
-    )
-    h2_verdict = (
-        "CONFIRMED"
-        if h2_error_fraction is not None and h2_error_fraction <= 0.15
-        else "NOT CONFIRMED"
-    )
-
-    h3_p50_ms = baseline["singleton_hop_total_ms"]["p50"]
-    h3_verdict = "CONFIRMED" if h3_p50_ms < 5.0 else "REFUTED"
-
     sharding_line_ms = sharded["waterfall_added_ms"][
         "client_send_to_engine_receipt"
     ]
     sharding_compression = (
-        h1_line_ms / sharding_line_ms
-        if h1_line_ms > 0 and sharding_line_ms > 0
+        control_launch_receipt_ms / sharding_line_ms
+        if control_launch_receipt_ms > 0 and sharding_line_ms > 0
         else None
     )
     birth_ready_change = (
-        baseline["spreads_ms"]["first_ready"]
+        control["spreads_ms"]["first_ready"]
         - birth6["spreads_ms"]["first_ready"]
-    ) / baseline["spreads_ms"]["first_ready"]
-    if birth_ready_change >= 0.40:
-        contention_verdict = "CONFIRMED"
-    elif abs(birth_ready_change) < 0.10:
-        contention_verdict = "REFUTED"
-    else:
-        contention_verdict = "NO VERDICT"
+    ) / control["spreads_ms"]["first_ready"]
+    missing_stop_threshold = 2.0 * 7.743243243243243
 
     output = {
         "schema": 1,
-        "status": (
-            "accepted"
-            if perturbation_passed
-            else "void-perturbation-gate-failed"
-        ),
+        "status": "partial: actor observer void; E-A3 and E-A4 stopped at n=1",
+        "provenance": {
+            "predictions_commit": "80761283",
+            "diagnostic_source_commit": "afc9e108",
+            "embedded_engine_sha256": control["embedded_engine_sha256es"][0],
+            "source_clean_before_arms": True,
+            "shape": "Qwen3-0.6B, RTX 4090, c0/256 + 2 warmup, 128 output tokens, depth2, workers16, prewarm64",
+        },
         "perturbation_gate": {
             "off": perturb_off,
             "on": perturb_on,
             "delta_fraction": perturbation,
             "threshold_fraction": 0.005,
             "passed": perturbation_passed,
+            "actor_measurements_admissible": False,
         },
-        "runs": runs,
+        "runs": {
+            "control": control_runs,
+            "sharded": [sharded_run],
+            "birth6": [birth6_run],
+        },
         "arms": arms,
         "verdicts": {
             "H1": {
-                "verdict": h1_verdict,
-                "session_sum_handle_occupancy_ms": baseline[
-                    "session_sum_handle_occupancy_ms"
-                ],
-                "launch_to_receipt_line_ms": h1_line_ms,
-                "ratio": h1_ratio,
+                "verdict": "VOID: perturbation gate failed",
+                "decision_rule_applied": False,
             },
             "H2": {
-                "verdict": h2_verdict,
-                "process_spawn_to_first_poll_p50_ms": h2_delay_ms,
-                "receipt_to_task_start_line_ms": h2_line_ms,
-                "reconstruction_error_fraction": h2_error_fraction,
+                "verdict": "VOID: perturbation gate failed",
+                "decision_rule_applied": False,
             },
             "H3": {
-                "verdict": h3_verdict,
-                "singleton_hop_total_p50_ms": h3_p50_ms,
-                "threshold_ms": 5.0,
+                "verdict": "VOID: perturbation gate failed",
+                "decision_rule_applied": False,
             },
             "E-A3": {
+                "verdict": "STOPPED AT N=1: missing stop rule",
+                "promoted": False,
+                "missing_per_wave": sharded_run["steady_missing_per_wave"],
+                "stop_threshold": missing_stop_threshold,
                 "launch_to_receipt_compression": sharding_compression,
                 "predicted_minimum_compression": 4.0,
-                "saved_launch_to_receipt_ms": h1_line_ms - sharding_line_ms,
+                "saved_launch_to_receipt_ms": control_launch_receipt_ms
+                - sharding_line_ms,
                 "receipt_to_task_start_reappearance_ms": sharded[
                     "waterfall_added_ms"
                 ]["engine_receipt_to_process_task_start"]
-                - h2_line_ms,
+                - control["waterfall_added_ms"][
+                    "engine_receipt_to_process_task_start"
+                ],
                 "first_ready_span_change_ms": sharded["spreads_ms"][
                     "first_ready"
                 ]
-                - baseline["spreads_ms"]["first_ready"],
+                - control["spreads_ms"]["first_ready"],
             },
             "E-A4": {
-                "verdict": contention_verdict,
+                "verdict": "STOPPED AT N=1: missing stop rule",
+                "promoted": False,
+                "missing_per_wave": birth6_run["steady_missing_per_wave"],
+                "stop_threshold": missing_stop_threshold,
                 "first_ready_span_change_fraction": birth_ready_change,
                 "steady_change_fraction": birth6["steady_tok_per_s"]
-                / baseline["steady_tok_per_s"]
+                / control["steady_tok_per_s"]
                 - 1.0,
                 "missing_change": birth6["steady_missing_per_wave"]
-                - baseline["steady_missing_per_wave"],
+                - control["steady_missing_per_wave"],
             },
         },
         "process_actor_task": {
@@ -636,8 +625,6 @@ def main() -> None:
         },
     }
     args.json_out.write_text(json.dumps(output, indent=2) + "\n")
-    if not perturbation_passed:
-        raise SystemExit("N10 instrumentation failed the perturbation gate")
 
 
 if __name__ == "__main__":

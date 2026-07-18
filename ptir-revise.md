@@ -4365,3 +4365,27 @@ Increment 1 should move device-only sequence truth to device memory and split
 `device_commit_done` from trailing host-output publication, retaining K=2,
 retry/pull_validate, dummy-run, poison, and host validation. Audit:
 `profiling-artifacts/north-star/n3-roundtrip-audit.json`.
+
+### Iteration 99 — N10 birth actors remain perturbation-blocked
+
+Predictions were committed before arms (`80761283`). The ratified N10 shape
+was depth2/workers16/prewarm64, c0/256 plus two warmups, 128 output tokens.
+Three successively cheaper Session/process/linker observers all failed the
+required +/-0.5% whole-and-steady gate. The final post-wall batched observer
+moved whole +1.52% and steady -3.00%; H1/H2/H3 timings are therefore void.
+
+The accepted existing fire ledger remained available for E-A3/E-A4.
+Eight-client launch sharding stopped at n=1 with 27.00 missing/wave; the
+six-thread dedicated birth runtime stopped at n=1 with 24.30. Both exceeded
+the 15.49 stop threshold, so no n=3 verdict was attempted.
+
+Fresh control n=3 was 26,725 whole / 38,670 steady, with first-ready spans
+298.850/268.416/246.004 ms. Control r3 itself reached 31.79 missing/wave.
+The conserving median-ready waterfall (r2) was 2.578 client onset +153.964
+launch-to-receipt +54.392 receipt-to-task +47.362 prewarm-to-instantiated
++10.126 admission-to-prep + negligibles =268.416 ms, residual zero.
+
+Strict outcome: actor attribution remains blocked; both counterfactuals are
+n=1 stop-rule observations only. No remedy or production tuning was attempted.
+Report: `ptir-n10-birth-actor-report.md`; machine result:
+`profiling-artifacts/n10/final-report.json`.

@@ -45,6 +45,14 @@ that envelope, but simultaneous task creation raised missing to 18.46/wave and
 triggered the stop rule. Combining those mechanisms requires a new design and
 operator approval.
 
+N10 did not refine the actor owner. Its Session/task/linker observer failed
+the perturbation gate after three implementations (final pair: whole +1.52%,
+steady -3.00%), so H1/H2/H3 remain unmeasured. Eight-connection sharding and
+a six-thread birth runtime each triggered the missing stop rule at n=1.
+The fresh workers16/prewarm64 control was itself unstable (26,725 whole /
+38,670 steady median; 246.0-298.9 ms ready span; one run at 31.79
+missing/wave), so no counterfactual verdict was promoted.
+
 ## Open steady lines
 
 - N3 is reopened. The fixed-path token payload is device-carried, but
