@@ -4285,3 +4285,20 @@ atomics at that cadence changed the scheduler being measured, repeating N8 A1.
 and no scheduler-core build is authorized. The 7.3 us compose line remains the
 GPU `compose_fixed_decode` Nsight duration, not host scheduler cost. Report:
 `profiling-artifacts/scheduler-cost/final-report.json`.
+
+### Iteration 96 — WavePlan unification design only
+
+`ptir-waveplan-delta.md` specifies one immutable `WavePlan` shared by wait-all
+decision and dispatch. A single pass records lifecycle skips, preparation/copy
+barriers, stale/cancelled drops, exact selected launches, grouping/capacity,
+and candidate/deferred/submitted pipeline sets. Dispatch consumes recorded
+queue sequence IDs and does not re-run eligibility.
+
+A scheduler-owned `queue_epoch` fail-stops stale plans. Wait decisions
+recompose only on epoch change, depth change, or the quorum deadline; the
+200 us poll remains a hang backstop. Single-owner correctness, wait-all,
+driver serialization, retry, cancellation, and target-epoch rules remain.
+Dense bitset lane state is a separate future step.
+
+Per the run order, this is design only. C1 produced no accepted materiality
+number, so no scheduler-core implementation is authorized.
