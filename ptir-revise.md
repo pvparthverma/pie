@@ -3768,3 +3768,69 @@ short-wave transition (steady) + N6's barrier absorption of late entry
 
 Machine-readable accepted ledger:
 `profiling-artifacts/n7-gap-ledger/production-headline-20260718T0241Z/ledger/final-ledger.json`.
+
+### Operator verdict + Iteration 81 — ledger RATIFIED; N3 requires device-feedback pre-enqueue
+
+Operator ratified N7 pending two reconciliations and amended the N3 order.
+The receipt line correction is recorded: campaign→engine receipt survived
+engine-side remeasurement (5.95→6.06 lane-s) and is real client launch
+serialization/onset, not instrumentation. Operator-owned size is ~630 token
+equivalents; deferred, no action now. Strategic gate note: closing the
+measured 6.5k gap reaches vLLM parity, not 36.6k; the gate additionally
+requires Pie steady to exceed vLLM steady. Forward-only physics permits it.
+
+**Reconciliation 1 — CLOSED.** The claimed 210.43 / 5.477 ms = 38.4k used
+active-pipeline potential as if every active row dispatched. Full-window
+totals for the headline median steady run:
+
+| quantity | total |
+|---|---:|
+| window | 505.381 ms |
+| waves | 92 |
+| dispatched token rows | 16,848 |
+| rows/wave | 183.13 |
+| rows/window | **33,337 tok/s exactly** |
+
+Device window totals: forward 437.844 ms; exposed idle 43.180; epilogue
+11.031; settle/publish 8.002; pull 1.841; compose 0.674; other 0.678;
+residual 2.131 ms (**0.42%**).
+
+One final eligibility-stamped run independently reads 33,446 tok/s (+0.33%
+from headline): full steady width is exactly 256; per wave **46.19 missing
+(18.04%) + 29.44 composer-deferred (11.50%) + 0 depth-capped + 180.37
+dispatched = 256**, zero residual. The apparent 15% was not missing time; it
+was missing/ineligible work. This is the largest unowned ledger line.
+
+Transition-idle distribution over the production steady capture: total
+47.846 ms / 559.994 ms = **8.544%**; p50 **84.9 µs**, p90 **1,645.0 µs**,
+p99 **3,934.7 µs**, mean 473.7 µs. The mean is tail-dominated.
+
+**Reconciliation 2 — CLOSED; build-shape decision is branch (2).** Existing
+stamps prove **90.67% of next waves have already returned from driver launch
+before the prior wave settles**, with 4.794 ms median pre-enqueue lead.
+Only 9.33% are late; their mean contribution over all waves is 221.6 µs.
+Therefore pull+compose/launch collapse cannot own the full 473.7 µs.
+
+Host service: CUDA callback→scheduler observation mean 463.6 µs (p50 90,
+p90 1,351, p99 4,863); observation→retire mean 428.1 (p50 397); quorum
+decision only 13.4 µs mean; positive retire→next-dispatch tail ~35 µs;
+prep ~0. These host stages largely overlap while depth-3 remains filled.
+Exclusive exposed-idle bounds:
+
+- late host replenishment/launch path: **≤221.6 µs/wave**, prize ≤1,406 tok/s;
+- already-pre-enqueued dependency wait: **≥252.1 µs/wave**, prize ~1,609 tok/s;
+- total transition upper bound unchanged: 3,114 tok/s.
+
+The dependency half is material and larger. N3 therefore needs the explicit
+design delta before code: graph work pre-enqueued with device-side token
+feedback filling per-slot arenas. The fold/short dispatch path alone cannot
+collect the ledger line.
+
+N3 battery additions are ratified into the report: absolute missing-at-fire
+**46.19/wave**, deferred 29.44, depth-capped 0, plus absolute demotions.
+If missing rises materially when the wave shortens, stop and flag the
+readiness-replenishment ruling candidate. N6 remains next; 58.4 ms drain
+excess and argmax remain deferred.
+
+Machine record:
+`profiling-artifacts/n7-gap-ledger/reconciliation-final/reconciliations.json`.

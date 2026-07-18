@@ -450,6 +450,13 @@ impl WaitAllPolicy {
         self.active.len()
     }
 
+    pub fn depth_capped_pipelines(&self) -> usize {
+        self.active
+            .values()
+            .filter(|state| state.in_flight >= configured_max_in_flight())
+            .count()
+    }
+
     /// The pipeline's current identity generation. Bumped by every
     /// [`Self::on_pipeline_leave`]; a request stamped with an older
     /// generation belongs to a pipeline that has since left, and its

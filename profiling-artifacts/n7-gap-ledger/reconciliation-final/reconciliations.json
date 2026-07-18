@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "status": "accepted",
+  "reconciliation_1": {
+    "headline_median_steady_window": {
+      "duration_s": 0.5053808116004801,
+      "waves": 92,
+      "token_rows": 16848,
+      "mean_rows_per_wave": 183.1304347826087,
+      "throughput_tok_per_s": 33337.23721453614
+    },
+    "window_device_totals_s": {
+      "forward_graph": 0.4378442781014851,
+      "exposed_idle": 0.0431798881936978,
+      "epilogue": 0.011031042964786894,
+      "settle_publish": 0.008001798842260308,
+      "pull_validate": 0.0018414635203907175,
+      "compose": 0.0006737305108257091,
+      "readiness_other": 0.0006778828009768996,
+      "residual": 0.002130726666056626,
+      "residual_fraction": 0.004216081452140756
+    },
+    "eligibility_instrumented_cross_check": {
+      "duration_s": 0.5123160048009594,
+      "waves": 95,
+      "token_rows": 17135,
+      "throughput_tok_per_s": 33446.154013199615,
+      "difference_from_headline_fraction": 0.003267121326298472,
+      "active_per_wave": 256.0,
+      "missing_per_wave": 46.189473684210526,
+      "deferred_per_wave": 29.442105263157895,
+      "depth_capped_per_wave": 0.0,
+      "dispatched_per_wave": 180.3684210526316,
+      "active_accounting_residual": 0.0
+    },
+    "verdict": "The apparent 210.43/5.477ms mismatch was active-pipeline potential divided by time. Full-width steady has 256 active rows, but 46.19 are quorum-missing and 29.44 composer-deferred, leaving 180.37 dispatched. There is no missing time."
+  },
+  "transition_idle": {
+    "total_profiled_us": 47846.046,
+    "profiled_graph_start_span_us": 559993.89,
+    "total_share": 0.08544030007184543,
+    "p50_us": 84.896,
+    "p90_us": 1644.969,
+    "p99_us": 3934.747,
+    "mean_us": 473.7232277227723
+  },
+  "reconciliation_2": {
+    "preenqueue": {
+      "next_launch_returned_before_previous_settlement_fraction": 0.9067164179104478,
+      "median_lead_us": 4794.0,
+      "late_launch_fraction": 0.09328358208955224,
+      "late_launch_contribution_mean_us_per_wave": 221.61194029850745
+    },
+    "host_service_distributions_us": {
+      "callback_to_scheduler_observation": {
+        "mean": 463.5559701492537,
+        "p50": 90.0,
+        "p90": 1351.0,
+        "p99": 4863.0
+      },
+      "scheduler_observation_to_retire": {
+        "mean": 428.0559701492537,
+        "p50": 397.0,
+        "p90": 742.0,
+        "p99": 1434.0
+      },
+      "quorum_decide": {
+        "mean": 13.378947368421052,
+        "p50": 13.0,
+        "p90": 26.0,
+        "p99": 38.0
+      },
+      "positive_retire_to_next_dispatch_tail_mean": 35.0,
+      "prep_work_equivalent_us_per_wave": 0.0
+    },
+    "exclusive_exposed_idle_mean_us": {
+      "late_host_replenishment_and_launch_path_upper_bound": 221.61194029850745,
+      "preenqueued_dependency_wait_lower_bound": 252.11128742426485,
+      "sum": 473.7232277227723
+    },
+    "corrected_prize_upper_bounds_tok_per_s": {
+      "fold_and_short_dispatch_host_half": 1405.6614695969379,
+      "device_feedback_dependency_half": 1608.4493985689346,
+      "entire_transition": 3114.4424485356376
+    },
+    "verdict": "Dependency wait is material and slightly larger than the late host path. Because 90.7% of next waves are already submitted before prior settlement, launch collapse alone cannot collect the transition line. N3 requires the pre-enqueue/device-side token-feedback design delta."
+  },
+  "n3_battery_additions": {
+    "absolute_missing_per_wave": 46.189473684210526,
+    "absolute_deferred_per_wave": 29.442105263157895,
+    "absolute_depth_capped_per_wave": 0.0,
+    "straggler_demotions": "retain existing absolute counters",
+    "fail_condition": "Stop if missing-at-fire rises materially after shortening the wave."
+  },
+  "perturbation": {
+    "engine_sha256": "5ebb4cbb3ff8a13c82068a25bf7417a00254c9e327511df4d93619f5f3bdbdc3",
+    "offline_tok_per_s": 26193.87866756482,
+    "timed_tok_per_s": 25584.209505795734,
+    "delta_fraction": -0.023275253333292056,
+    "assessment": "Within the established Pie run spread; the added records are used only for reconciliation counts, not headline rate."
+  }
+}

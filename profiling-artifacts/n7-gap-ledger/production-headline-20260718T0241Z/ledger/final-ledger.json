@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "status": "accepted-production-shape",
+  "status": "ratified-and-reconciled",
   "shape": {
     "requests": 256,
     "concurrency": 0,
@@ -113,6 +113,7 @@
   "provenance": {
     "comparison": "../comparison.json",
     "coarse_ledger": "gap-ledger.json",
-    "device_slices": "../../nsys-production/device-slices.json"
+    "device_slices": "../../nsys-production/device-slices.json",
+    "reconciliations": "../../reconciliation-final/reconciliations.json"
   }
 }

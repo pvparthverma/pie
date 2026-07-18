@@ -189,6 +189,12 @@ struct WaveTimingState {
     batch_built_us: u64,
     driver_started_us: u64,
     launch_returned_us: u64,
+    decision_us: u64,
+    active_pipelines: usize,
+    missing_pipelines: usize,
+    candidate_count: usize,
+    deferred_pipelines: usize,
+    depth_capped_pipelines: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -3197,7 +3203,16 @@ impl BatchScheduler {
                             limits,
                             page_size,
                         );
+                    let mut decision_us = 0u64;
+                    let mut decision_active = policy.active_pipelines();
+                    let mut decision_missing = 0usize;
+                    let decision_candidate_count = candidate.count;
+                    let decision_deferred = candidate.deferred.len();
+                    let decision_depth_capped =
+                        policy.depth_capped_pipelines();
                     if !stopping {
+                        let decision_started_us = super::ledger_timing_enabled()
+                            .then(super::fire_timing_now_us);
                         match policy.decide_candidate_wave_at(
                             candidate.count,
                             &candidate.pipelines,
@@ -3226,7 +3241,14 @@ impl BatchScheduler {
                                 }
                                 break;
                             }
-                            quorum::WaveDecision::Fire { .. } => {}
+                            quorum::WaveDecision::Fire { missing } => {
+                                decision_active = policy.active_pipelines();
+                                decision_missing = missing.len();
+                                if let Some(started_us) = decision_started_us {
+                                    decision_us = super::fire_timing_now_us()
+                                        .saturating_sub(started_us);
+                                }
+                            }
                         }
                     }
                     let before = in_flight_launches.len();
@@ -3245,6 +3267,12 @@ impl BatchScheduler {
                             limits,
                             stats,
                             policy,
+                            decision_us,
+                            decision_active,
+                            decision_missing,
+                            decision_candidate_count,
+                            decision_deferred,
+                            decision_depth_capped,
                         )
                     );
                     // Only a batch that actually reached `in_flight_launches`
@@ -3626,6 +3654,12 @@ impl BatchScheduler {
         limits: SchedulerLimits,
         stats: &Arc<SchedulerStats>,
         policy: &mut quorum::WaitAllPolicy,
+        decision_us: u64,
+        active_pipelines: usize,
+        missing_pipelines: usize,
+        candidate_count: usize,
+        deferred_pipelines: usize,
+        depth_capped_pipelines: usize,
     ) -> bool {
         let mut batch = BatchAccumulator::new(limits, page_size);
         let mut grouping = LaunchGrouping::default();
@@ -3823,6 +3857,12 @@ impl BatchScheduler {
             batch_built_us: batch_built_us.unwrap_or(dispatch_started_us),
             driver_started_us: dispatch_started_us,
             launch_returned_us: dispatch_started_us,
+            decision_us,
+            active_pipelines,
+            missing_pipelines,
+            candidate_count,
+            deferred_pipelines,
+            depth_capped_pipelines,
         });
         for request in &requests {
             if let Some(instance) = instances.get_mut(&request.instance_id) {
@@ -4158,6 +4198,12 @@ impl BatchScheduler {
             "native_inflight_us": native_complete_us
                 .saturating_sub(timing.launch_returned_us),
             "retire_settle_us": settled_us.saturating_sub(native_complete_us),
+            "decision_us": timing.decision_us,
+            "active_pipelines": timing.active_pipelines,
+            "missing_pipelines": timing.missing_pipelines,
+            "candidate_count": timing.candidate_count,
+            "deferred_pipelines": timing.deferred_pipelines,
+            "depth_capped_pipelines": timing.depth_capped_pipelines,
             // W1 leak gate: must be 0 whenever no untracked fires are in
             // the gather (a monotonic climb here is the close-leave leak).
             "untracked_ready": untracked_ready,
@@ -7149,6 +7195,12 @@ mod tests {
             limits,
             &stats,
             &mut policy,
+            0,
+            1,
+            0,
+            1,
+            0,
+            0,
         ));
 
         assert!(pending.is_empty());
