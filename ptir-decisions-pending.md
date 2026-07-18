@@ -20,3 +20,25 @@ Retain the separately ratified depth-2 default, keep the existing
 host-derived worker default, and size paced admission against the fresh
 workers32/depth2 baseline. Operator confirmation is needed before revisiting
 the host pin.
+
+## A2 pacing point is downstream of the binding envelope
+
+The preregistered 32-active, cohort-8/2.5 ms pacer was tested n=3 against the
+64-permit baseline on one experiment binary.
+
+| arm | whole | steady | ready span | missing | deferred | demotions |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline | 27,271 | 37,402 | 237.7 ms | 11.97 | 6.50 | 332 |
+| paced | 27,529 | 39,683 | 249.1 ms | 1.62 | 1.85 | 122 |
+
+The pacer improved steady density and service tails, but whole gained only
+0.95% median, with two of three paired losses. Prewarm-admission spread grew
+24.4 ms and first-ready spread grew 11.4 ms: the coordinator sits after the
+receipt-to-task release point that owns the envelope. First-output SHA also
+changed and varied across runs on the 256 shape; the 128 shape changed too.
+
+**Recommendation:** do not land or tune this pacer. Any next ramp design must
+move pacing before process-task creation/receipt dispatch and separately prove
+why request-order changes can preserve bit identity. That surgery is outside
+the preregistered second-iteration condition, so it needs operator review.
+The attempt is preserved on `experiments/north-star-a2-paced-birth`.

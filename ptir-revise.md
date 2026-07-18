@@ -4149,3 +4149,34 @@ Predictions are registered in
 150 ms first-ready, >32 observed births, >30 ms service p50 at concurrency
 25-32, or ramp missing >30/wave. Landing remains the narrower universal gate:
 whole +>=5%, steady >=-1%, c1 bitwise on both shapes, and counters <=2x.
+
+### Iteration 90 — A2 paced birth admission improves steady but misses ramp and bitwise gates
+
+One experiment binary (`6b59d50d...`) compared the existing 64-permit path
+with the preregistered 32-active, cohort-8/2.5 ms FIFO pacer, n=3:
+
+| arm | whole | steady | missing | deferred | depth-capped | demotions |
+|---|---:|---:|---:|---:|---:|---:|
+| baseline | 27,271 | 37,402 | 11.97 | 6.50 | 0 | 332 |
+| paced | 27,529 | 39,683 | 1.62 | 1.85 | 0 | 122 |
+
+Whole paired deltas were -1.16%/+5.20%/-1.82% (median +0.95%, below the +5%
+gate). Steady deltas were +10.27%/+6.10%/-2.42%. The pacer did cap observed
+birth concurrency 64->32 and reduced median service p90 60.0->36.8 ms, so its
+local mechanism worked.
+
+The outer mechanism failed: median prewarm-admission spread grew
+186.8->211.2 ms and first-ready span grew 237.7->249.1 ms, above the 150 ms
+falsification bound. Pacing inside `Process::run` is downstream of the
+receipt-to-task envelope. Wall conservation (candidate minus baseline) is
++12.45 ms ramp -57.41 ms steady +33.67 ms drain = -11.28 ms wall, residual 0.
+
+Bitwise also failed decisively. Paced 256-request first-output SHAs were
+`afb7d138c8367b6b`, `d063beb5e6f9ae05`, and `0839ba59cffdd058`; the 128 shape
+was `d063beb5e6f9ae05`, all versus expected `66fdcecbbed100f1`.
+
+**Verdict: POSITIVE BUT BELOW THRESHOLD, BITWISE FAIL, BRANCHED.** No pacing
+code or experiment switch lands. The preregistered second iteration applied
+only if the envelope improved while steady lost; the opposite occurred, so A2
+stops after one build. Report:
+`profiling-artifacts/paced-admission/final-report.json`.

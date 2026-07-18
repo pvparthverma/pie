@@ -1,0 +1,174 @@
+{
+  "schema": 1,
+  "runs": [
+    {
+      "arm": "baseline",
+      "repetition": 1,
+      "whole_tok_per_s": 27853.450417127307,
+      "steady_tok_per_s": 36142.843986091706,
+      "steady_waves": 75,
+      "steady_mean_batch": 233.38666666666666,
+      "steady_missing_per_wave": 14.533333333333333,
+      "steady_deferred_per_wave": 8.08,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 367,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207",
+      "source_commit": null,
+      "ramp_end_s": 0.229508969,
+      "drain_start_s": 0.897821891,
+      "wall_s": 1.1764431159972446
+    },
+    {
+      "arm": "paced",
+      "repetition": 1,
+      "whole_tok_per_s": 27529.247399384403,
+      "steady_tok_per_s": 39855.57545858142,
+      "steady_waves": 75,
+      "steady_mean_batch": 253.13333333333333,
+      "steady_missing_per_wave": 1.0133333333333334,
+      "steady_deferred_per_wave": 1.8533333333333333,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 98,
+      "first_request_sha256_prefix": "afb7d138c8367b6b",
+      "embedded_engine_sha256": "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207",
+      "source_commit": null,
+      "ramp_end_s": 0.26324227,
+      "drain_start_s": 0.852866775,
+      "wall_s": 1.190297705004923
+    },
+    {
+      "arm": "baseline",
+      "repetition": 2,
+      "whole_tok_per_s": 26420.869136924262,
+      "steady_tok_per_s": 37402.28476223982,
+      "steady_waves": 78,
+      "steady_mean_batch": 237.83333333333334,
+      "steady_missing_per_wave": 11.666666666666666,
+      "steady_deferred_per_wave": 6.5,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 332,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207",
+      "source_commit": null,
+      "ramp_end_s": 0.250789472,
+      "drain_start_s": 0.900080428,
+      "wall_s": 1.2402317209998728
+    },
+    {
+      "arm": "paced",
+      "repetition": 2,
+      "whole_tok_per_s": 27795.232572477584,
+      "steady_tok_per_s": 39682.52337258446,
+      "steady_waves": 74,
+      "steady_mean_batch": 252.85135135135135,
+      "steady_missing_per_wave": 1.6216216216216217,
+      "steady_deferred_per_wave": 1.5,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 122,
+      "first_request_sha256_prefix": "d063beb5e6f9ae05",
+      "embedded_engine_sha256": "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207",
+      "source_commit": null,
+      "ramp_end_s": 0.254142493,
+      "drain_start_s": 0.820041063,
+      "wall_s": 1.1789072070023394
+    },
+    {
+      "arm": "baseline",
+      "repetition": 3,
+      "whole_tok_per_s": 27270.72823281416,
+      "steady_tok_per_s": 38726.048629560086,
+      "steady_waves": 77,
+      "steady_mean_batch": 238.92207792207793,
+      "steady_missing_per_wave": 11.974025974025974,
+      "steady_deferred_per_wave": 5.103896103896104,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 234,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207",
+      "source_commit": null,
+      "ramp_end_s": 0.290205694,
+      "drain_start_s": 0.881694413,
+      "wall_s": 1.2015814070036868
+    },
+    {
+      "arm": "paced",
+      "repetition": 3,
+      "whole_tok_per_s": 26774.368787648957,
+      "steady_tok_per_s": 37790.36121913953,
+      "steady_waves": 79,
+      "steady_mean_batch": 237.48101265822785,
+      "steady_missing_per_wave": 12.50632911392405,
+      "steady_deferred_per_wave": 6.012658227848101,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 261,
+      "first_request_sha256_prefix": "0839ba59cffdd058",
+      "embedded_engine_sha256": "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207",
+      "source_commit": null,
+      "ramp_end_s": 0.26626928,
+      "drain_start_s": 0.870340661,
+      "wall_s": 1.223857049997605
+    }
+  ],
+  "arms": {
+    "baseline": {
+      "whole_tok_per_s": 27270.72823281416,
+      "steady_tok_per_s": 37402.28476223982,
+      "steady_mean_batch": 237.83333333333334,
+      "steady_missing_per_wave": 11.974025974025974,
+      "steady_deferred_per_wave": 6.5,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 332.0,
+      "ramp_end_s": 0.250789472,
+      "drain_start_s": 0.897821891,
+      "wall_s": 1.2015814070036868,
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "embedded_engine_sha256es": [
+        "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207"
+      ]
+    },
+    "paced": {
+      "whole_tok_per_s": 27529.247399384403,
+      "steady_tok_per_s": 39682.52337258446,
+      "steady_mean_batch": 252.85135135135135,
+      "steady_missing_per_wave": 1.6216216216216217,
+      "steady_deferred_per_wave": 1.8533333333333333,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 122.0,
+      "ramp_end_s": 0.26324227,
+      "drain_start_s": 0.852866775,
+      "wall_s": 1.190297705004923,
+      "first_request_sha256_prefixes": [
+        "0839ba59cffdd058",
+        "afb7d138c8367b6b",
+        "d063beb5e6f9ae05"
+      ],
+      "embedded_engine_sha256es": [
+        "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207"
+      ]
+    }
+  },
+  "candidate_paired_gain_fraction": {
+    "whole_tok_per_s": [
+      -0.011639599866002603,
+      0.05201810085924041,
+      -0.018201180435216457
+    ],
+    "steady_tok_per_s": [
+      0.10272383307518429,
+      0.060965222441349276,
+      -0.024161706229598012
+    ]
+  },
+  "decision": {
+    "whole_reproduces_factorial_within_3pct": false,
+    "steady_reproduces_factorial_within_3pct": true,
+    "c1_256_shape_matches": false,
+    "missing_gate": true,
+    "deferred_gate": true,
+    "demotion_gate": true,
+    "promotion": false
+  }
+}

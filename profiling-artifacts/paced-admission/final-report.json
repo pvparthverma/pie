@@ -1,0 +1,107 @@
+{
+  "schema": 1,
+  "status": "POSITIVE_BELOW_THRESHOLD_BITWISE_FAILED_BRANCHED",
+  "prediction_commit": "745e00afaf2e310e930775e01c57a1bb42900b9c",
+  "shape": "depth2, workers32, c0/256, 128 output tokens, n=3/arm",
+  "build_provenance": {
+    "embedded_engine_sha256": "6b59d50dadeb40d5542326cad1a2c1755e0e5d59304326ab8bf11b1dcdfc0207",
+    "inferlet_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "experiment_branch": "experiments/north-star-a2-paced-birth",
+    "implementation_commit": "bb073cb0"
+  },
+  "design": {
+    "max_active_births": 32,
+    "cohort_size": 8,
+    "cohort_interval_us": 2500,
+    "old_path": "64-permit semaphore",
+    "experiment_switch": "PIE_EXPERIMENT_BIRTH_PACING"
+  },
+  "arms": {
+    "baseline": {
+      "whole_tok_per_s": 27270.727852295426,
+      "steady_tok_per_s": 37402.284529726676,
+      "steady_missing_per_wave": 11.974358974358974,
+      "steady_deferred_per_wave": 6.5,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 332,
+      "first_ready_span_ms": 237.65,
+      "prewarm_admitted_span_ms": 186.78,
+      "max_birth_concurrency": 64,
+      "birth_service_p50_ms": 6.21,
+      "birth_service_p90_ms": 59.959
+    },
+    "paced": {
+      "whole_tok_per_s": 27529.246787683777,
+      "steady_tok_per_s": 39682.522973132,
+      "steady_missing_per_wave": 1.6216216216216217,
+      "steady_deferred_per_wave": 1.8529411764705883,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 122,
+      "first_ready_span_ms": 249.054,
+      "prewarm_admitted_span_ms": 211.182,
+      "max_birth_concurrency": 32,
+      "birth_service_p50_ms": 5.021,
+      "birth_service_p90_ms": 36.77
+    }
+  },
+  "paired_gain_fraction": {
+    "whole": [-0.011639599866002603, 0.05201810085924041, -0.018201180435216457],
+    "steady": [0.10272383307518429, 0.060965222441349276, -0.024161706229598012],
+    "median_whole": 0.009479730954128796,
+    "median_steady": 0.060965222441349276
+  },
+  "wall_conservation_seconds": {
+    "baseline": {
+      "ramp": 0.250789472,
+      "steady": 0.647032419,
+      "drain": 0.3037595160036868,
+      "wall": 1.2015814070036868,
+      "residual": 0
+    },
+    "paced": {
+      "ramp": 0.26324227,
+      "steady": 0.589624505,
+      "drain": 0.3374309300049231,
+      "wall": 1.190297705004923,
+      "residual": 0
+    },
+    "candidate_minus_baseline": {
+      "ramp": 0.012452797999999987,
+      "steady": -0.057407914000000004,
+      "drain": 0.0336714140012363,
+      "wall": -0.011283701998763718,
+      "residual": 0
+    }
+  },
+  "bitwise": {
+    "expected": "66fdcecbbed100f1",
+    "paced_shape_256_runs": [
+      "afb7d138c8367b6b",
+      "d063beb5e6f9ae05",
+      "0839ba59cffdd058"
+    ],
+    "paced_shape_128": "d063beb5e6f9ae05",
+    "passed": false
+  },
+  "prediction_outcomes": {
+    "first_ready_target_95ms": "REFUTED: 249.054 ms",
+    "first_ready_falsified_above_150ms": true,
+    "birth_concurrency_max_32": true,
+    "whole_gain_at_least_5pct": false,
+    "steady_not_below_minus_1pct": true,
+    "ramp_missing_below_30": true,
+    "bitwise_both_shapes": false
+  },
+  "mechanism_verdict": "The pacer successfully capped birth concurrency and reduced service tails, missing, deferred, and demotions. It did not control the upstream receipt-to-task envelope: prewarm-admission spread grew by 24.4 ms and first-ready spread grew by 11.4 ms. Therefore pacing at Process::run is downstream of the binding release point.",
+  "landing_verdict": "Do not land. Whole improved only 0.95% median with two of three paired losses, below the 5% gate, and c1 output identity failed on both shapes. The preregistered condition for a second CPU-isolation iteration was not met, so A2 stops after one implementation.",
+  "production_state": {
+    "experiment_preserved_on_branch": true,
+    "experiment_switch_landed": false,
+    "old_path_landed": false
+  },
+  "artifacts": {
+    "predictions": "predictions.json",
+    "analysis": "analysis.json",
+    "raw_runs_local": "ab/"
+  }
+}
