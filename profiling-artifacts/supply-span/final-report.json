@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "status": "accepted-analysis-only",
+  "shape": "production c0/256, depth2, 128 output tokens",
+  "provenance": {
+    "source_commit": "20ac40348784e9a783eb2eec00535336e788558e",
+    "embedded_engine_sha256": "261eaa43dab21cf0c338030a4040f53c15743955277e4424da03b376a773aa5b",
+    "runs": ["d2-r1", "d2-r2", "d2-r3"],
+    "source_clean_before": true,
+    "source_clean_after": true,
+    "new_benchmark_runs": 0
+  },
+  "envelope_variance_ms": {
+    "first_ready": [249.956, 285.207, 248.46],
+    "range": 36.747,
+    "prewarm_admitted": [198.71200000000002, 237.185, 209.542],
+    "launch_to_prewarm_added_beyond_client_23ms": [175.71200000000002, 214.185, 186.542]
+  },
+  "conserving_headline_waterfall_ms": {
+    "run": "d2-r1 (median first-ready span)",
+    "inherited_client_launch": 23.0,
+    "client_launch_to_engine_receipt": 64.207,
+    "engine_receipt_to_task_start": 111.506,
+    "task_start_to_prewarm_admitted": -0.001,
+    "prewarm_admitted_to_instantiated": 34.329,
+    "instantiated_to_guest_main": 0.001,
+    "guest_main_to_execution_admitted": -0.023,
+    "execution_admitted_to_first_prep_complete": 16.772,
+    "prep_complete_to_ready": 0.165,
+    "first_ready_span": 249.956,
+    "residual": 0.0,
+    "ready_to_first_dispatch_added": 0.397,
+    "first_dispatch_span": 250.353
+  },
+  "boundary_spread_medians_ms": {
+    "engine_receipt": 106.848,
+    "task_start": 198.713,
+    "prewarm_admitted": 209.542,
+    "instantiated": 233.041,
+    "guest_main": 233.042,
+    "execution_admitted": 233.019,
+    "first_prep_complete": 249.791,
+    "first_ready": 249.956,
+    "first_dispatch": 250.378
+  },
+  "binding_stage": {
+    "name": "launch-to-prewarm-admission supply superstage",
+    "spread_added_runs_ms": [175.71200000000002, 214.185, 186.542],
+    "mechanism": "single-client/gateway launch serialization plus runtime task scheduling and the bounded prewarm permit queue; internal receipt/task/permit attribution trades between runs",
+    "knobs": [
+      "runtime.worker_threads (default capped at 64)",
+      "MAX_PREWARM_PROCESSES = 64",
+      "single client launch transport/orchestration"
+    ],
+    "configured_prewarm_limit": 64,
+    "max_observed_concurrency": 64,
+    "observed_average_concurrency": 29.796369790813607,
+    "mean_per_lane_slot_service_ms": 27.71446484375,
+    "fleet_envelope_ms": 233.413,
+    "throughput_lanes_per_s": 1096.7703606945562,
+    "little_law_concurrency": 30.395342108662985,
+    "little_law_error_fraction": 0.020103864417578336,
+    "owner": "service/host-scheduling limited on average; width is reached transiently but not saturated across the envelope"
+  },
+  "service_under_load": {
+    "production_observation": "At start concurrency 1-40, median service is roughly 1-18 ms; 41-56 shows 11-21 ms medians with long tails; 57-64 jumps to 112.2 ms median and 146.4 ms p90.",
+    "high_concurrency_bin_57_64": {
+      "count": 8,
+      "mean_ms": 120.70112499999999,
+      "p50_ms": 112.15199999999999,
+      "p90_ms": 146.3654
+    },
+    "interpretation": "The configured width is reachable, but service time expands sharply at the top of the pool. Widening is a herd-risk input, not an analysis conclusion."
+  },
+  "b5_herd_offline": {
+    "experiment": "retained MAX_PREWARM_PROCESSES=256 simultaneous-release arm; not rerun",
+    "configured_limit": 256,
+    "max_observed_concurrency": 256,
+    "average_concurrency": 113.94577647188183,
+    "mean_slot_service_ms": 145.72774609375,
+    "service_increase_vs_production": 5.258207962067003,
+    "spread_ms": {
+      "engine_receipt": 43.712,
+      "task_start": 43.693,
+      "prewarm_admitted": 43.693,
+      "instantiated": 50.06,
+      "guest_main": 50.077,
+      "execution_admitted": 264.786,
+      "first_prep_complete": 292.08,
+      "first_ready": 292.083,
+      "first_dispatch": 295.153
+    },
+    "herd_location": "guest setup/PTIR program registration before execution admission adds 214.7 ms of spread; post-admission bind/build/prep adds another 27.3 ms. Wasm instantiation itself adds only 6.4 ms and is not the herd owner.",
+    "verdict": "Naive width moves the bottleneck into pre-admission guest/setup/program work and secondary bind/build work."
+  },
+  "code_mechanism": {
+    "prewarm_limit": "runtime/engine/src/inferlet/process.rs:103,209-216",
+    "permit_acquire": "runtime/engine/src/inferlet/process.rs:502-523",
+    "permit_release": "runtime/engine/src/inferlet/process/ctx.rs:258-270",
+    "linker_concurrency": "runtime/engine/src/inferlet/linker.rs:343-393 (actor spawns each instantiate task)",
+    "instance_pre_lock": "runtime/engine/src/inferlet/linker.rs:85-99",
+    "runtime_worker_default": "worker/src/config.rs:362-372"
+  },
+  "per_stage_verdicts": [
+    {"stage": "client launch", "spread_added_ms": 23.0, "mechanism": "inherited client serialization", "knob": "client orchestration/transport", "knob_identified": true},
+    {"stage": "launch to engine receipt", "spread_added_ms": 64.207, "mechanism": "client/gateway serialized receipt", "knob": "client/gateway launch path", "knob_identified": true},
+    {"stage": "receipt to task start", "spread_added_ms": 111.506, "mechanism": "runtime task scheduling/service", "knob": "runtime.worker_threads", "knob_identified": true},
+    {"stage": "task to prewarm admitted", "spread_added_ms": -0.001, "mechanism": "64-slot permit; compresses headline spread but adds 56.1 ms in another run", "knob": "MAX_PREWARM_PROCESSES", "knob_identified": true},
+    {"stage": "prewarm admitted to instantiated", "spread_added_ms": 34.329, "mechanism": "concurrent linker/program-service work", "knob": "InstancePre cache/linker task concurrency", "knob_identified": true},
+    {"stage": "instantiated to guest main", "spread_added_ms": 0.001, "mechanism": "negligible", "knob": null, "knob_identified": false},
+    {"stage": "guest main to execution admitted", "spread_added_ms": -0.023, "mechanism": "negligible at production width; B5 herd owner at width256", "knob": "runtime workers/prewarm width", "knob_identified": true},
+    {"stage": "admitted to first prep complete", "spread_added_ms": 16.772, "mechanism": "forward-pass bind/build plus first-fire preparation", "knob": null, "knob_identified": false},
+    {"stage": "prep complete to ready", "spread_added_ms": 0.165, "mechanism": "negligible scheduler publication", "knob": null, "knob_identified": false},
+    {"stage": "ready to dispatch", "spread_added_ms": 0.397, "mechanism": "negligible quorum pickup", "knob": null, "knob_identified": false}
+  ],
+  "design_study_flags_only": [
+    "The supply envelope is dominated before prewarm admission, but internal receipt/task/permit ownership is run-variable.",
+    "The 64-slot pool reaches its limit transiently; Little's law shows average occupancy around 30, so nominal width alone is not the owner.",
+    "Service time rises sharply near concurrency 64 and by 5.26x in the retained width256 herd arm.",
+    "No pool, worker, or launch knob was changed by this analysis."
+  ]
+}

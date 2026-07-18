@@ -3998,3 +3998,58 @@ The 25.4 ms tail belongs to large-fleet CPU/runtime scheduling contention,
 not a deterministic lane or allocator. No fix attempted.
 
 Machine report: `profiling-artifacts/n9/final-report.json`.
+
+### Iteration 86 — supply-span decomposition: launch→prewarm supply owns the envelope
+
+Analysis-only on retained E1 depth-2 n=3 traces; no new stamp/run/remedy.
+Build `20ac4034`, embedded hash `261eaa43...`; source clean before/after.
+
+Per-boundary first-fire-ready spans are 249.96/285.21/248.46 ms (36.75 ms
+range). The conserving headline run is d2-r1 (median 249.956 ms):
+
+| line | spread added |
+|---|---:|
+| inherited client launch | 23.000 ms |
+| launch→engine receipt | 64.207 |
+| receipt→task start | **111.506** |
+| task→prewarm admitted | −0.001 |
+| prewarm→instantiated | 34.329 |
+| instantiated→guest main | 0.001 |
+| guest→execution admitted | −0.023 |
+| admission→first prep complete | 16.772 |
+| prep complete→ready | 0.165 |
+| **first-ready total** | **249.956** |
+| residual | 0 |
+| ready→dispatch (outside ready total) | 0.397 |
+
+Internal early attribution trades across runs: receipt spread 87–237 ms,
+task spread 153–237, prewarm-admitted 199–237. The stable binding boundary
+is the **launch→prewarm-admission supply superstage**, which adds
+175.7/214.2/186.5 ms beyond the inherited 23 ms.
+
+Mechanism/code: `MAX_PREWARM_PROCESSES=64` semaphore
+(`process.rs:103,209-216,502-523`) is acquired before instantiate and held
+until `ProcessCtx::admit_execution` drops it (`ctx.rs:258-270`). The linker
+actor does not serialize link work; it spawns each instantiate
+(`linker.rs:343-393`), sharing only the InstancePre cache mutex
+(`linker.rs:85-99`). Tokio workers default to min(visible,64)
+(`worker/src/config.rs:362-372`).
+
+Production prewarm-slot interval (admitted→execution admitted): max
+concurrency 64, average 29.80, mean service 27.71 ms, envelope 233.41 ms.
+Throughput 1,096.8 lanes/s × service 27.71 ms = Little's-law concurrency
+30.40, within 2.0% of observed. The envelope is service/host-scheduling
+limited on average, not simply width-limited, though the pool hits 64
+transiently.
+
+Service-under-load is the herd warning: at start concurrency 1–40, median
+slot service is ~1–18 ms; bin 57–64 jumps to **112.2 ms p50 /146.4 ms p90**.
+Retained B5 width256 stamps (not rerun): max concurrency256, average113.95,
+mean service145.73 ms (**5.26x production**). Instantiation spread adds only
+6.4 ms; the herd opens at guest main→execution admission (+214.7 ms:
+guest setup/PTIR registration before driver bind), then admission→first prep
+adds27.3 ms. Naive widening therefore relocates the bottleneck; no fix is
+proposed here.
+
+Artifacts: `profiling-artifacts/supply-span/analysis.json`,
+`final-report.json`, and per-run `*-waterfall.csv`.
