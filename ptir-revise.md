@@ -4339,3 +4339,29 @@ raw profiling artifacts are retained, and no serve/benchmark processes remain.
 Reports: `ptir-north-star-report.md`,
 `profiling-artifacts/north-star/final-report.json`, and updated
 `ptir-diag.md`. Patissier wiki: `ptir-north-star-autonomous-run`.
+
+### Iteration 98 — correction: N3 token payload is device-side, but the host dependency remains
+
+End-to-end audit corrects iteration 93. The narrow observation survives:
+eligible fixed-decode waves do not bounce the `tok_in` token payload through
+the host. The broad conclusion does not.
+
+For every device-only channel, runtime sequence tickets point at pinned host
+head/tail words. The predecessor `k_settle_host_channels_batch` system-release
+stores those words; the successor `k_pull_validate_host_channels_batch`
+system-acquire loads them. Every host-readable `out` cell is also copied D2H
+before settlement and before the global `publications_done` event. Every later
+wave stream waits that event. Thus an already pre-enqueued successor avoids
+host CPU/guest execution, but still waits device->pinned-host control state and
+host-output D2H.
+
+Beyond depth2, the full callback -> guest `out.take` -> `ForwardPass.submit`
+roundtrip replenishes the standing window. Device-composition fallback is
+stronger still: descriptor cells are D2H-read with a stream synchronize, then
+model inputs are H2D-uploaded.
+
+**Corrected B verdict: REOPEN B2.** Do not add a duplicate token carrier.
+Increment 1 should move device-only sequence truth to device memory and split
+`device_commit_done` from trailing host-output publication, retaining K=2,
+retry/pull_validate, dummy-run, poison, and host validation. Audit:
+`profiling-artifacts/north-star/n3-roundtrip-audit.json`.

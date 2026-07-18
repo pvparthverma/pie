@@ -61,23 +61,22 @@ multiplexing with a release controller before `process::spawn`, not inside
 review. The prototype remains on
 `experiments/north-star-a3-multiplexed-ingest`.
 
-## B1 finds N3's named value-path dependency already absent
+## B1 correction: token payload is device-side, but N3's dependency remains
 
-The current hard-default inferlet uses a device-only loop-carried `tok_in`
-channel. Pre-enqueued fixed-decode descriptors point at the pending device cell,
-and `compose_fixed_decode` reads it on stream. The host-visible output mirror
-feeds guest replenishment after a take; it does not feed the already queued
-wave's token value.
+The first B1 conclusion was too broad. `tok_in` payloads stay device-side on
+eligible fixed-decode waves, but every device-only channel still publishes
+head/tail through pinned host words. The successor's pull-validation reads
+those host words. Host-readable `out` is also copied D2H before the global
+`publications_done` event that every successor stream waits.
 
-The requested dormant rotating arena also has a prior n=3 refutation as a
-standalone lever (`abc8a2b6`, reverted by `488e0e07`), while the generic
-next-input injector was deleted when PTIR channels superseded it. Implicit
-standing-K successor creation would reintroduce the operator-removed chain
-semantics.
+Beyond depth 2, callback -> guest take -> host submit is required to replenish
+the standing window. On device-composition fallback, descriptor values
+themselves are D2H-read and H2D-uploaded.
 
-**Recommendation:** require an aggregate device-composed/pending-source census
-before re-scoping N3. Do not build a duplicate value carrier or implicit chain
-under the current unattended authorization. Full delta: `ptir-n3-delta.md`.
+**Corrected recommendation:** reopen B2, targeting device-resident sequence
+words plus a split device-commit/host-publication fence. Keep K=2 and do not
+restore a duplicate token carrier or implicit chain. Full corrected delta:
+`ptir-n3-delta.md`.
 
 ## C1 scheduler-cost observer is perturbation-void
 

@@ -45,10 +45,12 @@ design must pace before process-task creation; it was not authorized here.
 
 ### B N3
 
-The named host-fed value dependency is already absent from the hard-default
-path. `tok_in` is device-only, pending fixed-decode descriptors point at its
-device cell, and `compose_fixed_decode` reads it on stream. B2 was parked
-instead of rebuilding a duplicate carrier or implicit chain.
+Post-closeout audit corrected the original verdict. `tok_in` payloads stay
+device-side on eligible fixed-decode waves, but device-only channel sequence
+words live in pinned host memory, host-readable output D2H precedes the global
+publication event awaited by successor waves, and depth replenishment still
+requires callback -> guest take -> host submit. B2 is reopened against those
+control/publication dependencies; it must not build a duplicate token carrier.
 
 ### C scheduler
 

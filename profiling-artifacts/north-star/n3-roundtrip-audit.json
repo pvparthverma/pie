@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "status": "CORRECTS_ITERATION_93",
+  "claim_audited": "The production c0/256 decode path has no device-host roundtrips between passes.",
+  "verdict": "FALSE_AS_WRITTEN",
+  "already_preenqueued_fixed_decode": {
+    "token_payload_d2h_h2d": false,
+    "token_payload_path": "tok_in device channel cell -> compose_fixed_decode -> persistent token input",
+    "device_to_host_to_device_control_dependency": true,
+    "control_path": "predecessor k_settle writes mapped pinned host head/tail words; successor k_pull_validate reads them with system-scope acquire",
+    "host_output_d2h_on_successor_ordering_path": true,
+    "ordering_path": "out device cell -> pinned host mirror D2H -> settlement -> publications_done event -> successor stream wait",
+    "host_callback_required_for_successor_gpu_ordering": false,
+    "metadata_h2d": true,
+    "fallback_payload_roundtrip": "If device composition is ineligible, descriptor cells are D2H read back with a stream synchronize and model inputs are copied H2D."
+  },
+  "beyond_standing_depth_two": {
+    "host_callback_required": true,
+    "guest_take_required": true,
+    "host_submit_required": true,
+    "path": "out D2H -> CUDA callback/wake -> guest out.take -> ForwardPass.submit -> scheduler/driver",
+    "token_payload_for_device_decode": "Still uses tok_in on eligible fixed-decode waves; the host output is used for control/replenishment and application visibility."
+  },
+  "additional_critical_transfers": [
+    "Per-wave ticket, lane-descriptor, and translation H2D uploads.",
+    "Per-wave fixed-decode diagnostic counter D2H on the launch stream.",
+    "Device system-scope accesses to pinned host channel words for device-only channels."
+  ],
+  "n3_correction": {
+    "duplicate_token_carrier": "Not needed on the eligible fixed path.",
+    "valid_targets": [
+      "Move device-only channel readiness/sequence truth off mapped host words.",
+      "Split device commit ordering from host-reader D2H publication so the successor waits only on device completion.",
+      "Keep host validation and output publication trailing.",
+      "Measure and handle descriptor-readback fallback separately.",
+      "Address guest replenishment beyond K=2 without changing guest ownership unless separately authorized."
+    ],
+    "track_b2": "REOPENED"
+  },
+  "code_evidence": {
+    "device_token_channel": "tests/inferlets/text-completion-bench/src/lib.rs:226-280",
+    "host_role_derivation": "sdk/rust/ptir-dsl/src/builder.rs:190-225",
+    "ticket_host_words": "driver/cuda/src/pipeline/dispatch.cu:1798-1871",
+    "successor_host_word_reads": "driver/cuda/src/pipeline/channels.hpp:221-258",
+    "predecessor_host_word_writes": "driver/cuda/src/pipeline/channels.hpp:312-350",
+    "host_output_d2h": "driver/cuda/src/pipeline/dispatch.cu:4038-4078,4116-4190",
+    "successor_publication_wait": "driver/cuda/src/pipeline/dispatch.cu:3504-3510",
+    "host_replenishment": "tests/inferlets/text-completion-bench/src/lib.rs:295-405",
+    "fallback_readback": "driver/cuda/src/pipeline/dispatch.cu:284-316,5297-5398",
+    "fallback_h2d": "driver/cuda/src/batch/compose.cpp:980-993"
+  }
+}

@@ -47,9 +47,11 @@ operator approval.
 
 ## Open steady lines
 
-- N3 needs re-scope. The hard-default token value is already device-carried
-  through `tok_in` and pending channel cells; no duplicate carrier should be
-  built.
+- N3 is reopened. The fixed-path token payload is device-carried, but
+  device-only channel sequence truth still roundtrips through pinned host
+  words, and host-output D2H sits before the global event awaited by successor
+  waves. B2 should split device commit from host publication without adding a
+  duplicate token carrier.
 - Scheduler cost remains unknown. C1's aggregate timers/procfs observer changed
   steady by -8.75% and is void.
 - WavePlan unification is designed on correctness grounds only.

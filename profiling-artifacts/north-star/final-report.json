@@ -78,8 +78,8 @@
     "A2": "branched after one implementation; second-iteration condition not met",
     "A3": "upstream transport serialization confirmed; intervention fail-stopped",
     "A4": "not triggered because no ramp change landed",
-    "B1": "N3 named host-value dependency contradicted by current device-composed path",
-    "B2": "parked for operator re-scope; no build",
+    "B1": "post-closeout audit corrected the premise: token payload is device-side but host-word/publication dependencies remain",
+    "B2": "reopened after roundtrip audit; no build yet",
     "C1": "perturbation void; no materiality result",
     "C2": "WavePlan design completed; no build",
     "D1": "not triggered; no battery reached 35.5k whole",
@@ -94,7 +94,7 @@
   "new_ground_truth": {
     "ramp": "The upstream session/process-task release point is the actionable envelope boundary. Multiplexing cut receipt span 144.2 to 1.6 ms and first-ready span 44.2 ms, but an unpaced spawn burst destroyed steady density.",
     "steady": "Pacing after Process::run is too late for the envelope but improves density. The needed combined pre-spawn paced release was not pre-authorized.",
-    "n3": "The already pre-enqueued token value is device-carried through tok_in/pending_cell; the host-value premise requires re-scope.",
+    "n3": "Token payloads are device-carried on eligible fixed waves, but sequence words roundtrip through pinned host memory, host-output D2H gates the successor publication event, and later replenishment requires host control. B2 is reopened.",
     "scheduler_cost": "Still unmeasured: the aggregate observer perturbed the scheduler."
   },
   "production_hygiene": {
