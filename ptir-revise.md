@@ -4180,3 +4180,19 @@ code or experiment switch lands. The preregistered second iteration applied
 only if the envelope improved while steady lost; the opposite occurred, so A2
 stops after one build. Report:
 `profiling-artifacts/paced-admission/final-report.json`.
+
+### Iteration 91 — A3 vLLM ingest reference and multiplex prediction
+
+No new run. Retained N7 vLLM streaming captures show median client send span
+41.68 ms, first-token span 57.15 ms, and only 13.89 ms of send-to-first span
+amplification. vLLM therefore absorbs a wider client submission envelope than
+Pie while adding little internal spread. Pie's retained pre-engine line is
+approximately 87 ms (23 ms client onset plus 64 ms launch-to-receipt).
+
+The A3 experiment is preregistered before implementation at
+`profiling-artifacts/pre-engine-ingest/predictions.json`: one wire message may
+carry 256 launch records, but every record remains a separately addressed
+process with its own input, process id, output stream, timing origin, and
+failure result. Predicted engine receipt span is 12 ms, first-ready span
+185 ms, whole 29.5k, and steady unchanged. Landing still requires whole +>=5%,
+steady >=-1%, both bitwise shapes, and counter gates.

@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "written_before_arms": true,
+  "shape": {
+    "requests": 256,
+    "independent_logical_requests": 256,
+    "concurrency": 0,
+    "output_tokens_per_request": 128,
+    "runahead_depth": 2,
+    "worker_threads": 32,
+    "repetitions": 3
+  },
+  "reference": {
+    "vllm_client_send_span_ms": 41.682818,
+    "vllm_first_token_span_ms": 57.149017,
+    "vllm_send_to_first_span_amplification_ms": 13.892882,
+    "pie_pre_engine_span_ms": 87,
+    "pie_baseline_whole_tok_per_s": 27270.727852295426,
+    "pie_baseline_steady_tok_per_s": 37402.284529726676,
+    "pie_baseline_first_ready_span_ms": 237.65
+  },
+  "intervention": {
+    "name": "multiplexed launch transport",
+    "semantics": "One wire message carries 256 independent launch records; the server still creates 256 independent processes and responses.",
+    "request_merging": false,
+    "wave_policy_change": false
+  },
+  "predictions": {
+    "engine_receipt_span_ms": {
+      "point": 12,
+      "maximum": 20
+    },
+    "first_ready_span_ms": {
+      "point": 185,
+      "maximum": 210
+    },
+    "whole_tok_per_s": {
+      "point": 29500,
+      "promotion_minimum": 28634.264244910198
+    },
+    "steady_tok_per_s": {
+      "point": 37400,
+      "promotion_minimum": 37028.26168442941
+    },
+    "drain_reduction_ms": {
+      "point": 50,
+      "minimum": 25
+    },
+    "steady_missing_per_wave_max": 15.486486486486486,
+    "first_request_sha256_prefix": "66fdcecbbed100f1"
+  },
+  "decision_rules": {
+    "promotion": "Paired n=3 whole gain >=5%, steady >=baseline-1%, c1 bitwise on 256 and 128 shapes, and missing/deferred/demotions each <=2x paired baseline.",
+    "fairness": "Every item remains a separately addressed process with its own input, output stream, process id, timing origin, and failure result.",
+    "stop": "Stop if any production-shape run has steady missing >15.4865/wave.",
+    "failure": "Anything short of all gates remains on an experiment branch with a decision memo."
+  },
+  "conservation": "Ramp duration change plus steady-window duration change plus drain duration change must equal wall change with explicit zero residual."
+}

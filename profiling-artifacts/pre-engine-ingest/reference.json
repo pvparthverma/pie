@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "source": "retained N7 production vLLM streaming captures",
+  "new_runs": 0,
+  "shape": "c0/256, 128 output tokens, n=3",
+  "runs": [
+    {
+      "run": "01-1-vllm.json",
+      "client_send_span_ms": 38.92014,
+      "first_token_onset_ms": 41.112906,
+      "first_token_span_ms": 60.833821,
+      "return_span_ms": 30.267595,
+      "ttft_p50_ms": 43.80406,
+      "ttft_p95_ms": 64.167732,
+      "send_to_first_span_amplification_ms": 21.913681
+    },
+    {
+      "run": "02-2-vllm.json",
+      "client_send_span_ms": 41.682818,
+      "first_token_onset_ms": 43.36126,
+      "first_token_span_ms": 55.5757,
+      "return_span_ms": 27.833558,
+      "ttft_p50_ms": 46.105611,
+      "ttft_p95_ms": 66.064568,
+      "send_to_first_span_amplification_ms": 13.892882
+    },
+    {
+      "run": "03-1-vllm.json",
+      "client_send_span_ms": 47.422798,
+      "first_token_onset_ms": 48.822413,
+      "first_token_span_ms": 57.149017,
+      "return_span_ms": 36.687893,
+      "ttft_p50_ms": 47.694651,
+      "ttft_p95_ms": 67.478074,
+      "send_to_first_span_amplification_ms": 9.726219
+    }
+  ],
+  "medians": {
+    "client_send_span_ms": 41.682818,
+    "first_token_onset_ms": 43.36126,
+    "first_token_span_ms": 57.149017,
+    "return_span_ms": 30.267595,
+    "ttft_p50_ms": 46.105611,
+    "ttft_p95_ms": 66.064568,
+    "send_to_first_span_amplification_ms": 13.892882
+  },
+  "interpretation": "vLLM inherits a 41.7 ms client submission span but expands it by only 13.9 ms at the first-token boundary. Pie's retained decomposition assigns about 87 ms before engine task work (23 ms client onset plus 64 ms launch-to-receipt), leaving a material transport/session-dispatch target."
+}
