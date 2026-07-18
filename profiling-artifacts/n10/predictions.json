@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "round": "N10 birth-path actor attribution",
+  "written_before_arms": true,
+  "source_commit_before_instrumentation": "098ad630",
+  "shape": {
+    "model": "Qwen/Qwen3-0.6B",
+    "device": "RTX 4090",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens_per_request": 128,
+    "runahead_depth": 2,
+    "worker_threads": 16,
+    "prewarm_width": 64
+  },
+  "hypotheses": {
+    "H1": {
+      "charge": "The per-connection Session actor serializes launch handling and owns launch-to-receipt.",
+      "arithmetic_prior_us_per_launch": 251,
+      "confirmed": "sum of measured Session handle occupancy is at least 70% of the re-baselined launch-to-receipt span",
+      "refuted": "sum of measured Session handle occupancy is at most 30% of the re-baselined launch-to-receipt span",
+      "otherwise": "report the split without a verdict"
+    },
+    "H2": {
+      "charge": "receipt-to-task-start is Tokio run-queue wait for Process::run",
+      "confirmed": "median Process::run spawn-to-first-poll delay reconstructs the re-baselined receipt-to-task-start line within 15%",
+      "otherwise": "not confirmed; report the measured difference without re-attribution"
+    },
+    "H3": {
+      "charge": "Linker and ProgramService singleton hops are negligible",
+      "prediction": "per-launch total singleton-hop elapsed time p50 is below 5 ms",
+      "confirmed": "measured per-launch Linker mailbox wait plus ProgramService lookup round trips has p50 below 5 ms",
+      "refuted": "the same p50 is at least 5 ms"
+    }
+  },
+  "experiments": {
+    "E-A1": {
+      "arm": "PIE_N10_ACTOR_TIMING off versus on",
+      "measurements": [
+        "Session mailbox wait",
+        "parse",
+        "warm installed-state guard",
+        "process spawn",
+        "response",
+        "total handle occupancy"
+      ]
+    },
+    "E-A2": {
+      "arm": "PIE_N10_ACTOR_TIMING on",
+      "measurements": [
+        "Process::run spawn-to-first-poll",
+        "Linker instantiate-task spawn-to-first-poll"
+      ],
+      "process_actor_task": "skip unless it can be stamped without changing generic service.rs"
+    },
+    "E-A3": {
+      "arms": [
+        "one client connection",
+        "eight client connections with 32 measured launches each"
+      ],
+      "prediction": "if H1 holds, launch-to-receipt spread compresses by at least 4x",
+      "conservation": "saved launch-to-receipt time must be reconciled against receipt-to-task-start and total first-ready span"
+    },
+    "E-A4": {
+      "arms": [
+        "PIE_BIRTH_RT unset",
+        "PIE_BIRTH_RT=6"
+      ],
+      "thread_count_justification": "Six dedicated workers are below the 16-thread main runtime, large enough to run overlapping birth work, and small enough to avoid recreating the high-worker contention cells.",
+      "contention_confirmed": "median first-fire ready span shrinks by at least 40%",
+      "contention_refuted": "median first-fire ready span moves by less than 10%",
+      "otherwise": "report without a verdict"
+    }
+  },
+  "measurement_gates": {
+    "perturbation": "one paired instrumented-off/on run must agree within 0.5% on both whole and steady throughput before diagnostic numbers are used",
+    "promoted_claims": "n=3 medians",
+    "stop": "stop and flag an arm if quorum-missing rises materially above the current re-baselined value",
+    "battery": [
+      "whole tok/s",
+      "steady tok/s",
+      "absolute quorum-missing per wave",
+      "composer-deferred per wave",
+      "depth-capped per wave",
+      "absolute demotions"
+    ],
+    "waterfall": "every stage-spread table reports an explicit residual",
+    "provenance": "every arm records source commit and embedded engine SHA-256"
+  },
+  "code_notes_only": {
+    "linker": "The full WasmLinker is built before an InstancePre cache hit can help, and PIE_LINKER_PREINSTANTIATE defaults off; no flag-flip arm is authorized.",
+    "program_service": "Install executes inline in the singleton mailbox; measured launches must show the program already installed after warmup."
+  }
+}
