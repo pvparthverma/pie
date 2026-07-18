@@ -151,10 +151,18 @@ def extract_fire_timing(
     }
     measured_wave_ids = {
         int(record["wave_id"])
-        for record, _within_markers in captured
-        if record.get("event") == "scheduler_fire"
-        and record.get("process_id") in measured_process_ids
-        and isinstance(record.get("wave_id"), int)
+        for record, within_markers in captured
+        if isinstance(record.get("wave_id"), int)
+        and (
+            (
+                record.get("event") == "scheduler_fire"
+                and record.get("process_id") in measured_process_ids
+            )
+            or (
+                record.get("event") == "scheduler_wave"
+                and within_markers
+            )
+        )
     }
     records = [
         record
@@ -285,6 +293,11 @@ def extract_fire_timing(
             value = ((value ^ logical_fire_id) * 1_099_511_628_211) & ((1 << 64) - 1)
         return value
 
+    full_fire_detail = all(
+        len(fires_by_wave.get(wave_id, []))
+        == int(scheduler_wave.get("fire_count", -1))
+        for wave_id, scheduler_wave in wave_records["scheduler_wave"].items()
+    )
     for wave_id, scheduler_wave in wave_records["scheduler_wave"].items():
         fires = fires_by_wave.get(wave_id, [])
         expected_count = scheduler_wave.get("fire_count")
@@ -294,11 +307,19 @@ def extract_fire_timing(
             for fire in fires
             if isinstance(fire.get("logical_fire_id"), int)
         ]
-        if (
-            expected_count != len(fires)
-            or len(actual_ids) != len(fires)
-            or expected_hash != membership_hash(actual_ids)
-        ):
+        invalid_detail = (
+            len(actual_ids) != len(fires)
+            or not isinstance(expected_count, int)
+            or len(fires) > expected_count
+        )
+        invalid_full_membership = (
+            full_fire_detail
+            and (
+                expected_count != len(fires)
+                or expected_hash != membership_hash(actual_ids)
+            )
+        )
+        if invalid_detail or invalid_full_membership:
             raise RuntimeError(
                 f"scheduler fire membership does not match wave {wave_id}"
             )
@@ -316,6 +337,7 @@ def extract_fire_timing(
     correlation["membership"] = {
         "waves": len(scheduler_waves),
         "fires": sum(len(fires) for fires in fires_by_wave.values()),
+        "full_fire_detail": full_fire_detail,
         "mismatches": 0,
     }
 
@@ -512,6 +534,7 @@ def run_engine(
     expected_output_tokens: int,
     prefix_caching: bool,
     collect_fire_timing: bool,
+    collect_client_timing: bool,
 ) -> dict[str, Any]:
     script = "pie_bench.py" if engine == "pie" else "vllm_bench.py"
     command = [
@@ -530,8 +553,10 @@ def run_engine(
             environment.pop("PIE_KV_CACHE_ROOTS_MAX", None)
         else:
             environment_overrides["PIE_KV_CACHE_ROOTS_MAX"] = "0"
-        if collect_fire_timing:
+        if collect_fire_timing and not collect_client_timing:
             environment_overrides["PIE_FIRE_TIMING"] = "1"
+        if collect_client_timing:
+            environment_overrides["PIE_LEDGER_TIMING"] = "1"
         environment.update(environment_overrides)
     before = gpu_snapshot()
     started = datetime.now(timezone.utc).isoformat()
@@ -841,6 +866,7 @@ def main() -> None:
                 args.max_tokens,
                 args.prefix_caching,
                 args.collect_fire_timing,
+                args.collect_client_timing,
             )
             run["repetition"] = repetition + 1
             run["position"] = position + 1

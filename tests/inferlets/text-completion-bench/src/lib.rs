@@ -72,8 +72,8 @@ struct Input {
     /// drain gaps in the envelope. Single-request mode only.
     #[serde(default)]
     report_timing: bool,
-    /// Return guest-drain inter-token gaps without the live `t0` message.
-    /// The client anchors the vector at Return for occupancy reconstruction.
+    /// Return guest-drain stamps from the shared host monotonic clock without
+    /// the live `t0` message.
     #[serde(default)]
     report_arrivals: bool,
 }
@@ -114,12 +114,12 @@ struct Output {
     /// one excludes instantiation and locates where the time went.
     #[serde(skip_serializing_if = "Option::is_none")]
     ttft_us: Option<u64>,
-    /// Guest main entry to first accepted token (timing/arrivals only).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    first_token_from_main_us: Option<u64>,
     /// Gaps between successive accepted-token drains (timing/arrivals only).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     intertoken_us: Vec<u32>,
+    /// Absolute shared-host `CLOCK_MONOTONIC` marks for accepted tokens.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    token_monotonic_ns: Vec<u64>,
     /// Guest prologue step durations in µs, ordered
     /// [main_pre (configure+stop_tokens), tokenize, setup (vocab/rng/ws),
     /// reserve, build_submit] (report_timing only) — locates pre-bind time.
@@ -159,8 +159,8 @@ struct RunResult {
     num_output_tokens: usize,
     tokens: Vec<u32>,
     ttft_us: Option<u64>,
-    first_token_from_main_us: Option<u64>,
     intertoken_us: Vec<u32>,
+    token_monotonic_ns: Vec<u64>,
     prologue_us: Vec<u64>,
 }
 
@@ -172,9 +172,7 @@ async fn run_one(
     honor_wait_for_start: bool,
     rng_seed: u32,
     main_pre_us: Option<u64>,
-    main_start: Option<std::time::Instant>,
 ) -> Result<RunResult> {
-    let arrival_timing = input.report_timing || input.report_arrivals;
     let mut prologue_us: Vec<u64> = Vec::new();
     if input.report_timing {
         prologue_us.push(main_pre_us.unwrap_or(0)); // [0] main_pre
@@ -322,16 +320,15 @@ async fn run_one(
     let ttft_us = input
         .report_timing
         .then(|| run_start.elapsed().as_micros() as u64);
-    let first_token_from_main_us = if arrival_timing {
-        main_start.map(|start| start.elapsed().as_micros() as u64)
-    } else {
-        None
-    };
     if input.report_timing && honor_wait_for_start {
         session::send("t0");
     }
     let mut intertoken_us: Vec<u32> = Vec::new();
     let mut last_tick = run_start.elapsed();
+    let mut token_monotonic_ns: Vec<u64> = Vec::new();
+    let first_token_monotonic_ns = input
+        .report_arrivals
+        .then(inferlet::monotonic_now_ns);
 
     let wasm_delay = std::time::Duration::from_micros(input.wasm_delay_us);
     let mut generated: Vec<u32> = Vec::with_capacity(input.max_tokens);
@@ -342,6 +339,9 @@ async fn run_one(
     if !stopped {
         emitted += 1;
         generated.push(g0 as u32);
+        if let Some(now_ns) = first_token_monotonic_ns {
+            token_monotonic_ns.push(now_ns);
+        }
     } else if submitted > 0 {
         // Early stop at the prefill token: the run-ahead burst is already
         // submitted — cancel it (R4-1; the wasted fires stop executing).
@@ -379,7 +379,14 @@ async fn run_one(
         }
         emitted += 1;
         generated.push(t0 as u32);
-        if arrival_timing {
+        if input.report_arrivals {
+            let now_ns = inferlet::monotonic_now_ns();
+            let previous_ns = *token_monotonic_ns
+                .last()
+                .expect("first accepted token has a monotonic stamp");
+            intertoken_us.push(((now_ns - previous_ns) / 1_000) as u32);
+            token_monotonic_ns.push(now_ns);
+        } else if input.report_timing {
             let now = run_start.elapsed();
             intertoken_us.push((now - last_tick).as_micros() as u32);
             last_tick = now;
@@ -403,8 +410,8 @@ async fn run_one(
         num_output_tokens: emitted,
         tokens: generated,
         ttft_us,
-        first_token_from_main_us,
         intertoken_us,
+        token_monotonic_ns,
         prologue_us,
     })
 }
@@ -471,7 +478,6 @@ async fn main(input: Input) -> Result<Output> {
                     false,
                     0x51ed_0001u32.wrapping_add(i as u32),
                     None,
-                    None,
                 )
             });
             for (j, result) in futures::future::join_all(futures)
@@ -501,8 +507,8 @@ async fn main(input: Input) -> Result<Output> {
             request_prompt_tokens,
             request_output_tokens,
             ttft_us: None,
-            first_token_from_main_us: None,
             intertoken_us: Vec::new(),
+            token_monotonic_ns: Vec::new(),
             prologue_us: Vec::new(),
         });
     }
@@ -515,7 +521,6 @@ async fn main(input: Input) -> Result<Output> {
         true,
         0x51ed_0000,
         Some(main_start.elapsed().as_micros() as u64),
-        Some(main_start),
     )
     .await?;
     let text = if input.return_text {
@@ -532,8 +537,8 @@ async fn main(input: Input) -> Result<Output> {
         request_prompt_tokens: Vec::new(),
         request_output_tokens: Vec::new(),
         ttft_us: result.ttft_us,
-        first_token_from_main_us: result.first_token_from_main_us,
         intertoken_us: result.intertoken_us,
+        token_monotonic_ns: result.token_monotonic_ns,
         prologue_us: result.prologue_us,
     })
 }

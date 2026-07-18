@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "status": "accepted",
+  "mechanism": "Pie wave fragmentation: a median 229.43 active pipelines have 57.29 missing at fire, yielding 169.32 rows per 7.149 ms wave. The ragged waves increase time per token and smear departures into a long drain.",
+  "headline_tok_per_s": {
+    "pie_whole": 23388.164792481235,
+    "vllm_whole": 27273.63217288281,
+    "pie_n5_steady": 23770.27040121866,
+    "vllm_n5_steady": 26368.06235464256
+  },
+  "current_whole_gap_bridge_tok_per_s": {
+    "whole_gap": 3885.4673804015765,
+    "steady_wave_efficiency_gap": 2597.791953423901,
+    "pie_edge_penalty": 382.1056087374236,
+    "vllm_edge_gain_over_n5_window": 905.5698182402521,
+    "residual": 0.0
+  },
+  "gate_1_bridge_tok_per_s": {
+    "gate_1": 36600.0,
+    "pie_whole": 23388.164792481235,
+    "gap": 13211.835207518765,
+    "current_same_session_pie_to_vllm_gap": 3885.4673804015765,
+    "standing_anchor_minus_current_vllm_anomaly": 5999.36782711719,
+    "gate_margin_over_standing_vllm_anchor": 3327.0,
+    "residual": 0.0
+  },
+  "steady_wave": {
+    "pie": {
+      "mean_batch": 169.3167701863354,
+      "mean_period_us": 7149.4625,
+      "mean_active_pipelines": 229.4343891402715,
+      "mean_missing_pipelines": 57.292857142857144,
+      "time_per_token_us": 42.22534401308698
+    },
+    "vllm": {
+      "mean_batch": 128.0,
+      "mean_period_us": 4814.862385786802,
+      "time_per_token_us": 37.61611238895939
+    }
+  },
+  "pie_wave_period_us": {
+    "measured_unprofiled": 7149.4625,
+    "forward_graph_replay": 6748.580259839489,
+    "epilogue_fused_argmax_emission": 145.4383067657455,
+    "settle_commit_publish": 103.58949289541988,
+    "pull_validate": 22.672223748341466,
+    "compose": 10.466003069349183,
+    "readiness_and_other_device_work": 7.086257296909141,
+    "exposed_host_transition_idle": 115.81700524529381,
+    "residual": -4.187048860549519,
+    "absolute_residual_fraction": 0.000585637249497181
+  },
+  "queued_lever_upper_bounds_tok_per_s": {
+    "N3_transition": 391.40462894496756,
+    "argmax_epilogue": 493.58773468203196,
+    "settle_prep_publish": 349.4724310040276,
+    "all_three_combined": 1278.250285445264,
+    "steady_gap_remaining_after_impossible_full_deletion": 1319.541667978637
+  },
+  "ramp_and_drain": {
+    "pie_full_width_s": 0.289504534,
+    "vllm_full_width_s": 0.093369907,
+    "pie_drain_s": 0.4488224670051508,
+    "vllm_drain_s": 0.05075899200001821,
+    "extra_pie_ramp_deficit_lane_s": 16.744444118,
+    "extra_pie_drain_deficit_lane_s": 30.610813690549588,
+    "ramp_gap_token_equivalent": 1724.681822645515,
+    "drain_gap_token_equivalent": 3152.921266088897
+  },
+  "pie_demotions_median": {
+    "ramp": 165,
+    "steady": 12,
+    "drain": 134
+  },
+  "cross_checks": {
+    "layer_2_residual_fraction": 0.0,
+    "bridge_residual_tok_per_s": 0.0,
+    "wave_period_residual_fraction": 0.000585637249497181,
+    "client_wall_minus_engine_span_median_ms": 1.1997750051508937,
+    "client_wall_minus_engine_fraction_median": 0.00043269124254674394,
+    "shared_clock_negative_slices": 0,
+    "upfront_graph_capture": "51 graphs, 173 ms, before measured window",
+    "lazy_graph_capture_or_module_upload_in_measured_window": 0
+  },
+  "unowned_lines": [
+    "steady wave fragmentation/replenishment: 57.29 missing of 229.43 active pipelines per fire",
+    "drain fragmentation: Pie 448.82 ms versus vLLM 50.76 ms",
+    "standing vLLM anchor drift: current 27,273.63 versus 33,273"
+  ],
+  "provenance": {
+    "comparison": "../comparison.json",
+    "coarse_ledger": "gap-ledger.json",
+    "nsys_analysis": "../../nsys-exact/device-slices.json",
+    "nsys_note": "Nsight increased Pie all-graph cycle from 7.149 to 7.527 ms; only the device-slice proportions were applied to the unprofiled period."
+  }
+}

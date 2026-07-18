@@ -71,22 +71,6 @@ def reconstruct_token_arrivals(
     return arrivals
 
 
-def reconstruct_return_anchored_arrivals(
-    last_arrival_s: float,
-    intertoken_us: list[int],
-    output_tokens: int,
-) -> list[float]:
-    arrivals = [last_arrival_s]
-    for gap_us in reversed(intertoken_us):
-        arrivals.append(arrivals[-1] - gap_us / 1_000_000.0)
-    arrivals.reverse()
-    if len(arrivals) != output_tokens:
-        raise ValueError(
-            f"token timing count is {len(arrivals)}, expected {output_tokens}"
-        )
-    return arrivals
-
-
 def bench_inferlet_paths(inferlet_dir: str | None) -> tuple[Path, Path, str]:
     if not inferlet_dir:
         raise FileNotFoundError(
@@ -556,6 +540,7 @@ async def run(args: argparse.Namespace):
         first_output_text: list[str | None] = [None]
         measured_epoch: float | None = None
         measured_epoch_unix_s: float | None = None
+        measured_epoch_monotonic_ns: int | None = None
 
         def common_input(max_tokens: int | None = None) -> dict[str, Any]:
             return {
@@ -586,8 +571,12 @@ async def run(args: argparse.Namespace):
             if prompt_token_ids is not None:
                 inp["prompt_tokens"] = prompt_token_ids[i]
             start = time.perf_counter()
+            send_monotonic_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
             client_send_s = (
-                start - measured_epoch if measured_epoch is not None else None
+                (send_monotonic_ns - measured_epoch_monotonic_ns)
+                / 1_000_000_000.0
+                if measured_epoch_monotonic_ns is not None
+                else None
             )
             try:
                 proc = await client.launch_process(pkg, input=inp)
@@ -610,32 +599,52 @@ async def run(args: argparse.Namespace):
                         # Launch-inclusive first-token stamp (see inferlet's
                         # report_timing contract).
                         now = time.perf_counter()
+                        now_monotonic_ns = time.clock_gettime_ns(
+                            time.CLOCK_MONOTONIC
+                        )
                         ttft_s = now - start
                         first_arrival_s = (
-                            now - measured_epoch
-                            if measured_epoch is not None
+                            (
+                                now_monotonic_ns
+                                - measured_epoch_monotonic_ns
+                            )
+                            / 1_000_000_000.0
+                            if measured_epoch_monotonic_ns is not None
                             else None
                         )
                         continue
                     if ev == Event.Return:
                         returned = time.perf_counter()
+                        returned_monotonic_ns = time.clock_gettime_ns(
+                            time.CLOCK_MONOTONIC
+                        )
                         obj = json.loads(msg)
                         if i == 0 and first_output_text[0] is None:
                             first_output_text[0] = obj.get("text", "")
                         output_tokens = int(obj["num_output_tokens"])
                         gaps = obj.get("intertoken_us") or []
                         arrivals = None
-                        if measured_epoch is not None:
+                        arrival_monotonic_ns = obj.get("token_monotonic_ns") or []
+                        if measured_epoch_monotonic_ns is not None:
                             if first_arrival_s is not None:
                                 arrivals = reconstruct_token_arrivals(
                                     first_arrival_s, gaps, output_tokens
                                 )
                             elif args.report_arrivals:
-                                arrivals = reconstruct_return_anchored_arrivals(
-                                    returned - measured_epoch,
-                                    gaps,
-                                    output_tokens,
-                                )
+                                if len(arrival_monotonic_ns) != output_tokens:
+                                    raise ValueError(
+                                        "shared-clock token timing count is "
+                                        f"{len(arrival_monotonic_ns)}, "
+                                        f"expected {output_tokens}"
+                                    )
+                                arrivals = [
+                                    (
+                                        int(value)
+                                        - measured_epoch_monotonic_ns
+                                    )
+                                    / 1_000_000_000.0
+                                    for value in arrival_monotonic_ns
+                                ]
                         return RequestResult(
                             True,
                             returned - start,
@@ -645,15 +654,20 @@ async def run(args: argparse.Namespace):
                             intertoken_us=gaps or None,
                             client_send_s=client_send_s,
                             token_arrival_s=arrivals,
+                            token_arrival_monotonic_ns=(
+                                [int(value) for value in arrival_monotonic_ns]
+                                or None
+                            ),
                             client_return_s=(
-                                returned - measured_epoch
-                                if measured_epoch is not None
+                                (
+                                    returned_monotonic_ns
+                                    - measured_epoch_monotonic_ns
+                                )
+                                / 1_000_000_000.0
+                                if measured_epoch_monotonic_ns is not None
                                 else None
                             ),
                             process_id=str(proc.process_id),
-                            guest_first_token_from_main_us=obj.get(
-                                "first_token_from_main_us"
-                            ),
                             prologue_us=obj.get("prologue_us") or None,
                         )
                     if ev == Event.Error:
@@ -780,8 +794,12 @@ async def run(args: argparse.Namespace):
                         i,
                         start,
                         proc,
-                        start - measured_epoch
-                        if measured_epoch is not None
+                        (
+                            time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+                            - measured_epoch_monotonic_ns
+                        )
+                        / 1_000_000_000.0
+                        if measured_epoch_monotonic_ns is not None
                         else None,
                     )
                     for i, proc in ready
@@ -810,9 +828,27 @@ async def run(args: argparse.Namespace):
         except Exception:
             pass
         print("[pie-bench] measured-start", flush=True)
-        cuda_profiler_start(args.cuda_profiler_capture)
+        profiler_task = None
+        if (
+            args.cuda_profiler_capture
+            and args.cuda_profiler_duration_s > 0
+        ):
+            async def capture_profiler_window() -> None:
+                await asyncio.sleep(args.cuda_profiler_delay_s)
+                cuda_profiler_start(True)
+                try:
+                    await asyncio.sleep(args.cuda_profiler_duration_s)
+                finally:
+                    cuda_profiler_stop(True)
+
+            profiler_task = asyncio.create_task(capture_profiler_window())
+        else:
+            cuda_profiler_start(args.cuda_profiler_capture)
         if args.report_timing or args.report_arrivals:
             measured_epoch_unix_s = time.time()
+            measured_epoch_monotonic_ns = time.clock_gettime_ns(
+                time.CLOCK_MONOTONIC
+            )
             measured_epoch = time.perf_counter()
             start = measured_epoch
         else:
@@ -824,7 +860,13 @@ async def run(args: argparse.Namespace):
                 results = await many(range(start_idx, start_idx + n))
         finally:
             wall = time.perf_counter() - start
-            cuda_profiler_stop(args.cuda_profiler_capture)
+            if profiler_task is None:
+                cuda_profiler_stop(args.cuda_profiler_capture)
+            else:
+                if not profiler_task.done():
+                    profiler_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await profiler_task
             print("[pie-bench] measured-end", flush=True)
         if args.mode == "tput" and args.defer_start:
             measured = [r.latency_s for r in results if r.ok]
@@ -1020,7 +1062,12 @@ async def run(args: argparse.Namespace):
             "unique_prompts": args.unique_prompts,
             "cuda profiler capture": args.cuda_profiler_capture,
             **(
-                {"client timing epoch unix s": measured_epoch_unix_s}
+                {
+                    "client timing epoch unix s": measured_epoch_unix_s,
+                    "client timing epoch monotonic ns": (
+                        measured_epoch_monotonic_ns
+                    ),
+                }
                 if args.report_timing or args.report_arrivals
                 else {}
             ),
@@ -1088,9 +1135,9 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument(
             "--report-arrivals",
             action="store_true",
-            help="Collect Return-anchored per-token arrival timestamps without "
-            "sending a live first-token client message. Intended for "
-            "non-perturbing occupancy reconstruction.",
+            help="Collect per-token guest-drain timestamps from the shared "
+            "host monotonic clock without sending a live first-token client "
+            "message. Intended for non-perturbing occupancy reconstruction.",
         )
         sp.add_argument(
             "--pretokenized-prompts",

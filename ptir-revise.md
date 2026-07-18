@@ -3626,3 +3626,71 @@ the invalid cross-clock decomposition; Layer 3 was not run, no bridge is
 accepted, and N3 construction remains preempted. Raw headline, sub-stamp,
 perturbation, PIPESTATUS logs, full fire streams, per-run timelines, and
 curves remain under `profiling-artifacts/n7-gap-ledger/`.
+
+### Iteration 79 — N7 resumed: shared-clock ledger ACCEPTED; the gap is ragged wave fragmentation
+
+Operator explicitly resumed measurement after iteration 78. The invalid
+cross-domain estimate was deleted, not adjusted: client, runtime, scheduler,
+WASI guest, and CUDA settlement now share host `CLOCK_MONOTONIC`; the causal
+availability edge is stamped in the CUDA callback before runtime notification.
+The compact ledger flag emits only each process's first fire plus per-wave
+records. Perturbation gates on the final binary: Pie 23,800 baseline vs
+23,722 instrumented (-0.33%); vLLM 27,255 vs 27,315 (+0.22%). No negative
+slices remained; Layer 2 reconciled with zero residual in all three runs.
+
+Definitive n=3 interleaved medians (`headline-definitive-20260718T0210Z`):
+
+| | Pie | vLLM |
+|---|---:|---:|
+| whole | **23,388** | **27,274** tok/s |
+| N5 mid-40% steady | **23,770** | **26,368** tok/s |
+| ramp to sustained 256-wide | 289.5 | 93.4 ms |
+| drain | 448.8 | 50.8 ms |
+
+The exact whole-gap bridge is **3,885.47 tok/s = 2,597.79 steady-wave
+efficiency + 382.11 Pie edge penalty + 905.57 vLLM edge gain over its N5
+window + 0 residual**. Client wall minus engine receipt→last settlement is
+1.20 ms median (0.043%): transport is closed.
+
+**Definite mechanism:** Pie's wait-all scheduler is not dispatching the
+active fleet. Median run counters show **229.43 active pipelines, 57.29
+missing at every fire**, and only **169.32 rows/wave**. Those ragged waves
+take **7.149 ms** (42.23 µs/token); vLLM's client curve shows 128-row steps
+every **4.815 ms** (37.62 µs/token). The same uneven lane progress smears
+Pie departures across 448.8 ms versus vLLM's 50.8 ms. Median absolute
+demotions ramp/steady/drain are 165/12/134; even without punishment, the
+barrier fires narrow after its window.
+
+Short steady-only Nsight plus fire-timing cross-check decomposes Pie's
+unprofiled 7.149 ms wave:
+
+| slice | µs | period |
+|---|---:|---:|
+| forward graph replay | 6,748.6 | 94.39% |
+| fused epilogue / argmax / emission | 145.4 | 2.03% |
+| settle + commit bump + publish | 103.6 | 1.45% |
+| pull_validate | 22.7 | 0.32% |
+| compose | 10.5 | 0.15% |
+| readiness/other device work | 7.1 | 0.10% |
+| exposed host transition idle | 115.8 | 1.62% |
+
+Residual is 4.2 µs (0.059%). Nsight stretched the all-graph cycle from
+7.149 to 7.527 ms, so only its device-slice proportions are applied to the
+unprofiled period; the period itself comes from the non-perturbing headline.
+First-touch graph capture is 51 graphs / 173 ms before the measured window;
+no lazy capture, allocator warmup, JIT, or module upload lands in the ramp.
+
+Lever sizing from the ledger (impossible full deletion upper bound):
+N3 transition **+391 tok/s** (1.62%, dead under the 2% rule), argmax
+**+494 tok/s** (2.03%, marginal), settle_prep/publish **+349 tok/s**
+(1.45%, dead). Deleting all three recovers at most 1,278 tok/s, leaving
+**1,320 tok/s of the steady gap**. The unowned line is scheduler
+replenishment/wave fragmentation; N6's left-edge rule addresses entrants,
+not 57 already-active lanes missing each steady fire. The 398 ms excess
+drain is likewise unowned.
+
+Gate-1 conservation: 36,600 - 23,388 = **13,211.84 tok/s** =
+3,885.47 same-session engine gap + 5,999.37 standing-anchor drift
+(33,273 vs current vLLM 27,274, flagged, no lever) + 3,327 gate margin,
+zero residual. Full machine-readable ledger:
+`profiling-artifacts/n7-gap-ledger/headline-definitive-20260718T0210Z/ledger/final-ledger.json`.

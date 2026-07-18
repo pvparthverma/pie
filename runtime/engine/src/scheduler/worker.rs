@@ -1739,6 +1739,7 @@ impl BatchScheduler {
         let mut in_flight_launches = VecDeque::new();
         let mut in_flight_control = None;
         let mut active_preparations = HashSet::new();
+        let mut timing_first_fires = HashSet::new();
         let mut stopping = false;
         // The wait-for-all-active-pipelines fire rule (overview §7.2): one
         // instance per driver thread, mirroring `instances`/`channels` above.
@@ -1809,6 +1810,7 @@ impl BatchScheduler {
                 &mut pending,
                 &stats,
                 &mut policy,
+                &mut timing_first_fires,
                 stopping,
             );
             progress |= Self::retire_ready_control(
@@ -3852,6 +3854,7 @@ impl BatchScheduler {
         pending: &mut VecDeque<QueuedItem>,
         stats: &Arc<SchedulerStats>,
         policy: &mut quorum::WaitAllPolicy,
+        timing_first_fires: &mut HashSet<ProcessId>,
         stopping: bool,
     ) -> bool {
         let mut progress = false;
@@ -3901,6 +3904,7 @@ impl BatchScheduler {
                         retired.batch_size,
                         retired.total_tokens,
                         policy.untracked_ready_count(),
+                        timing_first_fires,
                     );
                 }
                 let message = format!("direct launch rejected: {message}");
@@ -4038,6 +4042,7 @@ impl BatchScheduler {
                             retired.batch_size,
                             retired.total_tokens,
                             policy.untracked_ready_count(),
+                            timing_first_fires,
                         );
                     }
                     stats::record_fire_stats(
@@ -4063,6 +4068,7 @@ impl BatchScheduler {
                             retired.batch_size,
                             retired.total_tokens,
                             policy.untracked_ready_count(),
+                            timing_first_fires,
                         );
                     }
                     tracing::warn!(?err, "direct launch completion closed before callback");
@@ -4108,6 +4114,7 @@ impl BatchScheduler {
         batch_size: u64,
         total_tokens: usize,
         untracked_ready: usize,
+        timing_first_fires: &mut HashSet<ProcessId>,
     ) {
         if requests.is_empty() {
             return;
@@ -4155,6 +4162,17 @@ impl BatchScheduler {
         });
         super::fire_timing_write(&record);
         for (index, request) in requests.iter().enumerate() {
+            let outcome = outcomes.get(index).copied().unwrap_or("unknown");
+            if !super::fire_timing_full()
+                && !(
+                    outcome == "committed"
+                        && request
+                            .process_id
+                            .is_some_and(|pid| timing_first_fires.insert(pid))
+                )
+            {
+                continue;
+            }
             let fire = request.timing;
             super::fire_timing_write(&serde_json::json!({
                 "schema": 1,
@@ -4167,7 +4185,7 @@ impl BatchScheduler {
                 "sampled_rows": request.sampled_rows,
                 "attempt": request.retry_count,
                 "preparation_retries": request.preparation_retries,
-                "outcome": outcomes.get(index).copied().unwrap_or("unknown"),
+                "outcome": outcome,
                 "submitted_us": fire.submitted_us,
                 "enqueued_us": fire.enqueued_us,
                 "prepare_started_us": fire.prepare_started_us,

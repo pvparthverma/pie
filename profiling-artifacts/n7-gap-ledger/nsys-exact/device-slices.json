@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "capture": {
+    "shape": "c0/256, max_tokens=256",
+    "delay_s": 0.4,
+    "duration_s": 1.5,
+    "whole_run_capture": false
+  },
+  "pie_profiled_all_graph_cycle_us": {
+    "count": 205,
+    "median": 7746.524,
+    "mean": 7526.538765853658
+  },
+  "pie_profiled_device_us_per_cycle": {
+    "forward_graph_mean": 7104.5132330097085,
+    "inter_graph_device_work_mean": 304.30161951219515,
+    "inter_graph_idle_mean": 121.92541463414634,
+    "epilogue_fused_mean": 153.109,
+    "settle_publish_mean": 109.053,
+    "pull_validate_mean": 23.868,
+    "compose_mean": 11.018,
+    "readiness_other_mean": 7.46
+  },
+  "pie_unprofiled_cross_check": {
+    "mean_wave_period_us": 7149.4625,
+    "profiled_over_unprofiled": 1.052743307347031,
+    "usage": "Device-slice proportions only; absolute period comes from the unprofiled headline."
+  },
+  "vllm_profile_warning": {
+    "profiled_mean_cycle_us": 10954.71303875969,
+    "unprofiled_client_step_mean_us": 4814.862385786802,
+    "accepted_for_period": false
+  }
+}

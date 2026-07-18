@@ -70,9 +70,9 @@ class RequestResult:
     # Populated only for measured requests under --report-timing.
     client_send_s: float | None = None
     token_arrival_s: list[float] | None = None
+    token_arrival_monotonic_ns: list[int] | None = None
     client_return_s: float | None = None
     process_id: str | None = None
-    guest_first_token_from_main_us: int | None = None
     # pie only: guest prologue step durations in us, ordered
     # [main_pre, tokenize, setup, reserve, build_submit].
     prologue_us: list[int] | None = None
@@ -344,6 +344,19 @@ def add_common_args(p: argparse.ArgumentParser) -> None:
         help="Call cudaProfilerStart/Stop around the measured section. Use with "
              "`nsys profile --capture-range=cudaProfilerApi` to exclude setup "
              "and warmup from the trace.",
+    )
+    p.add_argument(
+        "--cuda-profiler-delay-s",
+        type=float,
+        default=0.0,
+        help="Delay cudaProfilerStart after measured work begins.",
+    )
+    p.add_argument(
+        "--cuda-profiler-duration-s",
+        type=float,
+        default=0.0,
+        help="Stop a delayed profiler capture after this duration. Zero keeps "
+        "the legacy whole-measured-window capture.",
     )
     p.add_argument("--request-timeout", type=float, default=300.0)
     p.add_argument("--tp-size", type=int, default=1)

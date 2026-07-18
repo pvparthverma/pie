@@ -1560,6 +1560,8 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
                   ctx->fire_timing_started,
                   fire_timing::Clock::now())
             : 0;
+    const std::uint64_t settled_monotonic_ns =
+        ctx->fire_timing_enabled ? fire_timing::monotonic_ns() : 0;
     if (notify) {
         for (const auto& [wait_id, epoch] : ctx->notifications) {
             if (wait_id != 0 && epoch != 0) {
@@ -1579,6 +1581,7 @@ void CUDART_CB notify_runtime_callback(void* userdata) {
             .fire_count = ctx->fire_count,
             .membership_hash = ctx->membership_hash,
             .finish_to_settle_us = finish_to_settle_us,
+            .settled_monotonic_ns = settled_monotonic_ns,
         });
     }
     release_callback_fences(*ctx);

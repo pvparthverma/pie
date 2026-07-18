@@ -207,24 +207,41 @@ pub(crate) fn sched_trace_write(args: std::fmt::Arguments) {
 /// Whether correlated per-wave timing is enabled. Unlike the cumulative
 /// `profile-fire` feature, this is a diagnostic stream intended for short,
 /// attribution-focused benchmark captures.
-pub(crate) fn fire_timing_enabled() -> bool {
+pub(crate) fn fire_timing_full() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         std::env::var("PIE_FIRE_TIMING").is_ok_and(|value| !value.is_empty() && value != "0")
     })
 }
 
-/// Monotonic process-relative timestamp used by scheduler timing records.
+pub(crate) fn ledger_timing_enabled() -> bool {
+    static ENABLED: OnceLock<bool> = OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PIE_LEDGER_TIMING")
+            .is_ok_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+pub(crate) fn fire_timing_enabled() -> bool {
+    fire_timing_full() || ledger_timing_enabled()
+}
+
+/// Host `CLOCK_MONOTONIC` timestamp used by scheduler timing records and the
+/// opt-in guest/client ledger clock.
 /// Callers guard this with [`fire_timing_enabled`] so disabled builds do not
 /// execute an `Instant::now()` on the hot path.
 pub(crate) fn fire_timing_now_us() -> u64 {
-    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
-    EPOCH
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_micros()
-        .try_into()
-        .unwrap_or(u64::MAX)
+    ledger_monotonic_ns() / 1_000
+}
+
+pub(crate) fn ledger_monotonic_ns() -> u64 {
+    let mut value = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, value.as_mut_ptr()) };
+    assert_eq!(status, 0, "CLOCK_MONOTONIC is unavailable");
+    let value = unsafe { value.assume_init() };
+    (value.tv_sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(value.tv_nsec as u64)
 }
 
 pub(crate) fn fire_timing_unix_us() -> u64 {

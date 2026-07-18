@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "shape": "c0/256, max_tokens=256",
+  "pie": {
+    "engine_sha256": "a8cf108ee22c63ad72d2b6c82a1c70411b5c3661517926c15645c5c980578b6a",
+    "baseline_tok_per_s": 23415.09290849538,
+    "instrumented_n3_median_tok_per_s": 23388.164792481235,
+    "delta_fraction": -0.001150032422223446,
+    "accepted": true
+  },
+  "vllm": {
+    "baseline_tok_per_s": 27255.39,
+    "instrumented_tok_per_s": 27314.58,
+    "delta_fraction": 0.002171680537317755,
+    "max_num_batched_tokens": 8192,
+    "accepted": true
+  },
+  "pipestatus": "Direct baseline logs end with PIPESTATUS=0; all headline subprocesses returned zero."
+}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import time
 from typing import Any
@@ -327,27 +328,45 @@ def run_streaming(args: argparse.Namespace):
         prompt,
         prompt_count: int,
         params=None,
-        measured_epoch: float | None = None,
+        measured_epoch_monotonic_ns: int | None = None,
     ) -> RequestResult:
         start = time.perf_counter()
+        send_monotonic_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
         client_send_s = (
-            start - measured_epoch if measured_epoch is not None else None
+            (send_monotonic_ns - measured_epoch_monotonic_ns)
+            / 1_000_000_000.0
+            if measured_epoch_monotonic_ns is not None
+            else None
         )
         ttft_s = None
         last_tick = None
         gaps_us: list[int] = []
         token_arrival_s: list[float] = []
+        token_arrival_monotonic_ns: list[int] = []
         n_tokens = 0
         try:
             async for out in engine.generate(
                 prompt, params or sampling, request_id
             ):
                 now = time.perf_counter()
+                now_monotonic_ns = time.clock_gettime_ns(
+                    time.CLOCK_MONOTONIC
+                )
                 new_total = len(out.outputs[0].token_ids)
                 if new_total > n_tokens:
-                    if measured_epoch is not None:
+                    if measured_epoch_monotonic_ns is not None:
                         token_arrival_s.extend(
-                            [now - measured_epoch] * (new_total - n_tokens)
+                            [
+                                (
+                                    now_monotonic_ns
+                                    - measured_epoch_monotonic_ns
+                                )
+                                / 1_000_000_000.0
+                            ]
+                            * (new_total - n_tokens)
+                        )
+                        token_arrival_monotonic_ns.extend(
+                            [now_monotonic_ns] * (new_total - n_tokens)
                         )
                     if ttft_s is None:
                         ttft_s = now - start
@@ -356,6 +375,9 @@ def run_streaming(args: argparse.Namespace):
                     last_tick = now
                     n_tokens = new_total
             returned = time.perf_counter()
+            returned_monotonic_ns = time.clock_gettime_ns(
+                time.CLOCK_MONOTONIC
+            )
             return RequestResult(
                 True,
                 returned - start,
@@ -365,9 +387,16 @@ def run_streaming(args: argparse.Namespace):
                 intertoken_us=gaps_us or None,
                 client_send_s=client_send_s,
                 token_arrival_s=token_arrival_s or None,
+                token_arrival_monotonic_ns=(
+                    token_arrival_monotonic_ns or None
+                ),
                 client_return_s=(
-                    returned - measured_epoch
-                    if measured_epoch is not None
+                    (
+                        returned_monotonic_ns
+                        - measured_epoch_monotonic_ns
+                    )
+                    / 1_000_000_000.0
+                    if measured_epoch_monotonic_ns is not None
                     else None
                 ),
                 process_id=request_id,
@@ -381,7 +410,7 @@ def run_streaming(args: argparse.Namespace):
                 error=f"{type(e).__name__}: {e}",
             )
 
-    async def drive() -> tuple[list[RequestResult], float, float]:
+    async def drive() -> tuple[list[RequestResult], float, float, int]:
         if args.warmup:
             for j, p in enumerate(prompts[: args.warmup]):
                 await stream_one(f"warmup-{j}", p, prompt_counts[j])
@@ -392,25 +421,56 @@ def run_streaming(args: argparse.Namespace):
         # would stop the TTFT clock during queueing that pie's clock counts,
         # making the comparison asymmetric.
         epoch_unix_s = time.time()
+        epoch_monotonic_ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        profiler_task = None
+        if (
+            args.cuda_profiler_capture
+            and args.cuda_profiler_duration_s > 0
+        ):
+            async def capture_profiler_window() -> None:
+                await asyncio.sleep(args.cuda_profiler_delay_s)
+                cuda_profiler_start(True)
+                try:
+                    await asyncio.sleep(args.cuda_profiler_duration_s)
+                finally:
+                    cuda_profiler_stop(True)
+
+            profiler_task = asyncio.create_task(capture_profiler_window())
+        else:
+            cuda_profiler_start(args.cuda_profiler_capture)
         start = time.perf_counter()
-        results = list(
-            await asyncio.gather(
-                *(
-                    stream_one(
-                        f"req-{i}",
-                        prompts[args.warmup + i],
-                        prompt_counts[args.warmup + i],
-                        sampling_for(i),
-                        start,
+        try:
+            results = list(
+                await asyncio.gather(
+                    *(
+                        stream_one(
+                            f"req-{i}",
+                            prompts[args.warmup + i],
+                            prompt_counts[args.warmup + i],
+                            sampling_for(i),
+                            epoch_monotonic_ns,
+                        )
+                        for i in range(n)
                     )
-                    for i in range(n)
                 )
             )
+        finally:
+            if profiler_task is None:
+                cuda_profiler_stop(args.cuda_profiler_capture)
+            else:
+                if not profiler_task.done():
+                    profiler_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await profiler_task
+        return (
+            results,
+            time.perf_counter() - start,
+            epoch_unix_s,
+            epoch_monotonic_ns,
         )
-        return results, time.perf_counter() - start, epoch_unix_s
 
     try:
-        results, wall, epoch_unix_s = asyncio.run(drive())
+        results, wall, epoch_unix_s, epoch_monotonic_ns = asyncio.run(drive())
     finally:
         engine.shutdown()
 
@@ -423,6 +483,7 @@ def run_streaming(args: argparse.Namespace):
         config={
             "streaming_client": True,
             "client timing epoch unix s": epoch_unix_s,
+            "client timing epoch monotonic ns": epoch_monotonic_ns,
             "enable_prefix_caching": args.prefix_caching,
             "max_num_seqs": max_num_seqs,
             "max_num_batched_tokens": args.max_num_batched_tokens,

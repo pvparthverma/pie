@@ -10,6 +10,7 @@
 #include <span>
 #include <string>
 #include <thread>
+#include <time.h>
 #include <unistd.h>
 
 namespace pie_cuda_driver::fire_timing {
@@ -19,6 +20,10 @@ using Clock = std::chrono::steady_clock;
 inline bool enabled() {
     static const bool value = [] {
         const char* setting = std::getenv("PIE_FIRE_TIMING");
+        if (setting != nullptr && setting[0] != '\0' && setting[0] != '0') {
+            return true;
+        }
+        setting = std::getenv("PIE_LEDGER_TIMING");
         return setting != nullptr && setting[0] != '\0' && setting[0] != '0';
     }();
     return value;
@@ -30,6 +35,15 @@ inline std::uint64_t duration_us(
     return static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(end - start)
             .count());
+}
+
+inline std::uint64_t monotonic_ns() {
+    ::timespec value{};
+    if (::clock_gettime(CLOCK_MONOTONIC, &value) != 0) {
+        std::abort();
+    }
+    return static_cast<std::uint64_t>(value.tv_sec) * 1'000'000'000ull +
+           static_cast<std::uint64_t>(value.tv_nsec);
 }
 
 inline std::uint64_t membership_hash(
@@ -51,6 +65,7 @@ struct SettlementRecord {
     std::size_t fire_count = 0;
     std::uint64_t membership_hash = 0;
     std::uint64_t finish_to_settle_us = 0;
+    std::uint64_t settled_monotonic_ns = 0;
     bool synchronous = false;
 };
 
@@ -65,6 +80,10 @@ inline std::string settlement_json(const SettlementRecord& record) {
     } else {
         output << R"(,"finish_to_settle_us":)"
                << record.finish_to_settle_us;
+    }
+    if (record.settled_monotonic_ns != 0) {
+        output << R"(,"settled_monotonic_ns":)"
+               << record.settled_monotonic_ns;
     }
     output << '}';
     return output.str();

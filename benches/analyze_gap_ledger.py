@@ -31,7 +31,7 @@ class RequestTrace:
     send_s: float
     arrivals_s: tuple[float, ...]
     return_s: float
-    guest_first_token_from_main_us: int | None
+    arrival_monotonic_ns: tuple[int, ...] | None = None
 
     @property
     def active_start_s(self) -> float:
@@ -56,6 +56,9 @@ class Window:
 def read_request_traces(run: dict[str, Any]) -> list[RequestTrace]:
     payload = json.loads(Path(run["result"]).read_text())
     wall_s = float(payload["summary"]["wall_s"])
+    epoch_monotonic_ns = payload["summary"]["config"].get(
+        "client timing epoch monotonic ns"
+    )
     traces = []
     for index, request in enumerate(payload["requests"]):
         arrivals = request.get("token_arrival_s")
@@ -79,7 +82,22 @@ def read_request_traces(run: dict[str, Any]) -> list[RequestTrace]:
             )
         if not arrivals:
             raise RuntimeError(f"{run['result']}: request {index} has no arrivals")
-        values = [float(value) for value in arrivals]
+        arrival_monotonic_ns = request.get("token_arrival_monotonic_ns")
+        if isinstance(epoch_monotonic_ns, int):
+            if (
+                not isinstance(arrival_monotonic_ns, list)
+                or len(arrival_monotonic_ns) != output_tokens
+                or not all(isinstance(value, int) for value in arrival_monotonic_ns)
+            ):
+                raise RuntimeError(
+                    f"{run['result']}: request {index} lacks shared-clock arrivals"
+                )
+            values = [
+                (value - epoch_monotonic_ns) / 1_000_000_000.0
+                for value in arrival_monotonic_ns
+            ]
+        else:
+            values = [float(value) for value in arrivals]
         if any(not math.isfinite(value) for value in values):
             raise RuntimeError(
                 f"{run['result']}: request {index} has non-finite arrivals"
@@ -102,11 +120,9 @@ def read_request_traces(run: dict[str, Any]) -> list[RequestTrace]:
                 send_s=float(send_s),
                 arrivals_s=tuple(values),
                 return_s=float(return_s),
-                guest_first_token_from_main_us=(
-                    int(request["guest_first_token_from_main_us"])
-                    if isinstance(
-                        request.get("guest_first_token_from_main_us"), int
-                    )
+                arrival_monotonic_ns=(
+                    tuple(arrival_monotonic_ns)
+                    if isinstance(arrival_monotonic_ns, list)
                     else None
                 ),
             )
@@ -392,24 +408,42 @@ def analyze_pie_states(
             f"{run['result']}: {len(launches)} measured launches for "
             f"{len(traces)} client traces"
         )
-    epoch_offsets_us = [
-        int(record["launched_unix_us"]) - int(record["launched_us"])
-        for record in launches
-    ]
-    engine_epoch_unix_us = median(epoch_offsets_us)
-    client_epoch_unix_us = (
-        float(run["summary"]["config"]["client timing epoch unix s"])
-        * 1_000_000.0
+    client_epoch_monotonic_ns = run["summary"]["config"].get(
+        "client timing epoch monotonic ns"
     )
+    if isinstance(client_epoch_monotonic_ns, int):
+        engine_epoch_unix_us = None
 
-    def client_s(engine_us: int | float) -> float:
-        return (
-            float(engine_us) + engine_epoch_unix_us - client_epoch_unix_us
-        ) / 1_000_000.0
+        def client_s(engine_us: int | float) -> float:
+            return (
+                float(engine_us) * 1_000.0
+                - client_epoch_monotonic_ns
+            ) / 1_000_000_000.0
+    else:
+        epoch_offsets_us = [
+            int(record["launched_unix_us"]) - int(record["launched_us"])
+            for record in launches
+        ]
+        engine_epoch_unix_us = median(epoch_offsets_us)
+        client_epoch_unix_us = (
+            float(run["summary"]["config"]["client timing epoch unix s"])
+            * 1_000_000.0
+        )
+
+        def client_s(engine_us: int | float) -> float:
+            return (
+                float(engine_us)
+                + engine_epoch_unix_us
+                - client_epoch_unix_us
+            ) / 1_000_000.0
 
     waves = {
         int(record["wave_id"]): record
         for record in by_event["scheduler_wave"]
+    }
+    cuda_settled = {
+        int(record["wave_id"]): record
+        for record in by_event["cuda_settled"]
     }
     trace_by_process = {trace.process_id: trace for trace in traces}
     if len(trace_by_process) != len(traces):
@@ -429,9 +463,19 @@ def analyze_pie_states(
         admitted = one_record(by_event, "process_admitted", process_id)
         fire = first_fire_record(records, process_id)
         wave = waves.get(int(fire["wave_id"]))
+        driver_settled = cuda_settled.get(int(fire["wave_id"]))
         if wave is None:
             raise RuntimeError(
                 f"{process_id}: first fire wave {fire['wave_id']} is missing"
+            )
+        if (
+            driver_settled is None
+            or not isinstance(
+                driver_settled.get("settled_monotonic_ns"), int
+            )
+        ):
+            raise RuntimeError(
+                f"{process_id}: first fire lacks driver settlement clock"
             )
         required_fire_fields = (
             "prepare_started_us",
@@ -464,17 +508,16 @@ def analyze_pie_states(
                 ("first_prep_complete", client_s(fire["prepared_us"])),
                 ("first_ready", client_s(fire["ready_us"])),
                 ("first_wave_dispatch", client_s(wave["dispatch_started_us"])),
-                ("first_native_complete", client_s(fire["native_complete_us"])),
+                (
+                    "first_driver_settled",
+                    (
+                        int(driver_settled["settled_monotonic_ns"])
+                        - client_epoch_monotonic_ns
+                    )
+                    / 1_000_000_000.0,
+                ),
             ]
         )
-        if trace.guest_first_token_from_main_us is not None:
-            points.append(
-                (
-                    "guest_first_token",
-                    client_s(guest["entered_us"])
-                    + trace.guest_first_token_from_main_us / 1_000_000.0,
-                )
-            )
         points.append(("client_first_token", trace.active_start_s))
         for (left_name, left), (right_name, right) in zip(points, points[1:]):
             if right < left:
@@ -539,8 +582,7 @@ def analyze_pie_states(
         "first_prep_complete",
         "first_ready",
         "first_wave_dispatch",
-        "first_native_complete",
-        "guest_first_token",
+        "first_driver_settled",
         "client_first_token",
     ]
     write_csv(
@@ -589,18 +631,19 @@ def analyze_pie_states(
         if measured_spawns
         else min(int(record["launched_us"]) for record in launches)
     )
-    measured_process_ids = set(trace_by_process)
     measured_wave_ids = {
         int(record["wave_id"])
-        for record in by_event["scheduler_fire"]
-        if str(record.get("process_id")) in measured_process_ids
-    }
-    last_settled_us = max(
-        int(record["settled_us"])
         for record in by_event["scheduler_wave"]
+    }
+    last_settled_ns = max(
+        int(record["settled_monotonic_ns"])
+        for record in by_event["cuda_settled"]
         if int(record["wave_id"]) in measured_wave_ids
+        and isinstance(record.get("settled_monotonic_ns"), int)
     )
-    engine_span_s = (last_settled_us - first_received_us) / 1_000_000.0
+    engine_span_s = (
+        last_settled_ns - first_received_us * 1_000
+    ) / 1_000_000_000.0
     client_minus_engine_s = float(run_summary["wall_s"]) - engine_span_s
     return {
         "timeline_csv": str(timeline_path),
@@ -698,6 +741,151 @@ def aggregate_engine(
     }
 
 
+def steady_wave_run(
+    run: dict[str, Any],
+    run_summary: dict[str, Any],
+    traces: list[RequestTrace],
+) -> dict[str, Any]:
+    n5 = run_summary["n5_steady"]
+    if run["engine"] == "vllm":
+        token_marks = sorted(
+            mark
+            for trace in traces
+            for mark in (trace.arrival_monotonic_ns or ())
+            if n5["start_s"]
+            <= (
+                mark
+                - int(
+                    run["summary"]["config"][
+                        "client timing epoch monotonic ns"
+                    ]
+                )
+            )
+            / 1_000_000_000.0
+            < n5["end_s"]
+        )
+        clusters: list[list[int]] = []
+        for mark in token_marks:
+            if not clusters or mark - clusters[-1][-1] > 500_000:
+                clusters.append([mark])
+            else:
+                clusters[-1].append(mark)
+        periods_us = [
+            (following[0] - current[0]) / 1_000.0
+            for current, following in zip(clusters, clusters[1:])
+        ]
+        return {
+            "steps": len(clusters),
+            "mean_batch": statistics.fmean(map(len, clusters)),
+            "median_batch": median(map(len, clusters)),
+            "mean_period_us": statistics.fmean(periods_us),
+            "median_period_us": median(periods_us),
+        }
+
+    records = timing_records(Path(run["fire_timing"]["artifact"]))
+    epoch_ns = int(
+        run["summary"]["config"]["client timing epoch monotonic ns"]
+    )
+    waves = [
+        record
+        for record in records
+        if record.get("event") == "scheduler_wave"
+        and n5["start_s"]
+        <= (
+            int(record["dispatch_started_us"]) * 1_000 - epoch_ns
+        )
+        / 1_000_000_000.0
+        < n5["end_s"]
+    ]
+    periods_us = [
+        int(following["dispatch_started_us"])
+        - int(current["dispatch_started_us"])
+        for current, following in zip(waves, waves[1:])
+    ]
+    selected_wave_ids = {int(record["wave_id"]) for record in waves}
+    cuda_waves = [
+        record
+        for record in records
+        if record.get("event") == "cuda_submit"
+        and int(record["wave_id"]) in selected_wave_ids
+    ]
+    stage_fields = (
+        "host_total_us",
+        "begin_pull_validate_us",
+        "wire_compose_us",
+        "forward_enqueue_us",
+        "settlement_enqueue_us",
+        "finish_epilogue_us",
+        "finish_settle_prep_us",
+    )
+    host_stage_median_us = {}
+    for field in stage_fields:
+        values = [
+            float(record[field])
+            for record in cuda_waves
+            if isinstance(record.get(field), (int, float))
+        ]
+        if values:
+            host_stage_median_us[field] = median(values)
+    config = run["summary"]["config"]
+    return {
+        "waves": len(waves),
+        "mean_batch": statistics.fmean(
+            float(record["batch_size"]) for record in waves
+        ),
+        "median_batch": median(
+            float(record["batch_size"]) for record in waves
+        ),
+        "mean_period_us": statistics.fmean(periods_us),
+        "median_period_us": median(periods_us),
+        "mean_active_pipelines": config.get(
+            "wave avg active pipelines"
+        ),
+        "mean_missing_pipelines": config.get(
+            "wave avg missing pipelines"
+        ),
+        "host_stage_median_us": host_stage_median_us,
+    }
+
+
+def aggregate_steady_waves(
+    runs: list[dict[str, Any]],
+    summaries: list[dict[str, Any]],
+    traces_by_run: list[list[RequestTrace]],
+) -> dict[str, Any]:
+    rows = [
+        {
+            "engine": run["engine"],
+            "repetition": run["repetition"],
+            **steady_wave_run(run, summary, traces),
+        }
+        for run, summary, traces in zip(runs, summaries, traces_by_run)
+    ]
+    engines = {}
+    for engine in ("pie", "vllm"):
+        selected = [row for row in rows if row["engine"] == engine]
+        engines[engine] = {
+            key: median(float(row[key]) for row in selected)
+            for key in (
+                "mean_batch",
+                "median_batch",
+                "mean_period_us",
+                "median_period_us",
+            )
+        }
+        if engine == "pie":
+            engines[engine].update(
+                {
+                    key: median(float(row[key]) for row in selected)
+                    for key in (
+                        "mean_active_pipelines",
+                        "mean_missing_pipelines",
+                    )
+                }
+            )
+    return {"runs": rows, "engines": engines}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("comparison", type=Path)
@@ -769,6 +957,24 @@ def main() -> None:
                 deficit_gap * vllm_lane_rate
             ),
         }
+    steady_wave = aggregate_steady_waves(runs, summaries, traces_by_run)
+    pie_whole = engines["pie"]["summary_output_tok_per_s"]
+    vllm_whole = engines["vllm"]["summary_output_tok_per_s"]
+    pie_steady = engines["pie"]["n5_steady_aggregate_tok_per_s"]
+    vllm_steady = engines["vllm"]["n5_steady_aggregate_tok_per_s"]
+    bridge = {
+        "pie_whole_tok_per_s": pie_whole,
+        "vllm_whole_tok_per_s": vllm_whole,
+        "whole_gap_tok_per_s": vllm_whole - pie_whole,
+        "steady_gap_tok_per_s": vllm_steady - pie_steady,
+        "pie_edge_penalty_tok_per_s": pie_steady - pie_whole,
+        "vllm_edge_gain_over_n5_tok_per_s": vllm_whole - vllm_steady,
+    }
+    bridge["residual_tok_per_s"] = bridge["whole_gap_tok_per_s"] - (
+        bridge["steady_gap_tok_per_s"]
+        + bridge["pie_edge_penalty_tok_per_s"]
+        + bridge["vllm_edge_gain_over_n5_tok_per_s"]
+    )
     payload = {
         "schema": 1,
         "comparison": str(args.comparison.resolve()),
@@ -781,6 +987,8 @@ def main() -> None:
         "runs": summaries,
         "engines": engines,
         "outer_frame": outer_frame,
+        "steady_wave": steady_wave,
+        "bridge": bridge,
         "pie_lane_states": pie_states,
     }
     output = args.json_out or args.output_dir / "gap-ledger.json"

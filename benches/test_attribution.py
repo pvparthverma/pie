@@ -18,10 +18,7 @@ from analyze_gap_ledger import (
     occupancy_rows,
 )
 from common import resolve_local_model
-from pie_bench import (
-    reconstruct_return_anchored_arrivals,
-    reconstruct_token_arrivals,
-)
+from pie_bench import reconstruct_token_arrivals
 from run_text_compare import extract_fire_timing
 
 
@@ -185,12 +182,6 @@ class GapLedgerTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "expected 4"):
             reconstruct_token_arrivals(0.1, [20_000, 30_000], 4)
-        reconstructed = reconstruct_return_anchored_arrivals(
-            0.15, [20_000, 30_000], 3
-        )
-        for actual, expected in zip(reconstructed, (0.1, 0.12, 0.15)):
-            self.assertAlmostEqual(actual, expected)
-
     def test_occupancy_windows_and_lane_seconds_are_exact(self) -> None:
         traces = [
             RequestTrace("a", 0.0, (0.1, 0.2, 0.8), 0.81, None),
