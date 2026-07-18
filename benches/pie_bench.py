@@ -829,6 +829,11 @@ async def run(args: argparse.Namespace):
                 pre_stats = json.loads(body)
         except Exception:
             pass
+        n11_roundtrip = os.environ.get("PIE_N11_ROUNDTRIP")
+        if n11_roundtrip:
+            ok, body = await client.query("n11_roundtrip_start", "")
+            if not ok:
+                raise RuntimeError(f"failed to start N11 roundtrip ledger: {body}")
         print("[pie-bench] measured-start", flush=True)
         profiler_task = None
         if (
@@ -874,6 +879,11 @@ async def run(args: argparse.Namespace):
                 with contextlib.suppress(asyncio.CancelledError):
                     await profiler_task
             print("[pie-bench] measured-end", flush=True)
+        if n11_roundtrip:
+            ok, body = await client.query("n11_roundtrip_take", "")
+            if not ok:
+                raise RuntimeError(f"failed to fetch N11 roundtrip ledger: {body}")
+            engine_config["n11 roundtrip ledger"] = json.loads(body)
         if args.mode == "tput" and args.defer_start:
             measured = [r.latency_s for r in results if r.ok]
             if measured:

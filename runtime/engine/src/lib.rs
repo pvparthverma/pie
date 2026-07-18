@@ -3,6 +3,7 @@
 pub mod bootstrap;
 pub mod driver;
 pub mod inferlet;
+pub(crate) mod n11_roundtrip;
 pub(crate) mod pipeline;
 pub mod offload {
     pub use crate::pipeline::offload::{
