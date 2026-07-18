@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "written_before_bisect_runs": true,
+  "reason": "Arm A failed the tree-drift gate. The 29,781 factorial binary was ephemeral: committed source at 60ecd69d still had guest3/cap3, while the experiment used scheduler cap2. Commit 0c8036e5 later changed both committed defaults to depth2.",
+  "same_engine": {
+    "source_commit": "32c3eac9",
+    "scheduler_cap": 2,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "compact_device_ledger": true
+  },
+  "treatment": {
+    "control": "current compiled guest depth2",
+    "candidate": "compiled guest depth3 from the pre-0c8036e5 SDK constant",
+    "repetitions": 3
+  },
+  "prediction": {
+    "guest3_whole_gain_fraction_min": 0.05,
+    "guest3_missing_change": "lower or unchanged",
+    "guest3_demotions_change": "lower or unchanged",
+    "mechanism": "guest3 with scheduler cap2 leaves one queued ready credit as a replenishment reservoir"
+  },
+  "decision": {
+    "tree_drift_located": "guest3 improves whole >=5% and moves toward the 29,781 anchor",
+    "not_located": "guest3 gain <2%",
+    "landing": "none; diagnosis only"
+  }
+}
