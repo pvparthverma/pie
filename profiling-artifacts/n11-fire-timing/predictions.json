@@ -142,5 +142,10 @@
       "first-output SHA differs from 66fdcecbbed100f1",
       "any logical request fails"
     ]
+  },
+  "operator_override_after_arm_A": {
+    "instruction": "그냥 다해",
+    "effect": "Continue B/C/D despite the preregistered tree-drift stop. Tree-drift remains a reported failure and no affected magnitude is promoted as ratified ground truth.",
+    "recorded_before_B_C_D": true
   }
 }
