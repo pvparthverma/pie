@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "status": "FAILED_GATES_BRANCHED",
+  "prediction_commit": "4f7fd523163df173834b71674c7938add2d172a2",
+  "shape": "depth2, c0/256, 128 output tokens, n=3/arm",
+  "baseline_resolution": {
+    "worktree_source_default_before_a0": {
+      "worker_threads": 32,
+      "worker_derivation": "available_parallelism=32 capped at 64",
+      "prewarm_width": 64,
+      "runahead_depth": 3
+    },
+    "operator_ground_truth_depth": 2,
+    "n9_depth2_baseline_cell": "workers32/prewarm64",
+    "n9_whole_tok_per_s": 29440.882643357287,
+    "factorial_cell_whole_tok_per_s": 29169,
+    "mismatch": "The worktree retained the superseded depth-3 source default. The depth-2 correction is retained independently; the workers16 pin is not promoted."
+  },
+  "build_provenance": {
+    "source_parent": "4f7fd523163df173834b71674c7938add2d172a2",
+    "embedded_engine_sha256": "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899",
+    "experiment_branch": "experiments/north-star-a0-pin"
+  },
+  "arms": {
+    "baseline_workers32_prewarm64": {
+      "whole_tok_per_s": 27618.825286247586,
+      "steady_tok_per_s": 39269.8792501098,
+      "steady_missing_per_wave": 2.933333333333333,
+      "steady_deferred_per_wave": 1.5342465753424657,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 286
+    },
+    "candidate_workers16_prewarm64": {
+      "whole_tok_per_s": 26780.145659615075,
+      "steady_tok_per_s": 37328.82011254768,
+      "steady_missing_per_wave": 10.2987012987013,
+      "steady_deferred_per_wave": 5.9480519480519485,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 468
+    }
+  },
+  "paired_candidate_gain_fraction": {
+    "whole": [-0.0328482074132479, -0.008148655147716455, 0.011006384879983067],
+    "steady": [-0.061290833784890975, -0.00894965494166422, -0.07322192102016445]
+  },
+  "bitwise": {
+    "shape_256": "66fdcecbbed100f1",
+    "shape_128": "66fdcecbbed100f1",
+    "passed": true
+  },
+  "decision_rules": {
+    "whole_reproduces_29781_within_3pct": false,
+    "steady_reproduces_40596_within_3pct": false,
+    "missing_not_over_2x_n9": true,
+    "deferred_not_over_2x_n9": true,
+    "demotions_not_over_2x_n9": false,
+    "bitwise_both_shapes": true
+  },
+  "verdict": "Do not land the workers16 pin. It lost whole throughput in 2/3 pairs, lost steady in 3/3, missed both reproduction bands, and raised median absolute demotions to 468. Preserve the attempt on its experiment branch. Retain only the separately ratified depth-2 default correction.",
+  "artifacts": {
+    "predictions": "predictions.json",
+    "analysis": "analysis.json",
+    "raw_runs_local": "ab/",
+    "c1_128_local": "c1-128.json"
+  }
+}

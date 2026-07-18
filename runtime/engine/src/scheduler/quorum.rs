@@ -23,20 +23,16 @@ use super::stats::SchedulerStats;
 use super::worker::FireClause;
 use crate::scheduler::ProcessId;
 
-/// Default run-ahead depth: one batch computing plus TWO prefetched
-/// (operator directive, V6 iteration 65, superseding iteration 32's
-/// depth-2 ruling). Measured basis on the unlimited-batch shape: guest
-/// resubmit latency is ~2.4 ms p50 under a 256-task wake burst against a
-/// ~6 ms wave, so with only one fire queued the wave barrier waits on the
-/// last resubmits (fires_wait 0.65 ms p50, 50% pipelined); a second
-/// queued fire puts the next wave's fires in the engine a full wave
-/// early (fires_wait 0.00, 80% pipelined, +8.5% tput).
+/// Default run-ahead depth: one batch computing plus one prefetched.
+/// The N9 depth dose-response superseded the older depth-3 default:
+/// depth 2 reduced missing/deferred enough to win steady throughput in
+/// all three paired production-shape runs while retaining pre-enqueue.
 /// `PIE_SCHED_MAX_IN_FLIGHT` may reduce this; depth above three is
 /// intentionally capped because the CUDA driver sizes its pinned staging
 /// pools from this value (`kSchedulerMaxInFlight` in
 /// driver/cuda/src/runahead.hpp — staging depth must EXCEED run-ahead,
 /// so raising this without raising that re-serializes every submit).
-const DEFAULT_MAX_IN_FLIGHT: usize = 3;
+const DEFAULT_MAX_IN_FLIGHT: usize = 2;
 const MAX_IN_FLIGHT: usize = 3;
 
 const COLD_HOLD_US: u64 = 2_000;

@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "runs": [
+    {
+      "arm": "baseline-w32",
+      "repetition": 1,
+      "whole_tok_per_s": 27618.825286247586,
+      "steady_tok_per_s": 39766.11868301883,
+      "steady_waves": 75,
+      "steady_mean_batch": 251.6,
+      "steady_missing_per_wave": 2.933333333333333,
+      "steady_deferred_per_wave": 1.4666666666666666,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 286,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899",
+      "source_commit": null,
+      "ramp_end_s": 0.272052218,
+      "drain_start_s": 0.874967254,
+      "wall_s": 1.1864371370029403
+    },
+    {
+      "arm": "candidate-w16",
+      "repetition": 1,
+      "whole_tok_per_s": 26711.59638473467,
+      "steady_tok_per_s": 37328.82011254768,
+      "steady_waves": 77,
+      "steady_mean_batch": 237.9090909090909,
+      "steady_missing_per_wave": 10.2987012987013,
+      "steady_deferred_per_wave": 5.9480519480519485,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 513,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899",
+      "source_commit": null,
+      "ramp_end_s": 0.257745358,
+      "drain_start_s": 0.98247426,
+      "wall_s": 1.2267331210023258
+    },
+    {
+      "arm": "baseline-w32",
+      "repetition": 2,
+      "whole_tok_per_s": 27711.75628873905,
+      "steady_tok_per_s": 39269.8792501098,
+      "steady_waves": 73,
+      "steady_mean_batch": 254.46575342465752,
+      "steady_missing_per_wave": 0.0,
+      "steady_deferred_per_wave": 1.5342465753424657,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 257,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899",
+      "source_commit": null,
+      "ramp_end_s": 0.250161302,
+      "drain_start_s": 0.879055954,
+      "wall_s": 1.1824584360001609
+    },
+    {
+      "arm": "candidate-w16",
+      "repetition": 2,
+      "whole_tok_per_s": 27485.942743204552,
+      "steady_tok_per_s": 38918.4273812205,
+      "steady_waves": 76,
+      "steady_mean_batch": 244.23684210526315,
+      "steady_missing_per_wave": 8.5,
+      "steady_deferred_per_wave": 3.263157894736842,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 418,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899",
+      "source_commit": null,
+      "ramp_end_s": 0.269961293,
+      "drain_start_s": 0.940427451,
+      "wall_s": 1.1921730430040043
+    },
+    {
+      "arm": "baseline-w32",
+      "repetition": 3,
+      "whole_tok_per_s": 26488.601912038524,
+      "steady_tok_per_s": 38302.49573050432,
+      "steady_waves": 78,
+      "steady_mean_batch": 246.24358974358975,
+      "steady_missing_per_wave": 6.102564102564102,
+      "steady_deferred_per_wave": 3.6538461538461537,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 336,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899",
+      "source_commit": null,
+      "ramp_end_s": 0.253164028,
+      "drain_start_s": 0.87874378,
+      "wall_s": 1.2370603820018005
+    },
+    {
+      "arm": "candidate-w16",
+      "repetition": 3,
+      "whole_tok_per_s": 26780.145659615075,
+      "steady_tok_per_s": 35497.91341325015,
+      "steady_waves": 78,
+      "steady_mean_batch": 222.74358974358975,
+      "steady_missing_per_wave": 22.28205128205128,
+      "steady_deferred_per_wave": 10.833333333333334,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 468,
+      "first_request_sha256_prefix": "66fdcecbbed100f1",
+      "embedded_engine_sha256": "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899",
+      "source_commit": null,
+      "ramp_end_s": 0.249898842,
+      "drain_start_s": 0.943795412,
+      "wall_s": 1.2235930460010422
+    }
+  ],
+  "arms": {
+    "baseline-w32": {
+      "whole_tok_per_s": 27618.825286247586,
+      "steady_tok_per_s": 39269.8792501098,
+      "steady_mean_batch": 251.6,
+      "steady_missing_per_wave": 2.933333333333333,
+      "steady_deferred_per_wave": 1.5342465753424657,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 286.0,
+      "ramp_end_s": 0.253164028,
+      "drain_start_s": 0.87874378,
+      "wall_s": 1.1864371370029403,
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "embedded_engine_sha256es": [
+        "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899"
+      ]
+    },
+    "candidate-w16": {
+      "whole_tok_per_s": 26780.145659615075,
+      "steady_tok_per_s": 37328.82011254768,
+      "steady_mean_batch": 237.9090909090909,
+      "steady_missing_per_wave": 10.2987012987013,
+      "steady_deferred_per_wave": 5.9480519480519485,
+      "steady_depth_capped_per_wave": 0.0,
+      "absolute_demotions": 468.0,
+      "ramp_end_s": 0.257745358,
+      "drain_start_s": 0.943795412,
+      "wall_s": 1.2235930460010422,
+      "first_request_sha256_prefixes": [
+        "66fdcecbbed100f1"
+      ],
+      "embedded_engine_sha256es": [
+        "9784a13acc0c0f7816d62fc31b0f34143af50af3c6c2977efb1d70f9d07fa899"
+      ]
+    }
+  },
+  "candidate_paired_gain_fraction": {
+    "whole_tok_per_s": [
+      -0.0328482074132479,
+      -0.008148655147716455,
+      0.011006384879983067
+    ],
+    "steady_tok_per_s": [
+      -0.061290833784890975,
+      -0.00894965494166422,
+      -0.07322192102016445
+    ]
+  },
+  "decision": {
+    "whole_reproduces_factorial_within_3pct": false,
+    "steady_reproduces_factorial_within_3pct": false,
+    "c1_256_shape_matches": true,
+    "missing_gate": true,
+    "deferred_gate": true,
+    "demotion_gate": false,
+    "promotion": false
+  }
+}

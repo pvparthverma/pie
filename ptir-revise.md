@@ -4102,3 +4102,30 @@ Raw best versus balanced Pareto is an operator objective choice, not a
 self-ratified default.
 
 Report: `profiling-artifacts/supply-sweep/final-report.json`.
+
+### Iteration 88 — north-star A0 fresh gate rejects the workers16 pin
+
+Predictions were committed before arms (`4f7fd523`). Baseline resolution found
+two facts: the host-derived runtime default resolves to workers32/prewarm64 on
+this 32-CPU box, so N9's 29,441 depth-2 result corresponds to the factorial's
+workers32/prewarm64 cell (29,169); and this worktree had retained the older
+depth-3 source default despite the north-star order naming depth2 as landed.
+The depth-2 source correction is therefore retained independently.
+
+Fresh paired depth-2 A/B on one binary (`9784a13a...`), n=3:
+
+| arm | whole | steady | missing | deferred | depth-capped | demotions |
+|---|---:|---:|---:|---:|---:|---:|
+| workers32/prewarm64 | 27,619 | 39,270 | 2.93 | 1.53 | 0 | 286 |
+| workers16/prewarm64 | 26,780 | 37,329 | 10.30 | 5.95 | 0 | 468 |
+
+Workers16 whole deltas were -3.28%/-0.81%/+1.10%; steady was
+-6.13%/-0.89%/-7.32%. It missed both preregistered +/-3% reproduction bands
+(29,781 whole, 40,596 steady) and exceeded the 2x demotion gate. Missing and
+deferred stayed inside their 2x gates. First-output SHA remained
+`66fdcecbbed100f1` on both 256- and 128-request shapes.
+
+**Verdict: FAILED GATES, BRANCHED.** The workers16 pin is preserved only on
+`experiments/north-star-a0-pin`; it does not become production. The fresh
+workers32/depth2 result replaces the stale A0 arithmetic for this run.
+Machine report: `profiling-artifacts/north-star-a0/final-report.json`.
