@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "status": "PERTURBATION_VOID_BRANCHED",
+  "prediction_commit": "4aeadf88",
+  "shape": "depth2, workers32, c0/256, 128 output tokens",
+  "pairs_completed": 1,
+  "promoted_measurements": 0,
+  "build_provenance": {
+    "embedded_engine_sha256": "dfe36cb819089a400aea6b9c40c1419b62d77721c485b109e5809e743959cf94",
+    "experiment_branch": "experiments/north-star-c1-scheduler-cost",
+    "implementation_commit": "be9f950e"
+  },
+  "perturbation_pair": {
+    "flag_off": {
+      "whole_tok_per_s": 27254.38928007079,
+      "steady_tok_per_s": 39584.48844131156,
+      "steady_missing_per_wave": 0,
+      "steady_deferred_per_wave": 2.12,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 107,
+      "first_request_sha256_prefix": "66fdcecbbed100f1"
+    },
+    "flag_on": {
+      "whole_tok_per_s": 26647.28569923152,
+      "steady_tok_per_s": 36122.81655920553,
+      "steady_missing_per_wave": 13.038461538461538,
+      "steady_deferred_per_wave": 9.628205128205128,
+      "steady_depth_capped_per_wave": 0,
+      "absolute_demotions": 281,
+      "first_request_sha256_prefix": "66fdcecbbed100f1"
+    },
+    "delta_fraction": {
+      "whole": -0.022275409780897704,
+      "steady": -0.08745020123900771
+    },
+    "gate": "FAILED: both exceed +/-0.5%"
+  },
+  "void_directional_counters": {
+    "warning": "These values diagnose observer amplification only. They are not accepted scheduler-cost measurements.",
+    "waves": 200,
+    "scan_pass_count": 34778,
+    "scan_pass_ns_sum": 499785162,
+    "peek_pass_count": 8877,
+    "peek_pass_ns_sum": 236967757,
+    "decision_count": 8877,
+    "decision_ns_sum": 20191325,
+    "decision_wait_count": 8677,
+    "decision_fire_count": 200,
+    "poll_timeout_count": 437,
+    "dispatch_pass_count": 200,
+    "dispatch_pass_ns_sum": 28809665,
+    "reevaluations_per_wave": 44.385,
+    "poll_timeouts_per_wave": 2.185
+  },
+  "compose_definition": {
+    "existing_7_3us_line": "GPU compose_fixed_decode duration scaled from Nsight.",
+    "excluded": [
+      "Rust peek_launch_batch",
+      "wait-all decision",
+      "dispatch queue scan and batch build",
+      "driver-lane hop",
+      "host wire composition"
+    ]
+  },
+  "verdict": "C1 is void. The aggregate timer/atomic observer changed whole by -2.23% and steady by -8.75%, so neither the timer sums nor procfs thread samples may enter the scheduler-cost ledger. No scheduler materiality verdict is made and no scheduler-core optimization is authorized.",
+  "production_state": {
+    "instrumentation_landed": false,
+    "observer_landed": false
+  },
+  "artifacts": {
+    "predictions": "predictions.json",
+    "analysis": "analysis.json",
+    "raw_pair_local": "perturbation/"
+  }
+}

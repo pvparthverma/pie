@@ -78,3 +78,16 @@ semantics.
 **Recommendation:** require an aggregate device-composed/pending-source census
 before re-scoping N3. Do not build a duplicate value carrier or implicit chain
 under the current unattended authorization. Full delta: `ptir-n3-delta.md`.
+
+## C1 scheduler-cost observer is perturbation-void
+
+The aggregate-only timer/counter plus four-snapshot procfs observer changed
+whole by -2.23% and steady by -8.75% in its first flag-off/on pair, far beyond
+the +/-0.5% gate. The observer ran 34,778 scan-pass timers and 8,877 preview/
+decision timers over 200 waves; even aggregate atomics at that reevaluation
+frequency changed scheduling behavior.
+
+**Recommendation:** accept no scheduler-cost magnitude from this run. A future
+observer must sample outside the process or use hardware tracing unavailable
+on this host. Scheduler-core rework remains design-only. The failed observer is
+preserved on `experiments/north-star-c1-scheduler-cost`.

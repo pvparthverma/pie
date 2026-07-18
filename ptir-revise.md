@@ -4263,3 +4263,25 @@ parks scheduler rework. The existing 7.3 us "compose" line is explicitly the
 GPU `compose_fixed_decode` Nsight duration, not Rust scheduler cost.
 Flag-on/off n=3 must stay within +/-0.5% whole and steady or the vantage is
 voided.
+
+### Iteration 95 — C1 scheduler-cost vantage fails perturbation gate
+
+The first flag-off/on pair was enough to void the vantage:
+
+| arm | whole | steady | missing | deferred | depth-capped | demotions |
+|---|---:|---:|---:|---:|---:|---:|
+| off | 27,254 | 39,584 | 0 | 2.12 | 0 | 107 |
+| on | 26,647 | 36,123 | 13.04 | 9.63 | 0 | 281 |
+
+Whole moved -2.23% and steady -8.75%, both far outside +/-0.5%. Bitwise SHA
+remained `66fdcecbbed100f1`, but performance perturbation is dispositive.
+
+Directional observer counts explain the sensitivity but are NOT promoted:
+34,778 nonblocking scan passes and 8,877 preview/decisions over 200 waves
+(44.4 reevaluations/wave), plus 437 poll timeouts. Timer reads and aggregate
+atomics at that cadence changed the scheduler being measured, repeating N8 A1.
+
+**Verdict: C1 VOID, BRANCHED.** No CPU or per-pass magnitude enters the ledger,
+and no scheduler-core build is authorized. The 7.3 us compose line remains the
+GPU `compose_fixed_decode` Nsight duration, not host scheduler cost. Report:
+`profiling-artifacts/scheduler-cost/final-report.json`.
