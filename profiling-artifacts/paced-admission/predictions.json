@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "written_before_arms": true,
+  "prediction_source": "ptir-paced-admission-delta.md",
+  "shape": {
+    "requests": 256,
+    "concurrency": 0,
+    "output_tokens_per_request": 128,
+    "runahead_depth": 2,
+    "worker_threads": 32,
+    "repetitions": 3
+  },
+  "baseline": {
+    "whole_tok_per_s": 27618.825286247586,
+    "steady_tok_per_s": 39269.8792501098,
+    "wall_s": 1.1864371370029403,
+    "ramp_end_ms": 253.164028,
+    "steady_missing_per_wave": 2.933333333333333,
+    "steady_deferred_per_wave": 1.5342465753424657,
+    "absolute_demotions": 286
+  },
+  "design": {
+    "max_active_births": 32,
+    "cohort_size": 8,
+    "cohort_interval_us": 2500,
+    "maximum_overlapping_cohorts": 4,
+    "release_span_ms": 77.5
+  },
+  "predictions": {
+    "first_ready_span_ms": {
+      "point": 95,
+      "falsified_above": 150
+    },
+    "whole_tok_per_s": {
+      "point": 36900,
+      "promotion_minimum": 28999.766550559966
+    },
+    "steady_tok_per_s": {
+      "point": 39100,
+      "promotion_minimum": 38877.1804576087
+    },
+    "ramp_missing_per_wave": {
+      "baseline": 49.044444444444444,
+      "point": 20,
+      "falsified_above": 30
+    },
+    "steady_missing_per_wave_max": 15.486486486486486,
+    "birth_concurrency_max": 32,
+    "service_p50_ms_at_concurrency_25_32_max": 30,
+    "entry_reduction_ms": 158,
+    "drain_reduction_ms": {
+      "point": 140,
+      "minimum_fraction_of_entry_reduction": 0.5
+    },
+    "first_request_sha256_prefix": "66fdcecbbed100f1"
+  },
+  "decision_rules": {
+    "promotion": "Paired n=3 whole gain >=5%, steady >=baseline-1%, both c1 shapes bitwise, and missing/deferred/demotions each <=2x the paired baseline.",
+    "positive_below_threshold": "Branch and memo; do not land.",
+    "stop": "Stop Track A2 immediately if any production-shape run has steady missing >15.4865/wave.",
+    "iterations": "At most two implementations. Iteration 2 is CPU-pool isolation only if pacing improves the envelope but steady loses from replenishment contention."
+  },
+  "measurement": {
+    "vantage": "Existing PIE_LEDGER_TIMING lifecycle and scheduler-wave stamps only.",
+    "new_vantage": false,
+    "conservation": "Entry envelope change plus drain envelope change plus steady-rate wall equivalent must sum to whole-wall change with an explicit residual."
+  }
+}

@@ -4129,3 +4129,23 @@ deferred stayed inside their 2x gates. First-output SHA remained
 `experiments/north-star-a0-pin`; it does not become production. The fresh
 workers32/depth2 result replaces the stale A0 arithmetic for this run.
 Machine report: `profiling-artifacts/north-star-a0/final-report.json`.
+
+### Iteration 89 — paced birth-admission design frozen before implementation
+
+`ptir-paced-admission-delta.md` replaces "widen prewarm" with a FIFO paced
+birth coordinator. The production target is at most 32 concurrent births,
+released in cohorts of 8 every 2.5 ms (four overlapping cohorts). The existing
+permit lifetime is preserved exactly: acquire before instantiate, release at
+first execution admission. Wait-all, scheduler membership, admission meaning,
+driver behavior, and guest decode ownership are untouched.
+
+The CPU-unification precheck reuses A0 traces. Median missing/wave is 49.04
+during ramp versus 3.63 at steady (13.5x) while birth work is active, supporting
+a direct test of burst smoothing before any separate-runtime surgery.
+
+Predictions are registered in
+`profiling-artifacts/paced-admission/predictions.json`: 95 ms first-ready span,
+36.9k whole, 39.1k steady, ramp missing <=20/wave. Falsification bounds are
+150 ms first-ready, >32 observed births, >30 ms service p50 at concurrency
+25-32, or ramp missing >30/wave. Landing remains the narrower universal gate:
+whole +>=5%, steady >=-1%, c1 bitwise on both shapes, and counters <=2x.
