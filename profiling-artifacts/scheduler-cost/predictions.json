@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "written_before_arms": true,
+  "shape": {
+    "requests": 256,
+    "concurrency": 0,
+    "output_tokens_per_request": 128,
+    "runahead_depth": 2,
+    "worker_threads": 32
+  },
+  "reference": {
+    "whole_tok_per_s": 27619,
+    "steady_tok_per_s": 39270,
+    "steady_wave_period_us": 6100,
+    "cpu_windows_s": {
+      "ramp": [0, 0.25],
+      "steady": [0.35, 0.8]
+    }
+  },
+  "predictions": {
+    "scheduler_cpu_core_fraction": {
+      "ramp": {
+        "point": 0.3,
+        "range": [0.15, 0.6]
+      },
+      "steady": {
+        "point": 0.18,
+        "range": [0.08, 0.35]
+      }
+    },
+    "reevaluations_per_wave": {
+      "point": 12,
+      "range": [6, 24]
+    },
+    "poll_timeouts_per_wave": {
+      "point": 6,
+      "range": [2, 18]
+    },
+    "decision_mean_us": {
+      "point": 7,
+      "range": [4, 12]
+    },
+    "peek_pass_mean_us": {
+      "point": 35,
+      "range": [15, 80]
+    },
+    "dispatch_pass_mean_us": {
+      "point": 110,
+      "range": [60, 200]
+    },
+    "scheduler_scan_pass_mean_us": {
+      "point": 65,
+      "range": [25, 150]
+    }
+  },
+  "materiality_thresholds": {
+    "confirmed_us_per_wave": 30.5,
+    "refuted_below_us_per_wave": 15.25,
+    "scheduler_cpu_core_fraction": 0.1,
+    "poll_amplification_per_wave": 5,
+    "perturbation_max_abs_fraction": 0.005
+  },
+  "measurement": {
+    "scheduler_scan_scope": "Nonblocking scheduler pass: channel drain, retire, and dispatch_ready_items; excludes recv/recv_timeout.",
+    "peek_scope": "Exact peek_launch_batch call.",
+    "decision_scope": "Every decide_candidate_wave_at outcome, including Wait.",
+    "dispatch_scope": "Exact dispatch_launch_batch call; excludes driver-lane execution.",
+    "procfs": "Five-or-fewer external cumulative snapshots; ramp=[0,0.25] and steady=[0.35,0.80].",
+    "existing_compose_7_3us": "Nsight-scaled GPU compose_fixed_decode duration. It excludes Rust preview, wait-all decision, dispatch scanning/building, driver-lane hop, and host wire composition."
+  },
+  "decision_rules": {
+    "perturbation": "Flag-on versus flag-off paired n=3 median whole AND steady must each remain within +/-0.5%; otherwise void all measured costs.",
+    "material": "Scheduler policy is material if exclusive measured scheduler work exceeds 30.5 us/wave or pie-sched CPU exceeds 0.10 core in either window.",
+    "park": "If exclusive work is below 15.25 us/wave and scheduler CPU below 0.10 core, incremental scheduler rework remains parked.",
+    "no_build": "Even a material result produces a memo only; scheduler-core optimization is not authorized in this run."
+  }
+}

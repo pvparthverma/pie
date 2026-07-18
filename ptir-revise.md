@@ -4249,3 +4249,17 @@ must show the fraction of steady waves that are device-composed and source
 tokens from pending cells. If >=95%, the host-value premise is refuted and the
 ledger line must be renamed replenishment/launch dependency. Flag-don't-
 improvise applies.
+
+### Iteration 94 — C1 scheduler-cost measurement preregistered
+
+`profiling-artifacts/scheduler-cost/predictions.json` freezes aggregate-only
+timers for the nonblocking scheduler pass, exact preview, every quorum
+decision, poll timeouts, and exact dispatch composition, plus sparse procfs
+thread snapshots over ramp [0,0.25] and steady [0.35,0.80].
+
+Materiality is >=30.5 us exclusive work/wave (0.5% of a 6.1 ms period) or
+>=0.10 pie-sched CPU core in either window. Below 15.25 us/wave and 0.10 core
+parks scheduler rework. The existing 7.3 us "compose" line is explicitly the
+GPU `compose_fixed_decode` Nsight duration, not Rust scheduler cost.
+Flag-on/off n=3 must stay within +/-0.5% whole and steady or the vantage is
+voided.
