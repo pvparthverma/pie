@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "written_before_arms": true,
+  "a0_code_model": {
+    "quorum_missing": {
+      "definition": "Active, not demoted, not composer-deferred, below per-pipeline max in-flight, and absent from the exact candidate batch.",
+      "code": "runtime/engine/src/scheduler/quorum.rs:574-589"
+    },
+    "composer_deferred": {
+      "definition": "Queued engine work scheduled after the current composition cutoff because of pipeline order, same-instance/pipeline one-per-wave grouping, solo/mask incompatibility, request/token/page capacity, or the remaining queue after the cutoff. Deferred pipelines are explicitly excluded from quorum-missing.",
+      "code": "runtime/engine/src/scheduler/worker.rs:2881-3040"
+    },
+    "dispatched": {
+      "definition": "Requests accepted by LaunchGrouping and actually moved into the launch batch; the production measurement uses token_instance_ids from terminally committed fires.",
+      "code": "runtime/engine/src/scheduler/worker.rs:3644-3825"
+    },
+    "composition_cutoff": {
+      "definition": "After the worker drains arrivals and peeks the exact next batch, immediately before WaitAllPolicy decides; the dispatch pass repeats the same grouping rules.",
+      "code": "runtime/engine/src/scheduler/worker.rs:3191-3265"
+    },
+    "depth_capped": {
+      "definition": "An individual active pipeline whose dispatched-but-unretired count is at PIE_SCHED_MAX_IN_FLIGHT. Physical allocation/prep blockage is not included. If the global wave count reaches the cap, no wave decision occurs, so that hold is outside the per-fired-wave idle-lane table.",
+      "code": "runtime/engine/src/scheduler/quorum.rs:545-557,574-587"
+    },
+    "ticket_credit_exhaustion": {
+      "definition": "Per-pipeline runahead credit exhaustion is depth-capped. Allocation-credit exhaustion remains a retrying/blocked preparation and must be classified as prep, not depth-capped.",
+      "code": "runtime/engine/src/scheduler/quorum.rs:108-115; runtime/engine/src/scheduler/worker.rs:2152-2238"
+    }
+  },
+  "a5_predictions": {
+    "depth_2_3_4": {
+      "credit_exhaustion": "If causal, missing falls monotonically with depth; expect at least 10 lanes/wave between depth 2 and 4.",
+      "lead_window": "If structural pre-enqueue depth is causal, composer-deferred rises with depth; expect roughly 5-15 lanes/wave.",
+      "host_order": "If causal, missing/deferred fractions remain within about 2 lanes across depth after cadence normalization."
+    },
+    "worker_threads": {
+      "order_serialization": "32 threads increases missing; 128 threads decreases missing by at least 20% versus 64.",
+      "latency_chain": "Weak response: under 10% missing change, with similar settle-to-eligible latency tails."
+    },
+    "shape_128_requests": {
+      "host_serialization": "Absolute missing and deferred lanes roughly halve; per-hop tail latency and lane-order correlation weaken.",
+      "latency_noise": "Absolute counts halve but missing fraction and latency distributions remain approximately constant."
+    }
+  },
+  "b_predictions": {
+    "join_marginal": {
+      "absorption_cost": "Wave period and demotions increase with joins/wave; positive slope survives batch-width controls.",
+      "refuter": "Near-zero controlled slopes re-open the ramp ruling."
+    },
+    "prefill_capacity": {
+      "separate_owner": "Pie runs narrower or exclusive prefill waves and materially lower prompt-token throughput than vLLM.",
+      "refuter": "Comparable mixed prefill/decode throughput leaves join absorption as ramp owner."
+    },
+    "cohort_release": {
+      "absorption_cost": "Start spread and mirrored drain collapse toward the prefill floor; demotions fall.",
+      "prefill_capacity": "Little ramp/drain movement despite simultaneous instantiated release."
+    },
+    "drain_bridge": {
+      "p1_mirror": "Adding per-lane steady miss count materially increases R-squared above 0.813 and removes most of the 58.4 ms excess.",
+      "independent_drain": "Miss coefficient is weak and residual remains near 58 ms."
+    }
+  }
+}
