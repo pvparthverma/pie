@@ -3834,3 +3834,33 @@ excess and argmax remain deferred.
 
 Machine record:
 `profiling-artifacts/n7-gap-ledger/reconciliation-final/reconciliations.json`.
+
+### Iteration 82 — N8 eligibility attribution FAIL-STOP: observer changes steady rate
+
+N8 predictions and A0 were written and committed before arms (`f10967a2`).
+Code truth recorded there remains valid: quorum-missing excludes demoted,
+composer-deferred, and per-pipeline depth-capped rows; global depth cap
+prevents a decision; physical allocation blockage is prep, not depth.
+
+A1 could not pass the required ±0.5% perturbation gate despite three
+re-vantages:
+
+1. UUID reason arrays before quorum reevaluations: **−8.97%** — void.
+2. Stable 16-bit lane codes, classification only on fired waves:
+   N7-control vs N8 steady medians **34,253 vs 34,939 (+2.00%)** — void.
+3. Immutable cutoff state copied before dispatch, all classification moved
+   after driver post, and the readiness `completion.check()` observer deleted:
+   n=3 whole medians **26,457 vs 26,792 (+1.27%)** — still void.
+
+The bidirectional/speedup effect is exactly the forbidden observer: even
+post-dispatch scheduler work changes the following scheduling pass enough to
+alter wave formation. No A1 reason count, lane identity, latency-chain line,
+arm result, ramp regression, or drain attribution is accepted. Per N8
+discipline A2–A5 and B1–B5 were not run on the perturbed state. The
+experiment probe was reverted; production engine behavior and all N7
+rulings remain unchanged.
+
+Raw record: `profiling-artifacts/n8/FAIL-STOP.json`. A future N8 attempt
+requires a preallocated lock-free binary snapshot drained entirely outside
+the scheduler critical path (or equivalent external observer) before any
+hypothesis arm.

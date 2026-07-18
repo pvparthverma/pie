@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "status": "fail-stop",
+  "reason": "Per-wave per-lane eligibility classification could not satisfy the +/-0.5% perturbation gate.",
+  "accepted": [
+    "A0 code-defined state machine and predictions"
+  ],
+  "void_measurements": [
+    {
+      "vantage": "UUID reason arrays before every quorum reevaluation",
+      "baseline_tok_per_s": 27319.056518874484,
+      "instrumented_tok_per_s": 24869.83034940655,
+      "delta_fraction": -0.08965266306967024
+    },
+    {
+      "vantage": "compact lane codes, classification only on Fire",
+      "ledger_control_steady_median_tok_per_s": 34252.66230980759,
+      "instrumented_steady_median_tok_per_s": 34938.86076989386,
+      "delta_fraction": 0.020033434302996866
+    },
+    {
+      "vantage": "immutable cutoff snapshot, classification after driver post, readiness observer removed",
+      "baseline_n3_median_tok_per_s": 26457.18270737171,
+      "instrumented_n3_median_tok_per_s": 26792.474493911348,
+      "delta_fraction": 0.01267299660164567
+    }
+  ],
+  "action": {
+    "experiment_probe_reverted": true,
+    "production_engine_unchanged": true,
+    "a1_a5_b1_b5_not_run": true,
+    "ledger_lines_quoted": 0
+  },
+  "raw_artifacts": [
+    "a1-perturbation",
+    "a1-perturbation3",
+    "a1-final",
+    "a1-post"
+  ],
+  "next_vantage_requirement": "Observe eligibility outside the scheduler critical path without delaying either decision or the following scheduling pass, for example a preallocated lock-free binary snapshot drained by an external thread/process."
+}
