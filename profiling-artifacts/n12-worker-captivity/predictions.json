@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "round": "N12 guest3/cap2 rebaseline and ramp-windowed worker captivity",
+  "written_before_any_n12_arm": true,
+  "provenance": {
+    "current_commit_before_n12": "4dd3b2d5",
+    "production_behavior_base": "dd87bef6443fb06c6917a587d8856d4dcf067208",
+    "n11_report_commit": "4dd3b2d5",
+    "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "full_fire_timing": false,
+    "compact_ledger": true
+  },
+  "phase_0": {
+    "repetitions": 3,
+    "reference_whole_tok_per_s": 27618,
+    "G0": "median whole within +/-1.5% of 27618",
+    "accepted_range": [27203.73, 28032.27],
+    "anchor_label": "anchor-guest3-cap2-2026-07-18",
+    "stop": "If G0 fails, stop N12 before phases 1-3."
+  },
+  "phase_1": {
+    "source": "profiling-artifacts/n11-fire-timing/offcpu-bcc-v3/offcpu.txt",
+    "submission_completion_sites": [
+      "bind_instance",
+      "register_channels_bind",
+      "copy_kv",
+      "close_instance",
+      "freeze_or_other"
+    ],
+    "kv_mutex_sites": [
+      "host_kv_working_set",
+      "preemption",
+      "reclaim",
+      "other"
+    ],
+    "fallback": "If symbols cannot split a category, report unsplit core-seconds and top raw stacks verbatim."
+  },
+  "phase_2": {
+    "capture_repetitions_per_window": 2,
+    "controls_per_window_shape": 1,
+    "ramp_window_ms": [0, 350],
+    "steady_window_ms": [1000, 1350],
+    "tid_scope": 16,
+    "G2": "absolute whole throughput delta versus matching no-capture control <=0.5%; otherwise magnitude conditional",
+    "captive_fraction": "non-idle blocked core-seconds / (0.350 * 16)",
+    "rules": {
+      "major": "ramp captive fraction >=15%",
+      "minor": "ramp captive fraction >=5% and <15%",
+      "refuted": "ramp captive fraction <5%",
+      "steady_dominant": "steady RPC-recv fraction >=2x ramp RPC-recv fraction"
+    }
+  },
+  "phase_3": {
+    "repetitions": 2,
+    "interval_ms": 5,
+    "window_ms": [0, 500],
+    "states": [
+      "on_cpu",
+      "idle_park",
+      "rpc_recv",
+      "kv_mutex",
+      "other_block"
+    ],
+    "G3": "absolute whole delta versus no-sampler control <=0.5%; if failed, retry once at 10ms; if still failed, timeline conditional",
+    "coincidence": {
+      "ramp_concentrated": ">=60% of captive worker-time before device first-full",
+      "not_ramp_concentrated": "<=30%",
+      "indeterminate": "between 30% and 60%"
+    },
+    "optional_full_timing": false
+  },
+  "predictions": {
+    "phase_0_whole_tok_per_s": 27618,
+    "phase_0_steady_tok_per_s": 39010,
+    "phase_0_device_first_full_ms": 307,
+    "ramp_rpc_captive_fraction": 0.10,
+    "ramp_kv_captive_fraction": 0.08,
+    "steady_rpc_captive_fraction": 0.20,
+    "steady_kv_captive_fraction": 0.08,
+    "captive_before_first_full_fraction": 0.55
+  },
+  "discipline": {
+    "measurement_only": true,
+    "no_fixes": true,
+    "no_design_proposals": true,
+    "hard_stop": [
+      "first-output SHA differs from 66fdcecbbed100f1",
+      "any request fails",
+      "G0 failure"
+    ]
+  }
+}
