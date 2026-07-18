@@ -22,7 +22,7 @@ pub use data_transfer::InFlightUpload;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -161,6 +161,33 @@ pub async fn recv_messages(
 
 static CLIENT_SERVICES: LazyLock<ServiceMap<ClientId, SessionMessage>> =
     LazyLock::new(ServiceMap::new);
+
+#[derive(Clone, serde::Serialize)]
+struct N10SessionLaunchLedger {
+    client_id: ClientId,
+    corr_id: u32,
+    process_id: Option<ProcessId>,
+    success: bool,
+    installed_before_launch: bool,
+    enqueued_us: Option<u64>,
+    handle_started_us: Option<u64>,
+    parse_finished_us: Option<u64>,
+    spawn_started_us: Option<u64>,
+    spawn_returned_us: Option<u64>,
+    response_started_us: Option<u64>,
+    handle_finished_us: u64,
+}
+
+static N10_SESSION_LAUNCH_LEDGER: LazyLock<Mutex<Vec<N10SessionLaunchLedger>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn record_n10_session_launch(row: N10SessionLaunchLedger) {
+    N10_SESSION_LAUNCH_LEDGER.lock().unwrap().push(row);
+}
+
+fn n10_session_launch_ledger() -> Vec<N10SessionLaunchLedger> {
+    N10_SESSION_LAUNCH_LEDGER.lock().unwrap().clone()
+}
 
 /// Sends a typed process event to a client.
 pub(crate) fn send_event(

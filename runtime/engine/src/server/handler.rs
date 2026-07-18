@@ -35,6 +35,11 @@ impl Session {
 
     pub(super) async fn handle_query(&mut self, corr_id: u32, subject: String, _record: String) {
         match subject.as_str() {
+            "n10_actor_ledger" if crate::scheduler::n10_actor_timing_enabled() => {
+                let body = serde_json::to_string(&super::n10_session_launch_ledger())
+                    .expect("N10 Session ledger must serialize");
+                self.send_response(corr_id, true, body).await;
+            }
             pie_client::message::QUERY_MODEL_STATUS => {
                 let mut stats = serde_json::Map::new();
 
@@ -424,23 +429,20 @@ impl Session {
         self.send_response(corr_id, ok, response).await;
         if timing_enabled {
             let handle_finished_us = crate::scheduler::fire_timing_now_us();
-            crate::scheduler::fire_timing_write(&serde_json::json!({
-                "schema": 1,
-                "source": "runtime",
-                "event": "session_launch_ledger",
-                "client_id": self.id,
-                "corr_id": corr_id,
-                "process_id": process_id,
-                "success": ok,
-                "installed_before_launch": installed_before_launch,
-                "enqueued_us": enqueued_us,
-                "handle_started_us": handle_started_us,
-                "parse_finished_us": parse_finished_us,
-                "spawn_started_us": spawn_started_us,
-                "spawn_returned_us": spawn_returned_us,
-                "response_started_us": response_started_us,
-                "handle_finished_us": handle_finished_us,
-            }));
+            super::record_n10_session_launch(super::N10SessionLaunchLedger {
+                client_id: self.id,
+                corr_id,
+                process_id,
+                success: ok,
+                installed_before_launch,
+                enqueued_us,
+                handle_started_us,
+                parse_finished_us,
+                spawn_started_us,
+                spawn_returned_us,
+                response_started_us,
+                handle_finished_us,
+            });
         }
     }
 }

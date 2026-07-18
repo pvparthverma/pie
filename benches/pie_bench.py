@@ -1064,6 +1064,11 @@ async def run(args: argparse.Namespace):
         except Exception:  # noqa: BLE001
             # Stats are advisory — never break a bench on a failed query.
             pass
+        if os.environ.get("PIE_N10_ACTOR_TIMING"):
+            ok, body = await client.query("n10_actor_ledger", "")
+            if not ok:
+                raise RuntimeError(f"failed to fetch N10 actor ledger: {body}")
+            engine_config["n10 session launch ledger"] = json.loads(body)
 
     if args.dump_first_text and first_output_text[0] is not None:
         import hashlib

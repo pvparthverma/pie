@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from analyze_gap_ledger import (
-    analyze_pie_states,
     first_fire_record,
     summarize_run,
     timing_records,
@@ -109,17 +108,12 @@ def summarize_one(
     payload = json.loads(result_path.read_text())
     run = {
         "engine": "pie",
+        "repetition": int(name.rsplit("-r", 1)[1]),
         "result": str(result_path),
         "summary": payload["summary"],
         "fire_timing": {"artifact": str(timing_path)},
     }
     run_summary, traces = summarize_run(run, derived_dir)
-    state_summary = analyze_pie_states(
-        run,
-        traces,
-        run_summary,
-        derived_dir,
-    )
     records = timing_records(timing_path)
     by_event: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for record in records:
@@ -146,9 +140,13 @@ def summarize_one(
     linker_delay_us: list[float] = []
     singleton_hop_us: list[float] = []
     launch_rows: list[dict[str, Any]] = []
+    session_ledger = payload["summary"]["config"].get(
+        "n10 session launch ledger",
+        [],
+    )
     session_rows_by_process = {
         str(row["process_id"]): row
-        for row in by_event["session_launch_ledger"]
+        for row in session_ledger
         if str(row.get("process_id")) in request_by_process
     }
 
@@ -387,9 +385,6 @@ def summarize_one(
         "singleton_hop_total_ms": (
             distribution_ms(singleton_hop_us) if singleton_hop_us else None
         ),
-        "layer2_lane_second_residual_fraction": state_summary[
-            "residual_fraction"
-        ],
         "queue_growth_csv": str(derived_dir / f"{name}.queue-growth.csv"),
         "waterfall_csv": str(derived_dir / f"{name}.waterfall.csv"),
     }
@@ -464,9 +459,6 @@ def aggregate_arm(rows: list[dict[str, Any]]) -> dict[str, Any]:
     )
     result["max_abs_waterfall_residual_ms"] = max(
         abs(float(row["waterfall_residual_ms"])) for row in rows
-    )
-    result["max_layer2_lane_second_residual_fraction"] = max(
-        abs(float(row["layer2_lane_second_residual_fraction"])) for row in rows
     )
     return result
 
