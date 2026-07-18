@@ -4338,4 +4338,4 @@ c1 is `66fdcecbbed100f1` on both 256 and 128 shapes. Tracked source is clean,
 raw profiling artifacts are retained, and no serve/benchmark processes remain.
 Reports: `ptir-north-star-report.md`,
 `profiling-artifacts/north-star/final-report.json`, and updated
-`ptir-diag.md`.
+`ptir-diag.md`. Patissier wiki: `ptir-north-star-autonomous-run`.

@@ -84,3 +84,5 @@ residual = 0
 - no serve or benchmark processes left
 
 Pending operator decisions are consolidated in `ptir-decisions-pending.md`.
+
+Patissier wiki: `ptir-north-star-autonomous-run`.
