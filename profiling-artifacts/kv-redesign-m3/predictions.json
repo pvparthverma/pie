@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV/fire redesign M2+M3 combined",
+  "status": "RECORDED_BEFORE_MEASUREMENT",
+  "reason_for_combination": "M2 alone failed because decode bind precedes deferred prefill preparation. Prepare-at-submit is the ordering prerequisite that makes the single pass cursor correct.",
+  "predecessor": {
+    "commit": "37e30171",
+    "engine_sha256": "ef44c707e425ac7e201ef0a84c27a160ff8f0a0513a7a55840f6617a63c884ee"
+  },
+  "changes": [
+    "single ForwardPass cursor seeded at bind from the single table state",
+    "prepare inline on the guest task before scheduler submission",
+    "publish mapping/hash state at prepare and success-gate only CAS",
+    "delete pending overlays and fire snapshot pins",
+    "delete scheduler preparation worker, queues, lane ordering, retry/grant plumbing",
+    "delete the KV finalizer executor",
+    "make copy_into completion-synchronous and invalidate copied-page hashes",
+    "reject failed/wrong-pipeline fork, slice, and discard"
+  ],
+  "simplicity_tradeoff": "After bounded cache-root eviction, an unexpected in-lease OutOfPages fail-stops instead of adding a mid-fire wait/grant state machine.",
+  "gates": {
+    "serial_oracle": "256/256 hashes equal to M1",
+    "concurrent": "256/256 complete, zero demotions, no steady missing",
+    "throughput": "At least M1 within noise"
+  }
+}
