@@ -14,9 +14,7 @@
 //! (`Resource<Channel>` handles, the KV/RS working sets) into the component
 //! table — the WIT bind step, not the fire engine.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
 
 use wasmtime::component::{Accessor, HasSelf, Resource};
 use wasmtime_wasi::WasiView;
@@ -50,58 +48,7 @@ enum ChannelPoll {
         fires: Option<crate::pipeline::fire::PendingFires>,
         process_id: uuid::Uuid,
         residency: Arc<Mutex<crate::inferlet::process::ProcessResidency>>,
-        diag_wake_step: Arc<AtomicU64>,
     },
-}
-
-fn diag_wake_jitter_us() -> u64 {
-    static JITTER_US: OnceLock<u64> = OnceLock::new();
-    *JITTER_US.get_or_init(|| {
-        std::env::var("PIE_DIAG_WAKE_JITTER_US")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0)
-    })
-}
-
-fn deterministic_wake_delay(process_id: uuid::Uuid, step: u64, jitter_us: u64) -> u64 {
-    if jitter_us == 0 {
-        return 0;
-    }
-    let raw = process_id.as_u128();
-    let mut value = (raw as u64)
-        ^ ((raw >> 64) as u64)
-        ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-    value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    (value ^ (value >> 31)) % jitter_us
-}
-
-async fn apply_diag_wake_jitter(process_id: uuid::Uuid, step: &AtomicU64) {
-    let jitter_us = diag_wake_jitter_us();
-    if jitter_us == 0 {
-        return;
-    }
-    let step = step.fetch_add(1, Ordering::Relaxed);
-    let delay_us = deterministic_wake_delay(process_id, step, jitter_us);
-    if delay_us != 0 {
-        tokio::time::sleep(Duration::from_micros(delay_us)).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::deterministic_wake_delay;
-
-    #[test]
-    fn diagnostic_wake_jitter_is_deterministic_and_bounded() {
-        let process_id = uuid::Uuid::from_u128(0x1234);
-        assert_eq!(deterministic_wake_delay(process_id, 7, 0), 0);
-        let delay = deterministic_wake_delay(process_id, 7, 1_500);
-        assert!(delay < 1_500);
-        assert_eq!(delay, deterministic_wake_delay(process_id, 7, 1_500));
-        assert_ne!(delay, deterministic_wake_delay(process_id, 8, 1_500));
-    }
 }
 
 fn poll_channel(
@@ -140,7 +87,6 @@ fn poll_channel(
         fires,
         process_id: ctx.id(),
         residency: ctx.residency_handle(),
-        diag_wake_step: ctx.diag_wake_step(),
     })
 }
 
@@ -182,7 +128,6 @@ async fn materialize_channel(
                 fires,
                 process_id,
                 residency,
-                diag_wake_step,
             } => {
                 if let Err(error) =
                     crate::inferlet::process::preemption::await_channel_progress_idle(
@@ -195,7 +140,6 @@ async fn materialize_channel(
                 {
                     return Ok(Err(error));
                 }
-                apply_diag_wake_jitter(process_id, &diag_wake_step).await;
             }
         }
     }
@@ -382,7 +326,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                         )));
                     }
                 }
-
                 cells.push(cell);
             }
 
