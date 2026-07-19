@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N21 homogeneous PTIR stage grouping ablation",
+  "base": "sound B4, c0/256",
+  "arms": [
+    {
+      "name": "G0-r1",
+      "mode": "default grouping"
+    },
+    {
+      "name": "G1-r1",
+      "mode": "homogeneous fast group",
+      "change": "For a non-empty stage task list, place every lane in one execution group without GroupedStageAccumulator signature/topology/alias scans. Keep binding construction and run_generated_stage unchanged."
+    }
+  ],
+  "prediction": {
+    "output": "canonical request-0 SHA",
+    "driver_submit": "at least 10% lower full-width p50",
+    "throughput": "context only because B4 laggard variance remains"
+  },
+  "stop": "If the fast group fails or changes output, do not weaken additional stage semantics."
+}
