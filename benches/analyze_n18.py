@@ -165,6 +165,27 @@ def main() -> None:
         / "scattered-512-r1.log",
         512,
     )
+    scattered_1024 = battery(
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-1024"
+        / "scattered-1024-r1.json",
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-1024"
+        / "scattered-1024-r1.log",
+    )
+    scattered_1024_waves = n5_wave_summary(
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-1024"
+        / "scattered-1024-r1.json",
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-1024"
+        / "scattered-1024-r1.log",
+        1024,
+    )
     report = {
         "schema": 1,
         "date": "2026-07-19",
@@ -295,6 +316,21 @@ def main() -> None:
             },
             "predictions_commit": "89f927ca",
         },
+        "scattered_1024": {
+            "battery": scattered_1024,
+            "wave_metrics": scattered_1024_waves,
+            "vs_scattered_512": {
+                "whole": scattered_1024["whole_tok_per_s"]
+                / scattered_512["whole_tok_per_s"]
+                - 1.0,
+                "steady": scattered_1024["steady_tok_per_s"]
+                / scattered_512["steady_tok_per_s"]
+                - 1.0,
+            },
+            "verdict": "STRUCTURALLY_PARTITIONED_AT_512",
+            "predictions_commit": "8cb7cff5",
+            "instrument_commit": "5c76ff71",
+        },
         "completed_try_arm": {
             "PIE_FIRE_RETRY_MAX": 1_000_000,
             "wait_behavior": "try_lock once; immediate Retry on contention",
@@ -317,6 +353,8 @@ def main() -> None:
             "striped_override_commit": "a9008ba3",
             "striped_instrument_commit": "d9da745e",
             "scattered_512_predictions_commit": "89f927ca",
+            "scattered_1024_predictions_commit": "8cb7cff5",
+            "wrapped_instrument_commit": "5c76ff71",
             "diagnostic_engine_sha256": (
                 "166429d06ae234b77c74749b0bfbc01822dd4a179039c9356"
                 "bc08f2b816bb39a"

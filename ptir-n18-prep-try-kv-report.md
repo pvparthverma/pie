@@ -166,6 +166,33 @@ Versus scattered c0/256, steady rises **6.08%**, while whole falls **8.79%**
 because first-full nearly doubles. The 512-lane arm remains laggard-free; its
 period grows by 89.96% while tokens per wave double.
 
+## Wrapped scattered dummy at c0/1024
+
+The 10,403-page pool cannot provide disjoint 11-page contexts to 1,026
+processes, so the mapping was allowed to wrap and collide.
+
+| Metric | c0/1024 |
+|---|---:|
+| Completion | 1024/1024 |
+| Whole | 20,291.41 tok/s |
+| N5 steady | 33,661.37 tok/s |
+| Missing/wave | **0.000** |
+| Deferred/wave | **500.959** |
+| Demotions | **0** |
+| First-full | 1,288.795 ms |
+| Mean / median width | 508.62 / **512** |
+| Exact width 1024 waves | **0** |
+| Mean wave period | 12.947 ms |
+
+This arm is laggard-free but structurally partitioned at about 512 lanes.
+Across 171 N5 waves, missing is always zero while 170 waves carry deferred
+work (169 have at least 32 deferred; max 512). The second half of the fleet is
+scheduled for the following wave rather than classified late.
+
+Versus scattered c0/512, c0/1024 steady falls **31.82%** and whole falls
+**31.84%**. Increasing admitted inferlets beyond the effective 512-wide
+capacity therefore adds queueing/ramp cost without increasing wave width.
+
 ## Provenance and artifacts
 
 | Item | Value |
