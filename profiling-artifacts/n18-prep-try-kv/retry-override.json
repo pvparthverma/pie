@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "reason": "The initial try-kv arm completed 254/256; both failures were dispatch preparation exceeding the default 1024 retry limit while the KV mutex remained busy.",
+  "initial_result": {
+    "completed": 254,
+    "failed": 2,
+    "whole_tok_per_s": 28466.01,
+    "output_sha": "66fdcecbbed100f1"
+  },
+  "rerun": {
+    "name": "try-kv-r2",
+    "PIE_FIRE_RETRY_MAX": 1000000,
+    "interpretation": "Mechanical completion override only. The preparation worker still never waits or sleeps on KV contention."
+  }
+}
