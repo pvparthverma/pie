@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV/fire redesign M1 exact liveness",
+  "status": "PREREGISTERED",
+  "shape": {
+    "requests": 256,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "max_in_flight": 2,
+    "workers": 16,
+    "max_forward_requests": 256,
+    "warmup": 2
+  },
+  "arms": {
+    "B4": {
+      "name": "immediate predecessor",
+      "engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd"
+    },
+    "M1": {
+      "name": "incremental trie liveness",
+      "change": [
+        "replace whole-store collect_backings with exact_anchors and path_anchors",
+        "detach and recycle backings on the operation that removes the final anchor",
+        "trigger local owner compaction on anchor removal, selection rewrite, child removal, and swap-location unpin"
+      ],
+      "unchanged": [
+        "pending overlays and two-phase commit position",
+        "token/page hash metadata",
+        "synchronous CAS insertion and pruning",
+        "deferred KvStoreExecutor finalization",
+        "GPU launch geometry and copy plan"
+      ]
+    }
+  },
+  "order": [
+    "B4-r1",
+    "M1-r1",
+    "M1-r2",
+    "B4-r2",
+    "B4-r3",
+    "M1-r3"
+  ],
+  "predictions": {
+    "correctness": "256/256 complete; every measured request token hash matches its paired predecessor arm",
+    "shape": "missing = 0 and demotions = 0 in 3/3 M1 runs",
+    "steady": "M1 median N5 steady throughput is at least 8% above B4",
+    "whole": "positive median whole throughput",
+    "cas": "immediate prefix-cache behavior remains unchanged"
+  },
+  "validity": {
+    "accept": "paired rig-noise controls within 1.5%",
+    "conditional": "1.5% to 3%",
+    "void": "over 3%"
+  },
+  "evidence_boundary": "M0.1 refuted literal same-wave boundary lockstep. M1 is justified by N19 R2 intervention evidence, not by the withdrawn 256-GC-in-one-wave narrative."
+}
