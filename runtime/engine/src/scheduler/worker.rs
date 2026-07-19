@@ -260,28 +260,6 @@ fn fire_membership_hash<'a>(logical_fire_ids: impl IntoIterator<Item = &'a u64>)
         })
 }
 
-/// Per-wave token budget (chunked-prefill composition bound, operator-
-/// approved V6 iteration 35). A wave's total forward tokens are capped at
-/// this SCHEDULING budget — far below the driver's capacity limit — so
-/// prefill floods spread across consecutive waves instead of stretching
-/// one wave 2–3× (the measured gate-3/4/5 tail: 300–500-token mixed waves
-/// at 5–7 ms inflight vs the ~3 ms decode cadence). Default 2048 matches
-/// vLLM's max_num_batched_tokens — the comparison system's semantics, the
-/// fairness anchor. Floored at max_forward_requests so a full pure-decode
-/// wave always fits; a single oversized prefill still ships alone (the
-/// first fire in a group bypasses capacity checks). Env:
-/// PIE_SCHED_WAVE_TOKEN_BUDGET.
-fn wave_token_budget() -> usize {
-    static BUDGET: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *BUDGET.get_or_init(|| {
-        std::env::var("PIE_SCHED_WAVE_TOKEN_BUDGET")
-            .ok()
-            .and_then(|value| value.parse::<usize>().ok())
-            .unwrap_or(2048)
-            .max(1)
-    })
-}
-
 #[derive(Default)]
 struct LaunchGrouping {
     instances: HashSet<u64>,
@@ -340,11 +318,8 @@ impl LaunchGrouping {
             return true;
         }
         let usage = batch::request_capacity_usage(request, page_size);
-        let token_cap = limits
-            .max_forward_tokens
-            .min(wave_token_budget().max(limits.max_forward_requests));
         self.count.saturating_add(usage.forward_requests) <= limits.max_forward_requests
-            && self.forward_tokens.saturating_add(usage.forward_tokens) <= token_cap
+            && self.forward_tokens.saturating_add(usage.forward_tokens) <= limits.max_forward_tokens
             && self.page_refs.saturating_add(usage.page_refs) <= limits.max_page_refs
     }
 
@@ -372,7 +347,7 @@ struct LaunchBatchPreview {
     count: usize,
     pipelines: HashSet<ProcessId>,
     /// Pipelines whose queued fires the COMPOSER deferred to the next wave
-    /// (grouping capacity, wave token budget, same-instance dedup). They
+    /// (driver capacity or same-instance dedup). They
     /// are scheduled, not late — the quorum treats them as at-depth, never
     /// missing (zero-straggler gate, V6 iteration 35).
     deferred: HashSet<ProcessId>,
@@ -6502,6 +6477,27 @@ mod tests {
             None,
             false,
         )
+    }
+
+    #[test]
+    fn launch_grouping_uses_driver_token_capacity() {
+        let limits = SchedulerLimits {
+            max_forward_requests: 4,
+            max_forward_tokens: 4096,
+            max_page_refs: 4096,
+        };
+        let mut first = dummy_launch_request(ProcessId::new_v4(), 1);
+        first.request = dummy_prefill(1536);
+        let mut second = dummy_launch_request(ProcessId::new_v4(), 2);
+        second.request = dummy_prefill(1536);
+
+        let mut grouping = LaunchGrouping::default();
+        assert!(grouping.accepts(&first, limits, 16));
+        grouping.push(&first, limits, 16);
+        assert!(
+            grouping.accepts(&second, limits, 16),
+            "the scheduler must not impose a token cap below the driver limit"
+        );
     }
 
     /// Rotating held launches behind wave work must move the WHOLE contiguous

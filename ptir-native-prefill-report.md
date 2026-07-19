@@ -57,9 +57,10 @@ provide remaining prompt work, not hard-code a globally blind chunk size.
 
 ## Current Pie chunking status
 
-Pie still has no automatic long-prompt chunking. `PIE_SCHED_WAVE_TOKEN_BUDGET`
-only distributes complete fires between waves; it cannot split one immutable
-PTIR fire. A fire beyond driver capacity is rejected.
+Pie still has no automatic long-prompt chunking. The scheduler only
+distributes complete fires between waves up to the driver's advertised
+`max_forward_tokens`; it cannot split one immutable PTIR fire. A fire beyond
+driver capacity is rejected.
 
 The simplest next design is a chunkable prefill command whose token debt is
 owned by the scheduler:
