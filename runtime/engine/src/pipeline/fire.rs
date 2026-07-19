@@ -60,10 +60,25 @@ fn diag_prep_try_kv() -> bool {
     })
 }
 
+fn diag_prep_ub_kv() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PIE_DIAG_PREP_UB_KV")
+            .ok()
+            .is_some_and(|value| value == "1")
+    })
+}
+
 fn with_dispatch_prep_kv<T>(
     store: &Mutex<crate::store::kv::KvStore>,
     operation: impl FnOnce(&mut crate::store::kv::KvStore) -> T,
 ) -> Result<T, crate::scheduler::LaunchPreparationError> {
+    if diag_prep_ub_kv() {
+        // Operator-authorized performance diagnostic: deliberately races every
+        // other KvStore user. This path is undefined behavior and must never
+        // survive the one-shot benchmark.
+        return Ok(unsafe { operation(&mut *store.data_ptr()) });
+    }
     if !diag_prep_try_kv() {
         return Ok(crate::store::registry::with_kv_lock(
             store,
