@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tokio::sync::OwnedSemaphorePermit;
 use wasmtime::component::{ResourceAny, ResourceTable};
@@ -75,6 +76,7 @@ pub struct ProcessCtx {
     execution_admitted: bool,
     admission_wait_us: u64,
     ledger_fire_timing_claimed: bool,
+    diag_wake_step: Arc<AtomicU64>,
 }
 
 impl Drop for ProcessCtx {
@@ -250,6 +252,7 @@ impl ProcessCtx {
             execution_admitted: false,
             admission_wait_us: 0,
             ledger_fire_timing_claimed: false,
+            diag_wake_step: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -287,6 +290,10 @@ impl ProcessCtx {
         if enabled && crate::scheduler::ledger_timing_enabled() {
             self.ledger_fire_timing_claimed = true;
         }
+    }
+
+    pub(crate) fn diag_wake_step(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.diag_wake_step)
     }
 
     pub(crate) fn release_execution_permit(&mut self) {
