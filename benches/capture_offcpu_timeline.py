@@ -69,13 +69,31 @@ int oncpu(struct pt_regs *ctx, struct task_struct *prev) {
 def classify(user_frames: list[str], kernel_frames: list[str]) -> str:
     user = " ".join(user_frames)
     kernel = " ".join(kernel_frames)
-    if "SubmissionCompletion" in user or "crossbeam_channel" in user:
-        return "rpc_recv"
-    if "KvStore" in user and ("mutex" in user.lower() or "lock" in user.lower()):
-        return "kv_mutex"
-    if not user_frames and (
-        "futex" in kernel or "ep_poll" in kernel or "schedule" in kernel
+    if "futures_executor" in user and (
+        "drain_settled" in user or "block_on" in user
     ):
+        return "block_on_drain"
+    if any(
+        token in user
+        for token in (
+            "KvStore",
+            "store2kv",
+            "kv_working_set",
+            "KvLifecycle",
+            "preemption",
+            "reclaim",
+        )
+    ) and any(
+        token in user.lower()
+        for token in ("mutex", "lock", "maybe_release", "working_set")
+    ):
+        return "kv_mutex"
+    if (
+        not user
+        or user.strip() == "syscall"
+        or "epoll_wait" in user
+        or "mio4poll" in user
+    ) and any(token in kernel for token in ("futex", "ep_poll", "schedule")):
         return "idle_park"
     return "other_block"
 
@@ -195,7 +213,7 @@ def main() -> None:
                 "end_ms": start_ms + args.interval_ms,
                 "on_cpu": counts["on_cpu"],
                 "idle_park": counts["idle_park"],
-                "rpc_recv": counts["rpc_recv"],
+                "block_on_drain": counts["block_on_drain"],
                 "kv_mutex": counts["kv_mutex"],
                 "other_block": counts["other_block"],
             }
