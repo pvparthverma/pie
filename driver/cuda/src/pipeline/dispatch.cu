@@ -214,14 +214,6 @@ struct NotifyContext;
 
 namespace {
 
-int driver_ablation_level() {
-    static const int level = [] {
-        const char* value = std::getenv("PIE_DIAG_DRIVER_ABLATION");
-        return value == nullptr ? 0 : std::atoi(value);
-    }();
-    return level;
-}
-
 constexpr std::uint64_t kNoDescriptorReadyOffset =
     std::numeric_limits<std::uint64_t>::max();
 constexpr std::size_t kDescriptorCopiesPerBlock = 8;
@@ -1229,8 +1221,6 @@ struct Dispatch::Impl {
     std::uint32_t* d_envelope_kills = nullptr;
     std::uint32_t* h_envelope_kills = nullptr;
     std::uint32_t envelope_kills_reported = 0;
-    std::uint32_t* diag_device_layers[3] = {nullptr, nullptr, nullptr};
-    std::size_t diag_next_device_layer = 0;
     cudaStream_t output_copy_stream = nullptr;
     cudaStream_t group_streams[2] = {nullptr, nullptr};
     cudaStream_t signature_streams[kSignatureStreamCount] = {};
@@ -1285,7 +1275,6 @@ struct StagedLaunch::State {
     std::vector<std::vector<std::uint8_t>> writer_staging;
     DeviceHostChannelTicket* device_tickets = nullptr;
     std::uint32_t* device_layer = nullptr;
-    bool owns_device_layer = true;
     cudaEvent_t source_ready = nullptr;
     cudaEvent_t phase_done[2] = {nullptr, nullptr};
     cudaEvent_t signature_ready = nullptr;
@@ -1320,12 +1309,10 @@ StagedLaunch::~StagedLaunch() {
         state_->device_tickets = nullptr;
     }
     if (state_->device_layer != nullptr) {
-        if (state_->owns_device_layer) {
-            if (state_->stream != nullptr) {
-                cudaFreeAsync(state_->device_layer, state_->stream);
-            } else {
-                cudaFree(state_->device_layer);
-            }
+        if (state_->stream != nullptr) {
+            cudaFreeAsync(state_->device_layer, state_->stream);
+        } else {
+            cudaFree(state_->device_layer);
         }
         state_->device_layer = nullptr;
     }
@@ -1485,10 +1472,6 @@ struct NotifyContext {
 };
 
 Dispatch::Impl::~Impl() {
-    for (std::uint32_t*& layer : diag_device_layers) {
-        if (layer != nullptr) cudaFree(layer);
-        layer = nullptr;
-    }
     if (d_fixed_decode_kills != nullptr) {
         cudaFree(d_fixed_decode_kills);
     }
@@ -3505,22 +3488,10 @@ std::unique_ptr<StagedLaunch> Dispatch::begin(
     state.owner = impl_.get();
     state.view = view;
     state.stream = stream;
-    if (driver_ablation_level() >= 2) {
-        const std::size_t slot =
-            impl_->diag_next_device_layer++ % std::size(impl_->diag_device_layers);
-        if (impl_->diag_device_layers[slot] == nullptr) {
-            CUDA_CHECK(cudaMalloc(
-                reinterpret_cast<void**>(&impl_->diag_device_layers[slot]),
-                sizeof(std::uint32_t)));
-        }
-        state.device_layer = impl_->diag_device_layers[slot];
-        state.owns_device_layer = false;
-    } else {
-        CUDA_CHECK(cudaMallocAsync(
-            reinterpret_cast<void**>(&state.device_layer),
-            sizeof(std::uint32_t),
-            stream));
-    }
+    CUDA_CHECK(cudaMallocAsync(
+        reinterpret_cast<void**>(&state.device_layer),
+        sizeof(std::uint32_t),
+        stream));
     state.source_ready = acquire_launch_event(*impl_);
     for (cudaEvent_t& event : state.phase_done) {
         event = acquire_launch_event(*impl_);
@@ -4183,9 +4154,7 @@ bool Dispatch::finish(
             state.touched_instances.end()),
         state.touched_instances.end());
     if (state.device_layer != nullptr) {
-        if (state.owns_device_layer) {
-            CUDA_CHECK(cudaFreeAsync(state.device_layer, stream));
-        }
+        CUDA_CHECK(cudaFreeAsync(state.device_layer, stream));
         state.device_layer = nullptr;
     }
     notify->callback_fences.reserve(
@@ -4289,9 +4258,7 @@ void Dispatch::abort(
         }
     }
     if (state.device_layer != nullptr) {
-        if (state.owns_device_layer) {
-            cudaFreeAsync(state.device_layer, stream);
-        }
+        cudaFreeAsync(state.device_layer, stream);
         state.device_layer = nullptr;
     }
     state.stream = stream;

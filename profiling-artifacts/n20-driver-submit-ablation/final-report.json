@@ -1,0 +1,261 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N20 CUDA driver submit ablation",
+  "phase0": {
+    "battery": {
+      "whole_tok_per_s": 29324.980439141826,
+      "steady_tok_per_s": 37591.42466266334,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 1.4242424242424243,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 37,
+      "device_first_full_ms": 199.776866,
+      "n5_wave_count": 66,
+      "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1118
+    },
+    "whole_delta_vs_reference": -0.014678374300835406,
+    "full_width_records": 21,
+    "stages": {
+      "host_total_us": {
+        "p50": 1583.0,
+        "p90": 1771.0,
+        "mean": 1608.4285714285713,
+        "max": 1795.0
+      },
+      "begin_us": {
+        "p50": 625.0,
+        "p90": 690.0,
+        "mean": 626.6190476190476,
+        "max": 704.0
+      },
+      "begin_prologue_us": {
+        "p50": 3.0,
+        "p90": 13.0,
+        "mean": 5.428571428571429,
+        "max": 14.0
+      },
+      "begin_pass_a_us": {
+        "p50": 22.0,
+        "p90": 27.0,
+        "mean": 22.333333333333332,
+        "max": 28.0
+      },
+      "begin_tickets_us": {
+        "p50": 29.0,
+        "p90": 35.0,
+        "mean": 28.714285714285715,
+        "max": 41.0
+      },
+      "begin_pass_c_us": {
+        "p50": 25.0,
+        "p90": 29.0,
+        "mean": 25.714285714285715,
+        "max": 30.0
+      },
+      "begin_pull_validate_us": {
+        "p50": 25.0,
+        "p90": 41.0,
+        "mean": 27.571428571428573,
+        "max": 48.0
+      },
+      "descriptor_resolve_us": {
+        "p50": 44.0,
+        "p90": 46.0,
+        "mean": 44.714285714285715,
+        "max": 51.0
+      },
+      "geometry_compose_us": {
+        "p50": 15.0,
+        "p90": 16.0,
+        "mean": 15.047619047619047,
+        "max": 16.0
+      },
+      "wire_finalize_us": {
+        "p50": 21.0,
+        "p90": 22.0,
+        "mean": 20.761904761904763,
+        "max": 23.0
+      },
+      "plan_us": {
+        "p50": 2.0,
+        "p90": 2.0,
+        "mean": 1.7619047619047619,
+        "max": 2.0
+      },
+      "h2d_prepare_us": {
+        "p50": 54.0,
+        "p90": 61.0,
+        "mean": 55.714285714285715,
+        "max": 66.0
+      },
+      "forward_enqueue_us": {
+        "p50": 10.0,
+        "p90": 11.0,
+        "mean": 9.666666666666666,
+        "max": 12.0
+      },
+      "settlement_enqueue_us": {
+        "p50": 704.0,
+        "p90": 809.0,
+        "mean": 720.2857142857143,
+        "max": 832.0
+      },
+      "finish_epilogue_us": {
+        "p50": 282.0,
+        "p90": 295.0,
+        "mean": 282.76190476190476,
+        "max": 303.0
+      },
+      "finish_settle_lock_us": {
+        "p50": 0.0,
+        "p90": 0.0,
+        "mean": 0.0,
+        "max": 0.0
+      },
+      "finish_settle_prep_us": {
+        "p50": 420.0,
+        "p90": 504.0,
+        "mean": 436.4761904761905,
+        "max": 547.0
+      },
+      "finish_epilogue_assemble_us": {
+        "p50": 19.0,
+        "p90": 19.0,
+        "mean": 18.952380952380953,
+        "max": 20.0
+      },
+      "finish_epilogue_group_us": {
+        "p50": 157.0,
+        "p90": 163.0,
+        "mean": 157.47619047619048,
+        "max": 169.0
+      },
+      "finish_epilogue_execute_us": {
+        "p50": 61.0,
+        "p90": 65.0,
+        "mean": 61.38095238095238,
+        "max": 68.0
+      },
+      "begin_generated_prologue_us": {
+        "p50": 517.0,
+        "p90": 540.0,
+        "mean": 516.8571428571429,
+        "max": 552.0
+      },
+      "teardown_unstamped_us": {
+        "p50": 114.0,
+        "p90": 116.0,
+        "mean": 113.85714285714286,
+        "max": 117.0
+      }
+    }
+  },
+  "behavior": {
+    "runs": {
+      "0": {
+        "whole_tok_per_s": 27862.523168006668,
+        "steady_tok_per_s": 33416.66139229315,
+        "missing_per_wave": 21.771428571428572,
+        "deferred_per_wave": 8.771428571428572,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 142,
+        "device_first_full_ms": 190.45283,
+        "n5_wave_count": 70,
+        "engine_sha256": "ecb5aa854d034e27953f2cc2ee5687d66f5a4a4568302bb84374d37b668446f1",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1858
+      },
+      "1": {
+        "whole_tok_per_s": 27721.633390493836,
+        "steady_tok_per_s": 36912.96902193366,
+        "missing_per_wave": 11.73972602739726,
+        "deferred_per_wave": 5.178082191780822,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 116,
+        "device_first_full_ms": 187.614974,
+        "n5_wave_count": 73,
+        "engine_sha256": "ecb5aa854d034e27953f2cc2ee5687d66f5a4a4568302bb84374d37b668446f1",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1766
+      },
+      "2": {
+        "whole_tok_per_s": 27400.250555714618,
+        "steady_tok_per_s": 34854.459954485304,
+        "missing_per_wave": 18.59722222222222,
+        "deferred_per_wave": 5.833333333333333,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 133,
+        "device_first_full_ms": 192.82411,
+        "n5_wave_count": 72,
+        "engine_sha256": "ecb5aa854d034e27953f2cc2ee5687d66f5a4a4568302bb84374d37b668446f1",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2144
+      }
+    },
+    "wave_metrics": {
+      "0": {
+        "wave_count": 70,
+        "mean_width": 224.57142857142858,
+        "full_width_share": 0.7857142857142857,
+        "period_us": 6752.594202898551,
+        "full_driver_submit_us": 1714.0,
+        "full_native_inflight_us": 11530.0
+      },
+      "1": {
+        "wave_count": 73,
+        "mean_width": 239.08219178082192,
+        "full_width_share": 0.8356164383561644,
+        "period_us": 6537.0,
+        "full_driver_submit_us": 1680.0,
+        "full_native_inflight_us": 11131.0
+      },
+      "2": {
+        "wave_count": 72,
+        "mean_width": 231.56944444444446,
+        "full_width_share": 0.7916666666666666,
+        "period_us": 6600.591549295775,
+        "full_driver_submit_us": 1691.0,
+        "full_native_inflight_us": 10970.0
+      }
+    },
+    "incremental_deltas": {
+      "D1-D0": {
+        "driver_submit": -0.019836639439906656,
+        "whole": -0.005056605127370828,
+        "steady": 0.10462767625394376
+      },
+      "D2-D1": {
+        "driver_submit": 0.006547619047619024,
+        "whole": -0.011593214232802906,
+        "steady": -0.05576655365286909
+      }
+    },
+    "verdicts": {
+      "validation": "DEAD_BELOW_3PCT",
+      "device_layer_allocation": "REFUTED"
+    }
+  },
+  "conclusion": "Validation and the per-wave 4-byte CUDA allocation do not explain driver submit. The remaining dominant synchronous work is Dispatch::begin per-lane state construction and Dispatch::finish epilogue/settlement preparation.",
+  "provenance": {
+    "predictions_commit": "f22d8414",
+    "behavior_predictions_commit": "845d34cd",
+    "implementation_commit": "e9a7e61f",
+    "base_correction_commit": "1f3d5589",
+    "engine_sha256": "ecb5aa854d034e27953f2cc2ee5687d66f5a4a4568302bb84374d37b668446f1"
+  }
+}
