@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "operator_override": "Continue N16b repeats despite token divergence.",
+  "supersedes": "repeat-predictions token-gate stop after J500-r2",
+  "accepted_divergences": [
+    {
+      "run": "J3000-r1",
+      "sha": "0839ba59cffdd058"
+    },
+    {
+      "run": "J500-r2",
+      "sha": "1f2094dd9085b409"
+    }
+  ],
+  "interpretation": "Completed curves are conditional because jitter can change the generated token sequence; they are not same-operation A/B evidence.",
+  "remaining_order": [
+    "J1500-r2",
+    "A-r1",
+    "J0-r3",
+    "J500-r3",
+    "J1500-r3",
+    "A-r2"
+  ]
+}
