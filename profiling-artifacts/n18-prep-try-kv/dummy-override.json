@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "operator_instruction": "Bypass KvStore entirely and pass dummy physical page IDs to measure the maximum lock+KV-preparation overhead; incorrect output is acceptable.",
+  "env": "PIE_DIAG_PREP_DUMMY_KV",
+  "arms": [
+    "dummy-default-r1",
+    "dummy-kv-r1"
+  ],
+  "dummy_contract": {
+    "kv_translation": "one zero physical page ID for every required logical page",
+    "last_page_len": "derived from optimistic reserved token extent",
+    "copy_plan": "empty",
+    "kv_transaction": "none; finalization is a no-op"
+  },
+  "reading": "The throughput delta is an upper bound on all host KvStore preparation, including mutex wait, metadata work, allocation, transaction construction, and finalization effects—not mutex acquisition alone.",
+  "safety": "No host memory race. GPU requests intentionally alias physical KV page 0."
+}
