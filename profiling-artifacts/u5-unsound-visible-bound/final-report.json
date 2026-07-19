@@ -1,0 +1,182 @@
+{
+  "schema": 1,
+  "round": "U5 ordering-free exact visible-bound performance experiment",
+  "soundness": "intentionally unsound; performance evidence only",
+  "runs": {
+    "A": [
+      {
+        "name": "A-r1",
+        "whole_tok_per_s": 28862.58386298344,
+        "steady_tok_per_s": 40145.39843796166,
+        "missing_per_wave": 1.5,
+        "deferred_per_wave": 1.2916666666666667,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 457,
+        "device_first_full_ms": 288.61572,
+        "n5_wave_count": 72,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2091
+      },
+      {
+        "name": "A-r2",
+        "whole_tok_per_s": 28837.557680003527,
+        "steady_tok_per_s": 39760.768310014624,
+        "missing_per_wave": 0.14084507042253522,
+        "deferred_per_wave": 1.323943661971831,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 404,
+        "device_first_full_ms": 260.29214,
+        "n5_wave_count": 71,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2488
+      },
+      {
+        "name": "A-r3",
+        "whole_tok_per_s": 28513.4012091181,
+        "steady_tok_per_s": 41051.970994359406,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.9864864864864865,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 188,
+        "device_first_full_ms": 349.836473,
+        "n5_wave_count": 74,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 3545
+      }
+    ],
+    "U5": [
+      {
+        "name": "U5-r1",
+        "whole_tok_per_s": 27515.117828755658,
+        "steady_tok_per_s": 36684.16473827401,
+        "missing_per_wave": 6.285714285714286,
+        "deferred_per_wave": 0.07142857142857142,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 73,
+        "device_first_full_ms": 191.161239,
+        "n5_wave_count": 70,
+        "engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1630
+      },
+      {
+        "name": "U5-r2",
+        "whole_tok_per_s": 26751.899201667715,
+        "steady_tok_per_s": 32992.89326438588,
+        "missing_per_wave": 15.6,
+        "deferred_per_wave": 9.471428571428572,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 64,
+        "device_first_full_ms": 192.477976,
+        "n5_wave_count": 70,
+        "engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1872
+      },
+      {
+        "name": "U5-r3",
+        "whole_tok_per_s": 27513.513951825204,
+        "steady_tok_per_s": 35626.171782713114,
+        "missing_per_wave": 14.875,
+        "deferred_per_wave": 5.402777777777778,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 100,
+        "device_first_full_ms": 204.107284,
+        "n5_wave_count": 72,
+        "engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2064
+      }
+    ]
+  },
+  "medians": {
+    "A": {
+      "whole_tok_per_s": 28837.557680003527,
+      "steady_tok_per_s": 40145.39843796166,
+      "missing_per_wave": 0.14084507042253522,
+      "deferred_per_wave": 1.2916666666666667,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 404,
+      "device_first_full_ms": 288.61572
+    },
+    "U5": {
+      "whole_tok_per_s": 27513.513951825204,
+      "steady_tok_per_s": 35626.171782713114,
+      "missing_per_wave": 14.875,
+      "deferred_per_wave": 5.402777777777778,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 73,
+      "device_first_full_ms": 192.477976
+    }
+  },
+  "verdicts": {
+    "P1": {
+      "passed": false,
+      "delta_fraction": -0.04591386492818139
+    },
+    "P2": {
+      "passed": false,
+      "delta_fraction": -0.11257147347116991
+    },
+    "P3": {
+      "passed": true,
+      "first_full_ms": [
+        191.161239,
+        192.477976,
+        204.107284
+      ]
+    },
+    "P4": {
+      "passed": false,
+      "missing_passed": false,
+      "deferred_passed": false
+    }
+  },
+  "historical_b4_context": {
+    "C4_whole_tok_per_s": 27347.920731626444,
+    "C4_steady_tok_per_s": 34482.71970807198,
+    "U5_vs_C4_whole_delta_fraction": 0.00605505704889886,
+    "U5_vs_C4_steady_delta_fraction": 0.033160147584689215,
+    "status": "context only; not interleaved"
+  },
+  "integrity": {
+    "all_completed": true,
+    "all_output_identical": true,
+    "zero_rollbacks": true
+  },
+  "conclusion": "Removing the last known submit-path global mutex does not recover baseline whole or steady throughput; the residual is not explained by the serial-lock convoy account.",
+  "provenance": {
+    "predictions_commit": "3a0106fd",
+    "implementation_commit": "0e2cc129",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "U5_engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "artifacts": {
+    "predictions": "profiling-artifacts/u5-unsound-visible-bound/predictions.json",
+    "matrix": "profiling-artifacts/u5-unsound-visible-bound/arms/compact",
+    "smoke": "profiling-artifacts/u5-unsound-visible-bound/smoke",
+    "binary": "profiling-artifacts/u5-unsound-visible-bound/binaries/U5"
+  }
+}
