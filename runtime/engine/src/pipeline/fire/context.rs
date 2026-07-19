@@ -34,11 +34,6 @@ pub trait FireContext {
     /// Commit a compact-ledger claim only after scheduler queue admission.
     fn commit_fire_timing(&mut self, _enabled: bool) {}
 
-    /// Process-owned KV membership captured independently of WIT handles.
-    fn kv_working_sets(
-        &self,
-    ) -> std::collections::HashSet<crate::store::kv::page_table::WorkingSetId>;
-
     /// Honor a requester self-suspend decision while this task still owns the
     /// process continuation.
     async fn honor_preemption(&mut self) -> anyhow::Result<()>;

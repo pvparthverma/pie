@@ -59,12 +59,6 @@ struct KvLifecycle {
     id: WorkingSetId,
     cache_roots_max: usize,
     pipeline_scope: Mutex<Option<crate::store::PipelineScope>>,
-    submitted_cursor: Mutex<SubmittedCursor>,
-}
-
-#[derive(Debug, Default)]
-struct SubmittedCursor {
-    next_token: u64,
 }
 
 impl KvLifecycle {
@@ -159,6 +153,16 @@ impl KvWorkingSet {
     /// `cache_roots_max` now (see [`cache_roots_max`]) so the release
     /// fallback need not read the environment at drop time.
     pub fn new(model: usize, driver: DriverId, id: WorkingSetId, page_size: u32) -> Self {
+        Self::new_with_scope(model, driver, id, page_size, None)
+    }
+
+    fn new_with_scope(
+        model: usize,
+        driver: DriverId,
+        id: WorkingSetId,
+        page_size: u32,
+        pipeline_scope: Option<crate::store::PipelineScope>,
+    ) -> Self {
         let cache_roots_max = cache_roots_max();
         KvWorkingSet {
             model,
@@ -173,10 +177,14 @@ impl KvWorkingSet {
                 driver,
                 id,
                 cache_roots_max,
-                pipeline_scope: Mutex::new(None),
-                submitted_cursor: Mutex::new(SubmittedCursor::default()),
+                pipeline_scope: Mutex::new(pipeline_scope),
             }),
         }
+    }
+
+    pub fn forked(&self, id: WorkingSetId) -> Self {
+        let scope = self.lifecycle.pipeline_scope.lock().unwrap().clone();
+        Self::new_with_scope(self.model, self.driver, id, self.page_size, scope)
     }
 
     pub fn claim_pipeline_scope(
@@ -186,10 +194,6 @@ impl KvWorkingSet {
         let mut owner = self.lifecycle.pipeline_scope.lock().unwrap();
         match owner.as_ref() {
             Some(existing) if existing.id() == scope.id() => Ok(()),
-            Some(existing) if !scope.is_closed() && existing.is_releasable() => {
-                *owner = Some(scope.clone());
-                Ok(())
-            }
             Some(existing) => Err(existing.id()),
             None if scope.is_closed() => Err(scope.id()),
             None => {
@@ -201,27 +205,6 @@ impl KvWorkingSet {
 
     pub fn fire_lease(&self) -> Result<KvFireLease, &'static str> {
         KvLifecycle::acquire_fire_lease(&self.lifecycle)
-    }
-
-    pub fn advance_token_bound(
-        &self,
-        pass_cursor: u64,
-        committed_floor: u64,
-        token_count: u64,
-    ) -> Result<u64, &'static str> {
-        if token_count == 0 {
-            return Err("token extent must be non-empty");
-        }
-        if self.lifecycle.release_requested.load(Ordering::Acquire) {
-            return Err("working set release already requested");
-        }
-        let mut cursor = self.lifecycle.submitted_cursor.lock().unwrap();
-        let start_token = pass_cursor.max(committed_floor).max(cursor.next_token);
-        let end_token = start_token
-            .checked_add(token_count)
-            .ok_or("working set token extent overflow")?;
-        cursor.next_token = end_token;
-        Ok(start_token)
     }
 
     /// Explicit release (the WIT `drop` path): runs
@@ -263,7 +246,7 @@ mod tests {
     /// `store::kv::tests::commit_fresh`): the exact shape a solo forward
     /// lane uses to actually consume physical pool capacity (plain
     /// `reserve` alone is logical-only and never touches the pool).
-    fn commit_fresh_pages(model: usize, id: WorkingSetId, n: u64, epoch: u64) {
+    fn commit_fresh_pages(model: usize, id: WorkingSetId, n: u64, _epoch: u64) {
         let stores = registry::get(model, 0);
         let mut kv = stores.kv.lock().unwrap();
         let start = kv.page_len(id).unwrap();
@@ -276,7 +259,9 @@ mod tests {
                 page_hash: None,
             })
             .collect();
-        kv.commit(prepared, &commits, epoch).unwrap();
+        let (seq, intents) = kv.publish_prepared(prepared, &commits).unwrap();
+        kv.settle(intents, true);
+        kv.retire_through(seq);
     }
 
     #[test]
@@ -393,33 +378,22 @@ mod tests {
     }
 
     #[test]
-    fn submitted_token_extents_are_visible_across_clones_before_prepare() {
+    fn pipeline_scope_is_permanent_and_inherited_by_forks() {
         let model = fresh_model(4);
         let stores = registry::get(model, 0);
-        let id = stores.kv.lock().unwrap().create_working_set();
-        let ws = KvWorkingSet::new(model, 0, id, 16);
-        let other_pass = ws.clone();
+        let parent_id = stores.kv.lock().unwrap().create_working_set();
+        let child_id = stores.kv.lock().unwrap().fork(parent_id).unwrap();
+        let parent = KvWorkingSet::new(model, 0, parent_id, 16);
+        let first = crate::store::PipelineScope::new(|| true);
+        let second = crate::store::PipelineScope::new(|| true);
 
-        let first = ws.advance_token_bound(0, 0, 4).unwrap();
-        assert_eq!(first, 0);
+        parent.claim_pipeline_scope(&first).unwrap();
+        first.close();
+        assert_eq!(parent.claim_pipeline_scope(&second), Err(first.id()));
 
-        let second = other_pass.advance_token_bound(0, 0, 1).unwrap();
-        assert_eq!(
-            second, 4,
-            "a later pass sees the earlier submit before mapping preparation"
-        );
-    }
-
-    #[test]
-    fn submitted_token_bound_never_rewinds() {
-        let model = fresh_model(4);
-        let stores = registry::get(model, 0);
-        let id = stores.kv.lock().unwrap().create_working_set();
-        let ws = KvWorkingSet::new(model, 0, id, 16);
-
-        assert_eq!(ws.advance_token_bound(0, 0, 4).unwrap(), 0);
-        assert_eq!(ws.advance_token_bound(0, 0, 2).unwrap(), 4);
-        assert_eq!(ws.advance_token_bound(0, 0, 3).unwrap(), 6);
-        assert_eq!(ws.advance_token_bound(0, 0, 1).unwrap(), 9);
+        let child = parent.forked(child_id);
+        assert_eq!(child.claim_pipeline_scope(&second), Err(first.id()));
+        child.release();
+        parent.release();
     }
 }

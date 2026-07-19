@@ -76,9 +76,7 @@ fn poll_channel(
 
     // Transfer only an already-settled FIFO entry while the Accessor lends us
     // the store. The caller holds the async finalizer gate through completion.
-    if pop_settled
-        && let Some(op) = crate::pipeline::fire::pop_settled(fires.as_ref())
-    {
+    if pop_settled && let Some(op) = crate::pipeline::fire::pop_settled(fires.as_ref()) {
         return Ok(ChannelPoll::Finalize(op));
     }
 
@@ -96,12 +94,10 @@ async fn materialize_channel(
     mode: ChannelReadMode,
 ) -> Anyhow<Result<Vec<u8>, String>> {
     loop {
-        let state =
-            accessor.with(|mut access| poll_channel(access.get(), &this, mode, false))?;
+        let state = accessor.with(|mut access| poll_channel(access.get(), &this, mode, false))?;
         let state = match state {
             ChannelPoll::Pending {
-                fires: Some(fires),
-                ..
+                fires: Some(fires), ..
             } => {
                 let _finalize_guard = fires.finalize_guard().await;
                 let state =
@@ -343,6 +339,21 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let ws_rep = kv_working_sets[0].rep();
             let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
             let bound_ws = self.ctx().table.get(&ws_res)?.clone();
+            let stores = crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
+            let committed_tokens =
+                match crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv| {
+                    kv.pass_token_len(bound_ws.id, bound_ws.page_size)
+                }) {
+                    Ok(tokens) => match u32::try_from(tokens) {
+                        Ok(tokens) => tokens,
+                        Err(_) => {
+                            return Ok(Err("pipeline: KV token cursor exceeds u32".to_string()));
+                        }
+                    },
+                    Err(error) => {
+                        return Ok(Err(format!("pipeline: KV pass token extent: {error}")));
+                    }
+                };
             // Classify once: DERIVABILITY decides the geometry class, not
             // op-pattern arity. Host-derivable submission geometry (the taint
             // fixpoint finds no device-decided port) is Host class on every
@@ -362,49 +373,47 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             // — never a driver-side trace sniff (RV-6).
             let devgeo_capable = device_port_mask & pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS
                 == pie_driver_abi::PIE_DEVICE_GEOMETRY_PORTS;
-            let devgeo = match crate::pipeline::fire::lease::detect_device_geometry(
-                &prog.bound.container,
-            ) {
-                Some(_) if !devgeo_capable => {
-                    tracing::info!(
-                        "device-geometry program on a driver without device geometry ports \
+            let devgeo =
+                match crate::pipeline::fire::lease::detect_device_geometry(&prog.bound.container) {
+                    Some(_) if !devgeo_capable => {
+                        tracing::info!(
+                            "device-geometry program on a driver without device geometry ports \
                          (mask {device_port_mask:#x}): falling back to host-evaluated \
                          serialized execution"
-                    );
-                    None
-                }
-                Some((b, fresh_dense, w_cont_dense)) => {
-                    // Seed the physical-page lease with `B` fire-0 pages (one
-                    // live page per lane) drawn from the guest's working set.
-                    let stores =
-                        crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
-                    let reserved = crate::store::registry::with_kv_lock(
-                        &stores.kv,
-                        "host-other",
-                        |kv| kv.reserve(bound_ws.id, b as u64),
-                    );
-                    let seed_pages: Vec<u32> = match reserved {
-                        Ok(range) => (range.start as u32..range.end as u32).collect(),
-                        Err(e) => {
-                            return Ok(Err(format!("pipeline: device-geometry seed alloc: {e}")));
-                        }
-                    };
-                    let mut lease = crate::pipeline::fire::lease::PageLease::new(b);
-                    lease.seed(seed_pages);
-                    let has_mask = prog.bound.container.ports.iter().any(|p| {
-                        matches!(p.port, pie_ptir::registry::Port::AttnMask)
-                            && matches!(p.source, pie_ptir::container::PortSource::Channel(_))
-                    });
-                    Some(DevGeo {
-                        lease,
-                        b,
-                        fresh_dense,
-                        w_cont_dense,
-                        has_mask,
-                    })
-                }
-                None => None,
-            };
+                        );
+                        None
+                    }
+                    Some((b, fresh_dense, w_cont_dense)) => {
+                        // Seed the physical-page lease with `B` fire-0 pages (one
+                        // live page per lane) drawn from the guest's working set.
+                        let reserved =
+                            crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv| {
+                                kv.reserve(bound_ws.id, b as u64)
+                            });
+                        let seed_pages: Vec<u32> = match reserved {
+                            Ok(range) => (range.start as u32..range.end as u32).collect(),
+                            Err(e) => {
+                                return Ok(Err(format!(
+                                    "pipeline: device-geometry seed alloc: {e}"
+                                )));
+                            }
+                        };
+                        let mut lease = crate::pipeline::fire::lease::PageLease::new(b);
+                        lease.seed(seed_pages);
+                        let has_mask = prog.bound.container.ports.iter().any(|p| {
+                            matches!(p.port, pie_ptir::registry::Port::AttnMask)
+                                && matches!(p.source, pie_ptir::container::PortSource::Channel(_))
+                        });
+                        Some(DevGeo {
+                            lease,
+                            b,
+                            fresh_dense,
+                            w_cont_dense,
+                            has_mask,
+                        })
+                    }
+                    None => None,
+                };
 
             let taint = pie_ptir::pareval::geometry_taint(&prog.bound);
             let decode_envelope = if devgeo.is_some() || taint.host_derivable() {
@@ -553,7 +562,9 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     channel_ids.clone(),
                     seed_values,
                     geometry_class,
-                ).await {
+                )
+                .await
+                {
                     Ok(pair) => pair,
                     Err(error) => {
                         for attached in &cells {
@@ -563,10 +574,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     }
                 };
             if registered.len() != missing_dense.len() {
-                let _ = scheduler.close_instance(
-                    bound_instance.instance_id,
-                    bound_instance.pacing_wait_id,
-                );
+                let _ = scheduler
+                    .close_instance(bound_instance.instance_id, bound_instance.pacing_wait_id);
                 for attached in &cells {
                     attached.lock().unwrap().detach(instance_id);
                 }
@@ -576,10 +585,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             }
             for (dense, endpoint) in missing_dense.into_iter().zip(registered) {
                 if let Err(error) = cells[dense].lock().unwrap().attach_endpoint(endpoint) {
-                    let _ = scheduler.close_instance(
-                        bound_instance.instance_id,
-                        bound_instance.pacing_wait_id,
-                    );
+                    let _ = scheduler
+                        .close_instance(bound_instance.instance_id, bound_instance.pacing_wait_id);
                     for attached in &cells {
                         attached.lock().unwrap().detach(instance_id);
                     }
@@ -601,10 +608,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     && let Err(error) = cell.flush_writer_staging()
                 {
                     drop(cell);
-                    let _ = scheduler.close_instance(
-                        bound_instance.instance_id,
-                        bound_instance.pacing_wait_id,
-                    );
+                    let _ = scheduler
+                        .close_instance(bound_instance.instance_id, bound_instance.pacing_wait_id);
                     for cell in &cells {
                         cell.lock().unwrap().detach(instance_id);
                     }
@@ -631,7 +636,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 fires: None,
                 kv_ws: ws_rep,
                 rs_ws: rs_reps,
-                committed_tokens: 0,
+                committed_tokens,
                 containment_floor: None,
                 failed: None,
                 devgeo,

@@ -929,8 +929,7 @@ mod tests {
             cells: Vec<Arc<Mutex<ChannelCell>>>,
         ) -> ForwardPass {
             let program = registered();
-            let host_shadow =
-                crate::pipeline::fire::shadow::HostShadow::new(&program.bound, &[]);
+            let host_shadow = crate::pipeline::fire::shadow::HostShadow::new(&program.bound, &[]);
             ForwardPass {
                 instance: Instance {
                     program,
@@ -992,9 +991,7 @@ mod tests {
             let mut pass = make_pass(bound, cells);
             pass.rs_ws = vec![7];
             let fifo = Arc::new(crate::pipeline::fire::PendingFireQueue::from_queue(
-                std::collections::VecDeque::from([
-                    crate::pipeline::fire::test_pending_move_stub(),
-                ]),
+                std::collections::VecDeque::from([crate::pipeline::fire::test_pending_op_stub()]),
             ));
             pass.fires = Some(fifo.clone());
 
@@ -1110,7 +1107,7 @@ mod tests {
             let mut pass = make_pass(bound, cells);
 
             let mut fifo = std::collections::VecDeque::new();
-            fifo.push_back(crate::pipeline::fire::test_pending_move_stub());
+            fifo.push_back(crate::pipeline::fire::test_pending_op_stub());
             pass.fires = Some(Arc::new(
                 crate::pipeline::fire::PendingFireQueue::from_queue(fifo),
             ));
@@ -1137,7 +1134,7 @@ mod tests {
             let mut pass = make_pass(bound, cells.clone());
 
             let mut fifo = std::collections::VecDeque::new();
-            fifo.push_back(crate::pipeline::fire::test_pending_move_stub());
+            fifo.push_back(crate::pipeline::fire::test_pending_op_stub());
             pass.fires = Some(Arc::new(
                 crate::pipeline::fire::PendingFireQueue::from_queue(fifo),
             ));

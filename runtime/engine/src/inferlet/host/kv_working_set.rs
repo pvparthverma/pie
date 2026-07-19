@@ -23,6 +23,31 @@ use crate::store::registry as store_registry;
 
 type WitRange = pie::inferlet::working_set::PageRange;
 
+fn scoped_working_set(
+    ctx: &mut ProcessCtx,
+    this: &Resource<KvWorkingSet>,
+    on: &Resource<Pipeline>,
+) -> Result<Result<KvWorkingSet, String>> {
+    let (scope, failure) = {
+        let pipeline = ctx.ctx().table.get(on)?;
+        (pipeline.scope.clone(), pipeline.failure.clone())
+    };
+    if scope.is_closed() {
+        return Ok(Err("pipeline is closed".to_string()));
+    }
+    let ws = ctx.ctx().table.get(this)?.clone();
+    if let Err(owner) = ws.claim_pipeline_scope(&scope) {
+        return Ok(Err(format!(
+            "working set is scoped to pipeline {owner:#x}, not supplied pipeline {:#x}",
+            scope.id()
+        )));
+    }
+    if let Some(reason) = failure.lock().unwrap().clone() {
+        return Ok(Err(format!("pipeline failed: {reason}")));
+    }
+    Ok(Ok(ws))
+}
+
 impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
     async fn new(&mut self) -> Result<Resource<KvWorkingSet>> {
         crate::inferlet::process::preemption::honor(self).await?;
@@ -45,9 +70,8 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
         crate::inferlet::process::preemption::honor(self).await?;
         let ws = self.ctx().table.get(&this)?.clone();
         let stores = store_registry::get(ws.model, ws.driver as usize);
-        let len = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
-            kv.page_len(ws.id)
-        });
+        let len =
+            store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| kv.page_len(ws.id));
         Ok(len.map_err(anyhow::Error::from)? as u32)
     }
 
@@ -76,11 +100,14 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
     async fn discard(
         &mut self,
         this: Resource<KvWorkingSet>,
-        _on: Resource<Pipeline>,
+        on: Resource<Pipeline>,
         ranges: Vec<WitRange>,
     ) -> Result<Result<(), String>> {
         crate::inferlet::process::preemption::contention_gate(self).await?;
-        let ws = self.ctx().table.get(&this)?.clone();
+        let ws = match scoped_working_set(self, &this, &on)? {
+            Ok(ws) => ws,
+            Err(error) => return Ok(Err(error)),
+        };
         let ranges: Vec<std::ops::Range<u64>> = ranges
             .into_iter()
             .map(|r| r.start as u64..(r.start as u64 + r.len as u64))
@@ -103,21 +130,23 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
     async fn fork(
         &mut self,
         this: Resource<KvWorkingSet>,
-        _on: Resource<Pipeline>,
+        on: Resource<Pipeline>,
     ) -> Result<Result<Resource<KvWorkingSet>, String>> {
         crate::inferlet::process::preemption::contention_gate(self).await?;
-        let ws = self.ctx().table.get(&this)?.clone();
+        let ws = match scoped_working_set(self, &this, &on)? {
+            Ok(ws) => ws,
+            Err(error) => return Ok(Err(error)),
+        };
         let stores = store_registry::get(ws.model, ws.driver as usize);
-        let forked = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
-            kv.fork(ws.id)
-        });
+        let forked =
+            store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| kv.fork(ws.id));
         match forked {
             Ok(id) => {
                 // A distinct working-set id gets its OWN fresh lifecycle —
                 // never a clone of the parent's, which would (a) share its
                 // release-once guard for an unrelated id and (b) release the
                 // WRONG working set when the last clone drops.
-                let child = KvWorkingSet::new(ws.model, ws.driver, id, ws.page_size);
+                let child = ws.forked(id);
                 self.register_kv_working_set(ws.model, ws.driver, id);
                 Ok(Ok(self.ctx().table.push(child)?))
             }
@@ -128,11 +157,14 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
     async fn slice(
         &mut self,
         this: Resource<KvWorkingSet>,
-        _on: Resource<Pipeline>,
+        on: Resource<Pipeline>,
         range: WitRange,
     ) -> Result<Result<Resource<KvWorkingSet>, String>> {
         crate::inferlet::process::preemption::contention_gate(self).await?;
-        let ws = self.ctx().table.get(&this)?.clone();
+        let ws = match scoped_working_set(self, &this, &on)? {
+            Ok(ws) => ws,
+            Err(error) => return Ok(Err(error)),
+        };
         let stores = store_registry::get(ws.model, ws.driver as usize);
         let sliced = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
             kv.slice(
@@ -143,7 +175,7 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
         match sliced {
             Ok(id) => {
                 // See `fork`: a fresh id always gets a fresh lifecycle.
-                let child = KvWorkingSet::new(ws.model, ws.driver, id, ws.page_size);
+                let child = ws.forked(id);
                 self.register_kv_working_set(ws.model, ws.driver, id);
                 Ok(Ok(self.ctx().table.push(child)?))
             }

@@ -6,7 +6,7 @@
 //! allocated ids in, and freed ids are returned to the caller for
 //! epoch-delayed recycling. There is no reverse hash index and no per-page
 //! refcount; lifetime is reachability from WorkingSet terminals, cache roots,
-//! and in-flight snapshot pins.
+//! and residency-transaction terminal pins.
 //!
 //! Index model: lookup anchors at the terminal. A WorkingSet's published
 //! mapping covers `[0, mapped_len)`; walking backward from the terminal, each
@@ -203,7 +203,7 @@ pub struct KvPageTable {
     /// Cache/checkpoint lease roots (lease counts). A lease keeps an
     /// otherwise-unused subtree's path alive.
     cache_roots: HashMap<NodeId, u32>,
-    /// In-flight snapshot pins (pin counts) from fires binding a terminal.
+    /// Terminal pins held by asynchronous suspend/restore transactions.
     pins: HashMap<NodeId, u32>,
     /// Page locations whose backings are mid-swap (suspend/restore copy in
     /// flight). Unlike `pins` — collection anchors keyed by terminal — this
@@ -473,7 +473,7 @@ impl KvPageTable {
 
     /// Whether the committed page at `index` may be written in place: its
     /// owning node is observed by nothing but `ws` itself (no other terminal,
-    /// cache root, or in-flight snapshot pin reaches it).
+    /// cache root, or residency pin reaches it).
     pub fn privately_writable(&self, ws: WorkingSetId, index: u64) -> Result<bool, KvTableError> {
         let entry = self.entry(ws)?;
         if index >= entry.mapped_len {
@@ -845,7 +845,7 @@ impl KvPageTable {
     }
 
     // ------------------------------------------------------------------
-    // Anchors: cache roots and in-flight snapshot pins
+    // Anchors: cache roots and residency pins
     // ------------------------------------------------------------------
 
     pub fn lease_cache_root(&mut self, node: NodeId) {

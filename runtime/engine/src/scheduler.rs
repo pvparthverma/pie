@@ -217,8 +217,7 @@ pub(crate) fn fire_timing_full() -> bool {
 pub(crate) fn ledger_timing_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("PIE_LEDGER_TIMING")
-            .is_ok_and(|value| !value.is_empty() && value != "0")
+        std::env::var("PIE_LEDGER_TIMING").is_ok_and(|value| !value.is_empty() && value != "0")
     })
 }
 
@@ -238,8 +237,7 @@ pub(crate) fn fire_timing_request_enabled(
     if !ledger_timing_enabled() {
         return false;
     }
-    static CLAIMED: OnceLock<Mutex<std::collections::HashSet<uuid::Uuid>>> =
-        OnceLock::new();
+    static CLAIMED: OnceLock<Mutex<std::collections::HashSet<uuid::Uuid>>> = OnceLock::new();
     pipeline_id.is_some_and(|pipeline_id| {
         CLAIMED
             .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
@@ -365,26 +363,6 @@ pub async fn spawn(
     Ok(SchedulerShutdownHandle { schedulers })
 }
 
-pub struct PreparedLaunch {
-    pub last_page_len: u32,
-    pub kv_translation_version: u64,
-    pub copy_src: Vec<u32>,
-    pub copy_dst: Vec<u32>,
-}
-
-pub enum LaunchPreparationError {
-    Blocked(String),
-    Retry(String),
-    Failed(String),
-}
-
-pub type LaunchPreparation = Box<
-    dyn FnMut(
-            &mut crate::driver::LaunchPlan,
-        ) -> std::result::Result<PreparedLaunch, LaunchPreparationError>
-        + Send,
->;
-
 pub type RetryClassifier = Box<dyn Fn() -> Option<String> + Send + Sync>;
 
 fn rs_state_copy_plan(
@@ -434,85 +412,6 @@ pub fn submit_async(
         completion,
         Vec::new(),
         Vec::new(),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn submit_async_deferred(
-    request: crate::driver::LaunchPlan,
-    driver_idx: usize,
-    instance_id: u64,
-    pipeline_id: Option<ProcessId>,
-    preparation_order_key: Option<u64>,
-    completion: crate::driver::WorkItemCompletion,
-    preparation: LaunchPreparation,
-    retry_classifier: Option<RetryClassifier>,
-) -> Result<()> {
-    scheduler_handle(driver_idx)?.submit_deferred(
-        request,
-        instance_id,
-        completion,
-        pipeline_id,
-        preparation_order_key,
-        None,
-        preparation,
-        retry_classifier,
-        fire_timing_request_enabled(pipeline_id),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn submit_async_deferred_with_rs_copy(
-    request: crate::driver::LaunchPlan,
-    driver_idx: usize,
-    instance_id: u64,
-    pipeline_id: Option<ProcessId>,
-    preparation_order_key: Option<u64>,
-    completion: crate::driver::WorkItemCompletion,
-    preparation: LaunchPreparation,
-    retry_classifier: Option<RetryClassifier>,
-    rs_copy_src: Vec<u32>,
-    rs_copy_dst: Vec<u32>,
-) -> Result<()> {
-    submit_async_deferred_with_rs_copy_on(
-        &scheduler_handle(driver_idx)?,
-        request,
-        instance_id,
-        pipeline_id,
-        preparation_order_key,
-        completion,
-        preparation,
-        retry_classifier,
-        fire_timing_request_enabled(pipeline_id),
-        rs_copy_src,
-        rs_copy_dst,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn submit_async_deferred_with_rs_copy_on(
-    handle: &worker::SchedulerHandle,
-    request: crate::driver::LaunchPlan,
-    instance_id: u64,
-    pipeline_id: Option<ProcessId>,
-    preparation_order_key: Option<u64>,
-    completion: crate::driver::WorkItemCompletion,
-    preparation: LaunchPreparation,
-    retry_classifier: Option<RetryClassifier>,
-    timing_enabled: bool,
-    rs_copy_src: Vec<u32>,
-    rs_copy_dst: Vec<u32>,
-) -> Result<()> {
-    handle.submit_deferred(
-        request,
-        instance_id,
-        completion,
-        pipeline_id,
-        preparation_order_key,
-        rs_state_copy_plan(rs_copy_src, rs_copy_dst)?,
-        preparation,
-        retry_classifier,
-        timing_enabled,
     )
 }
 
@@ -683,6 +582,7 @@ pub fn submit_prebuilt_tracked_async_with_kv_and_rs_copy(
         copy_dst,
         rs_copy_src,
         rs_copy_dst,
+        None,
         fire_timing_request_enabled(Some(pipeline_id)),
     )
 }
@@ -699,6 +599,7 @@ pub(crate) fn submit_prebuilt_tracked_async_with_kv_and_rs_copy_on(
     copy_dst: Vec<u32>,
     rs_copy_src: Vec<u32>,
     rs_copy_dst: Vec<u32>,
+    retry_classifier: Option<RetryClassifier>,
     timing_enabled: bool,
 ) -> Result<()> {
     let prelaunch_copy = (!copy_src.is_empty()).then_some(crate::driver::KvCopyPlan {
@@ -718,6 +619,7 @@ pub(crate) fn submit_prebuilt_tracked_async_with_kv_and_rs_copy_on(
         pipeline_id,
         prelaunch_copy,
         rs_state_copy_plan(rs_copy_src, rs_copy_dst)?,
+        retry_classifier,
         timing_enabled,
     )
 }

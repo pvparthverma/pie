@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV store and fire-path redesign final",
+  "status": "NORTH_STAR_PASSED",
+  "engine_sha256": "946ad96e8d026dd2da08000ff15eab602bc296abadfb1d99b7023ef7e5606ab0",
+  "serial_oracle": {
+    "requests": 256,
+    "hash_mismatches": 0
+  },
+  "pie_runs": [
+    {
+      "whole_tok_per_s": 33382.24454932677,
+      "missing_per_wave_whole_run": 0.34782608695652173,
+      "demotions": 0,
+      "completed": 256,
+      "failed": 0
+    },
+    {
+      "whole_tok_per_s": 33618.92335811264,
+      "missing_per_wave_whole_run": 1.2608695652173914,
+      "demotions": 0,
+      "completed": 256,
+      "failed": 0
+    },
+    {
+      "whole_tok_per_s": 33828.36110796892,
+      "missing_per_wave_whole_run": 0.9927536231884058,
+      "demotions": 0,
+      "completed": 256,
+      "failed": 0
+    }
+  ],
+  "pie_median_whole_tok_per_s": 33618.92335811264,
+  "vllm_ratified_whole_tok_per_s": 33273.0,
+  "pie_vs_vllm": 0.010396518441758706,
+  "m4": {
+    "status": "REFUTED_AND_REVERTED",
+    "m3_first_full_ms": 149.594232,
+    "m4_first_full_ms": 148.058736,
+    "m3_whole_tok_per_s": 34357.181789164366,
+    "m4_whole_tok_per_s": 34222.12277272595
+  },
+  "validation": {
+    "pie_engine_lib_tests_passed": 316,
+    "pie_engine_lib_tests_failed": 0
+  },
+  "simplicity_tradeoffs": [
+    "Physical page recycling waits until the KV store has no in-flight fires, avoiding per-sequence completion state.",
+    "A working set and its fork/slice children remain permanently scoped to the first pipeline.",
+    "After one bounded cache-root eviction, unexpected in-lease allocation failure fail-stops instead of waiting mid-fire.",
+    "copy_into drains predecessors and uses a cancellation guard; no scheduler preparation or pending-overlay state returns."
+  ],
+  "comparison_note": "The local vLLM environment used by N7 was unavailable on 2026-07-19, so the final comparison uses the operator-ratified in-family 33,273 tok/s reference rather than a fresh interleaved vLLM rerun."
+}

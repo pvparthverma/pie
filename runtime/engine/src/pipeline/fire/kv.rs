@@ -32,7 +32,6 @@ pub use crate::store::kv::project::PrepareError;
 use crate::store::kv::project::{KvProjection, KvWrite, project_kv};
 use crate::store::kv::write::{KvPreparedWrite, PageCommit, PreparedTarget};
 use crate::store::kv::{KvStore, KvStoreError};
-use crate::store::registry::KvStoreExecutor;
 
 /// A KV prepare failure. Pool exhaustion stays typed so the fire path can
 /// route it through the contention ladder (acquire, then RETRY the prepare);
@@ -81,26 +80,13 @@ impl From<KvStoreError> for KvError {
 /// The prepared KV write for one in-flight PTIR fire — held across
 /// `submit_async` until [`finalize`].
 pub struct KvTxn {
-    prepared: KvPreparedWrite,
-    /// Per-target committed metadata computed at prepare (the token values
-    /// and pre-fire chain state exist only then); handed to `KvStore::commit`
-    /// at finalize.
-    commits: Vec<PageCommit>,
+    seq: u64,
+    cas_intents: Vec<crate::store::kv::CasIntent>,
     /// The working set's committed token length AFTER this fire commits
     /// (`committed_tokens + new_tokens.len()`). The caller stores it on the
     /// pass (the growing cursor) and passes it back next fire.
     pub committed_tokens_after: u32,
     mapping_version: u64,
-}
-
-pub async fn finalize_batched(
-    executor: &KvStoreExecutor,
-    txn: KvTxn,
-    success: bool,
-) -> Result<(), String> {
-    executor
-        .execute(move |store| finalize(store, txn, success))
-        .await
 }
 
 impl KvTxn {
@@ -116,30 +102,10 @@ impl KvTxn {
 /// `Pages`/`WSlot` references; guests only ever hold relative indexes.
 fn build_translation(
     store: &mut KvStore,
-    prepared: &KvPreparedWrite,
     ws: WorkingSetId,
 ) -> Result<(u64, Vec<u32>), KvStoreError> {
-    let version = store.flat_table(ws)?.0;
-    let mut table: Vec<u32> = {
-        store
-            .visible_flat_table(ws)?
-            .into_iter()
-            .map(|p| p.0)
-            .collect()
-    };
-    let max_target = prepared
-        .targets()
-        .iter()
-        .map(|t| t.index() + 1)
-        .max()
-        .unwrap_or(0);
-    if (table.len() as u64) < max_target {
-        table.resize(max_target as usize, 0);
-    }
-    for t in prepared.targets() {
-        table[t.index() as usize] = t.dst().0;
-    }
-    Ok((version, table))
+    let (version, table) = store.flat_table(ws)?;
+    Ok((version, table.iter().map(|page| page.0).collect()))
 }
 
 /// Build the per-target [`PageCommit`]s for a fire appending `n_new` tokens
@@ -163,7 +129,7 @@ fn build_commits(
 ) -> Result<Vec<PageCommit>, KvStoreError> {
     let canonical = hash_tokens.is_some();
     let domain = store.domain();
-    let mut prev = store.visible_chain_state(ws)?;
+    let mut prev = store.chain_state(ws)?;
     let mut slot_hashes: Vec<Hash256> = Vec::with_capacity(n_new as usize);
     for j in 0..n_new {
         let h = match hash_tokens {
@@ -185,8 +151,8 @@ fn build_commits(
         let (mut hashes, existing_page_hash) = match target {
             PreparedTarget::Fresh { .. } => (Vec::new(), None),
             PreparedTarget::InPlace { index, .. } | PreparedTarget::Cow { index, .. } => (
-                store.visible_page_token_hashes(ws, *index)?,
-                store.visible_page_hash_at(ws, *index)?,
+                store.page_token_hashes(ws, *index)?,
+                store.page_hash_at(ws, *index)?,
             ),
         };
         hashes.resize(page_size as usize, None);
@@ -367,7 +333,10 @@ fn prepare_impl(
     let valid_pages = (committed_tokens.div_ceil(page_size)) as usize;
     let context_pages: Vec<u32> = {
         store
-            .visible_flat_table(ws)?
+            .flat_table(ws)?
+            .1
+            .iter()
+            .copied()
             .into_iter()
             .take(valid_pages)
             .map(|p| p.0)
@@ -413,18 +382,22 @@ fn prepare_impl(
     let (copy_src, copy_dst): (Vec<u32>, Vec<u32>) =
         prepared.copy_plan().map(|(s, d)| (s.0, d.0)).unzip();
 
-    let proj = project_kv(&context_pages, committed_tokens, &writes, page_size).map_err(|e| {
-        KvError::Fatal(format!(
-            "{e:?} (committed={committed_tokens}, new={n_new}, targets={:?})",
-            prepared
+    let proj = match project_kv(&context_pages, committed_tokens, &writes, page_size) {
+        Ok(projection) => projection,
+        Err(error) => {
+            let targets = prepared
                 .targets()
                 .iter()
-                .map(|t| t.index())
-                .collect::<Vec<_>>()
-        ))
-    })?;
+                .map(|target| target.index())
+                .collect::<Vec<_>>();
+            store.cancel_prepared(prepared);
+            return Err(KvError::Fatal(format!(
+                "{error:?} (committed={committed_tokens}, new={n_new}, targets={targets:?})"
+            )));
+        }
+    };
 
-    let commits = build_commits(
+    let commits = match build_commits(
         store,
         &prepared,
         ws,
@@ -432,17 +405,30 @@ fn prepare_impl(
         n_new,
         page_size,
         hash_tokens,
-    )?;
-    let (translation_version, translation) = build_translation(store, &prepared, ws)?;
-    store.track_pending_write(&prepared, &commits, Some(total as u64));
+    ) {
+        Ok(commits) => commits,
+        Err(error) => {
+            store.cancel_prepared(prepared);
+            return Err(error.into());
+        }
+    };
+    let (seq, cas_intents) = store.publish_prepared(prepared, &commits)?;
+    let (translation_version, translation) = match build_translation(store, ws) {
+        Ok(translation) => translation,
+        Err(error) => {
+            store.settle(cas_intents, false);
+            store.retire_through(seq);
+            return Err(error.into());
+        }
+    };
 
     Ok((
         proj,
         (copy_src, copy_dst),
         translation,
         KvTxn {
-            prepared,
-            commits,
+            seq,
+            cas_intents,
             committed_tokens_after: total,
             mapping_version: translation_version,
         },
@@ -487,7 +473,6 @@ fn prepare_explicit_impl(
         .map(|t| (t.index(), t.dst().0))
         .collect();
     let copies = prepared.copy_plan().map(|(s, d)| (s.0, d.0)).unzip();
-    let (translation_version, translation) = build_translation(store, &prepared, ws)?;
     // Device-geometry fires are non-canonical by construction, and the
     // device owns the token bookkeeping — commit with no hash metadata;
     // `KvStore::commit` poisons the chain state with an opaque draw.
@@ -499,27 +484,35 @@ fn prepare_explicit_impl(
             page_hash: None,
         })
         .collect();
-    store.track_pending_write(&prepared, &commits, None);
+    let (seq, cas_intents) = store.publish_prepared(prepared, &commits)?;
+    let (translation_version, translation) = match build_translation(store, ws) {
+        Ok(translation) => translation,
+        Err(error) => {
+            store.settle(cas_intents, false);
+            store.retire_through(seq);
+            return Err(error.into());
+        }
+    };
     Ok((
         pages,
         copies,
         translation,
         KvTxn {
-            prepared,
-            commits,
+            seq,
+            cas_intents,
             committed_tokens_after: 0,
             mapping_version: translation_version,
         },
     ))
 }
 
-/// Abandon a fire's prepared KV write (e.g. the guest dropped the working set
-/// while the fire was in flight): the snapshot pin kept the captured path
-/// alive, so abort releases it and the pending slots safely.
+/// Settle a prepared fire as failed. Its mapping remains pipeline-local
+/// fail-stop state; CAS publication is discarded.
 pub fn abandon(store: &mut KvStore, txn: KvTxn) {
-    let seq = txn.prepared.seq();
-    let epoch = store.current_epoch();
-    store.abort(txn.prepared, epoch);
+    let KvTxn {
+        seq, cas_intents, ..
+    } = txn;
+    store.settle(cas_intents, false);
     store.retire_through(seq);
 }
 
@@ -530,17 +523,9 @@ pub fn abandon(store: &mut KvStore, txn: KvTxn) {
 /// at or before it.
 pub fn finalize(store: &mut KvStore, txn: KvTxn, success: bool) -> Result<(), String> {
     let KvTxn {
-        prepared, commits, ..
+        seq, cas_intents, ..
     } = txn;
-    let seq = prepared.seq();
-    let epoch = store.current_epoch();
-    if success {
-        store
-            .commit(prepared, &commits, epoch)
-            .map_err(|e| e.to_string())?;
-    } else {
-        store.abort(prepared, epoch);
-    }
+    store.settle(cas_intents, success);
     store.retire_through(seq);
     Ok(())
 }
@@ -832,7 +817,6 @@ pub fn canonical_hash_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
 
     fn nonce() -> [u8; 32] {
         [7u8; 32]
@@ -1014,7 +998,11 @@ mod tests {
                     .map(|position| [4, 9, 12][(position / 16) as usize])
                     .collect(),
             ),
-            w_off: Some((committed..committed + n).map(|position| position % 16).collect()),
+            w_off: Some(
+                (committed..committed + n)
+                    .map(|position| position % 16)
+                    .collect(),
+            ),
         }
     }
 
@@ -1163,7 +1151,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_overlay_matches_synchronous_projection_translation_and_hashes() {
+    fn single_state_runahead_matches_synchronous_projection_translation_and_hashes() {
         let page = 4u32;
         let tokens: Vec<u32> = (1..=9).collect();
         let chunks = [5usize, 1, 3];
@@ -1209,9 +1197,9 @@ mod tests {
             offset += size;
         }
 
-        assert_eq!(runahead.mapped_len(runahead_ws).unwrap(), 0);
+        assert_eq!(runahead.mapped_len(runahead_ws).unwrap(), 3);
         assert_eq!(
-            runahead.visible_token_len(runahead_ws, page).unwrap(),
+            runahead.pass_token_len(runahead_ws, page).unwrap(),
             tokens.len() as u64
         );
         assert_eq!(runahead_shapes, sync_shapes);
@@ -1236,7 +1224,7 @@ mod tests {
     }
 
     #[test]
-    fn pending_overlay_reuses_cow_destination_and_preserves_hash_chain() {
+    fn single_state_reuses_cow_destination_and_preserves_hash_chain() {
         let mut store = KvStore::new(32, nonce());
         let page = 4u32;
         let parent = store.create_working_set();
@@ -1258,7 +1246,7 @@ mod tests {
             prepare(&mut store, runahead, 7, &[8], page, Some(&[8])).unwrap();
         assert!(
             second_copy_src.is_empty(),
-            "the second pending fire writes the first fire's private CoW destination"
+            "the second fire writes the first fire's published private CoW destination"
         );
         assert_eq!(first_translation[1], second_translation[1]);
         finalize(&mut store, first, true).unwrap();
@@ -1275,7 +1263,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_predecessor_pages_recycle_after_downstream_pending_fire_retires() {
+    fn failed_runahead_keeps_fail_stop_mapping_until_release() {
         let mut store = KvStore::new(4, nonce());
         let ws = store.create_working_set();
         let (_, _, _, first) =
@@ -1290,11 +1278,14 @@ mod tests {
             "the downstream translation can still reference the predecessor allocation"
         );
         finalize(&mut store, second, false).unwrap();
+        assert_eq!(store.available_pages(), 2);
+        store.release_working_set(ws, store.current_epoch());
+        store.retire_idle();
         assert_eq!(store.available_pages(), 4);
     }
 
     #[test]
-    fn working_set_release_waits_for_pending_overlay_retirement() {
+    fn working_set_release_recycles_after_inflight_epoch_retires() {
         let mut store = KvStore::new(4, nonce());
         let ws = store.create_working_set();
         let (_, _, _, pending) =
@@ -1337,13 +1328,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_fire_leaves_committed_state_untouched() {
+    fn failed_fire_leaves_fail_stop_mapping_published() {
         let mut store = KvStore::new(4, nonce());
         let ws = store.create_working_set();
         let (_, _, _, txn) = prepare(&mut store, ws, 0, &[1, 2], 4, None).unwrap();
         finalize(&mut store, txn, false).unwrap();
-        assert_eq!(store.mapped_len(ws).unwrap(), 0);
-        assert_eq!(store.available_pages(), 4); // retired via FIFO seq
+        assert_eq!(store.mapped_len(ws).unwrap(), 1);
+        assert_eq!(store.available_pages(), 3);
     }
 
     /// Canonical prefill of `tokens` onto `ws`, chunked as `fires` splits.
@@ -1596,56 +1587,5 @@ mod tests {
         let (_, _, _, txn) = prepare(&mut store, c, 8, &[999], page, Some(&[999])).unwrap();
         finalize(&mut store, txn, true).unwrap();
         assert_ne!(store.page_token_hashes(c, 2).unwrap()[0].unwrap(), a_x);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn concurrent_finalization_combines_without_losing_transactions() {
-        const LANES: usize = 64;
-        let model = crate::store::registry::register_model(4, &[256], &[0]);
-        let stores = crate::store::registry::get(model, 0);
-        let (working_sets, transactions) = {
-            let mut guard = stores.kv.lock().unwrap();
-            let mut working_sets = Vec::with_capacity(LANES);
-            let mut transactions = Vec::with_capacity(LANES);
-            for lane in 0..LANES {
-                let ws = guard.create_working_set();
-                let token = lane as u32 + 1;
-                let (_, _, _, txn) =
-                    prepare(&mut guard, ws, 0, &[token], 4, Some(&[token])).unwrap();
-                working_sets.push(ws);
-                transactions.push(txn);
-            }
-            (working_sets, transactions)
-        };
-        let barrier = Arc::new(tokio::sync::Barrier::new(LANES));
-        stores.kv_executor.pause_worker();
-        let tasks = transactions
-            .into_iter()
-            .map(|txn| {
-                let executor = stores.kv_executor.clone();
-                let barrier = Arc::clone(&barrier);
-                tokio::spawn(async move {
-                    barrier.wait().await;
-                    finalize_batched(&executor, txn, true).await
-                })
-            })
-            .collect::<Vec<_>>();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-        while stores.kv_executor.pending_jobs() < LANES - 1 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "finalize jobs did not reach the executor"
-            );
-            std::thread::yield_now();
-        }
-        stores.kv_executor.resume_worker();
-        for task in tasks {
-            task.await.unwrap().unwrap();
-        }
-        assert_eq!(stores.kv_executor.max_batch_observed(), 32);
-        let guard = stores.kv.lock().unwrap();
-        for ws in working_sets {
-            assert_eq!(guard.committed_token_len(ws, 4).unwrap(), 1);
-        }
     }
 }

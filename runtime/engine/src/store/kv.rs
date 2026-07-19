@@ -61,28 +61,12 @@ pub enum KvStoreError {
     GrantMismatch { required: usize, granted: usize },
     #[error("host KV swap pool exhausted: requested {requested}, available {available}")]
     HostSwapFull { requested: usize, available: usize },
-    #[error("working set has a prepared write in flight")]
-    Busy,
 }
 
 #[derive(Default)]
 struct FlatEntry {
     version: u64,
     cache: Option<Vec<PhysicalKvPageId>>,
-}
-
-#[derive(Debug)]
-struct PendingOverlay {
-    seq: u64,
-    mappings: Vec<(u64, PhysicalKvPageId)>,
-    pages: Vec<(u64, PageCommit)>,
-    chain_state: Hash256,
-    token_len_after: Option<u64>,
-}
-
-#[derive(Debug)]
-struct DeferredRelease {
-    cache_roots_max: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -178,11 +162,6 @@ pub struct KvStore {
     /// change any logical->physical value (owner compaction, collection) do
     /// not bump versions.
     flat: HashMap<WorkingSetId, FlatEntry>,
-    /// Prepared writes visible only to later prepares of the same WorkingSet.
-    /// The committed trie, CAS, reclaim accounting, and public flat table never
-    /// consult this FIFO.
-    pending: HashMap<WorkingSetId, VecDeque<PendingOverlay>>,
-    deferred_releases: HashMap<WorkingSetId, DeferredRelease>,
     opaque_nonce: Hash256,
     opaque_counter: u64,
     /// The pass-wide cache domain folded into every canonical token-slot
@@ -211,6 +190,13 @@ struct CasEntry {
     local: u64,
 }
 
+#[derive(Debug)]
+pub(crate) struct CasIntent {
+    key: Hash256,
+    node: NodeId,
+    local: u64,
+}
+
 impl KvStore {
     pub fn new(capacity: u32, opaque_nonce: Hash256) -> Self {
         Self::new_with_swap(capacity, 0, opaque_nonce)
@@ -231,8 +217,6 @@ impl KvStore {
             pool: Pool::new_range(base_page, capacity),
             host_pool: Pool::new(host_capacity),
             flat: HashMap::new(),
-            pending: HashMap::new(),
-            deferred_releases: HashMap::new(),
             opaque_nonce,
             opaque_counter: 0,
             domain: hash::cache_domain(&opaque_nonce),
@@ -330,6 +314,23 @@ impl KvStore {
         Ok(())
     }
 
+    pub fn invalidate_copied_pages(
+        &mut self,
+        ws: WorkingSetId,
+        indexes: &[u32],
+    ) -> Result<(), KvStoreError> {
+        let mut indexes = indexes.to_vec();
+        indexes.sort_unstable();
+        indexes.dedup();
+        for index in indexes {
+            self.table
+                .commit_in_place(ws, u64::from(index), Vec::new(), None)?;
+        }
+        let opaque = self.next_opaque_hash();
+        self.table.set_chain_state(ws, Some(opaque))?;
+        Ok(())
+    }
+
     /// Recompute a WorkingSet's chain state after mapping surgery. With the
     /// prefix intact (tail-only edits) the last surviving slot hash IS the
     /// exact continuation identity; otherwise fold the visible pages'
@@ -367,19 +368,6 @@ impl KvStore {
     }
 
     pub fn release_working_set(&mut self, ws: WorkingSetId, epoch: u64) {
-        if self
-            .pending
-            .get(&ws)
-            .is_some_and(|entries| !entries.is_empty())
-        {
-            self.deferred_releases.insert(
-                ws,
-                DeferredRelease {
-                    cache_roots_max: None,
-                },
-            );
-            return;
-        }
         self.release_working_set_now(ws, epoch);
     }
 
@@ -387,7 +375,6 @@ impl KvStore {
         let freed = self.table.release_working_set_backings(ws);
         self.recycle_backings(freed, epoch);
         self.flat.remove(&ws);
-        self.pending.remove(&ws);
     }
 
     fn recycle_backings(&mut self, backings: Vec<KvPageBacking>, epoch: u64) {
@@ -410,19 +397,6 @@ impl KvStore {
     /// (`max_roots`) bounds steady-state retention. Non-canonical paths
     /// release exactly like [`Self::release_working_set`].
     pub fn release_working_set_cached(&mut self, ws: WorkingSetId, epoch: u64, max_roots: usize) {
-        if self
-            .pending
-            .get(&ws)
-            .is_some_and(|entries| !entries.is_empty())
-        {
-            self.deferred_releases.insert(
-                ws,
-                DeferredRelease {
-                    cache_roots_max: Some(max_roots),
-                },
-            );
-            return;
-        }
         let retain = match (self.table.terminal(ws), self.table.page_hash_at(ws, 0)) {
             (Ok(Some(root)), Ok(Some(_))) if max_roots > 0 => Some(root),
             _ => None,
@@ -513,7 +487,7 @@ impl KvStore {
         ws: WorkingSetId,
         write_indexes: &[u64],
     ) -> Result<WriteClassification, KvStoreError> {
-        let visible = self.visible_flat_table(ws)?;
+        let visible = self.flat_table(ws)?.1.to_vec();
         let mapped = visible.len() as u64;
         let page_len = self.table.page_len(ws)?;
 
@@ -538,9 +512,7 @@ impl KvStore {
         let mut in_place: Vec<(u64, PhysicalKvPageId)> = Vec::new();
         let mut cow_start: Option<u64> = None;
         for &index in indexes.iter().filter(|&&i| i < mapped) {
-            if self.pending_target(ws, index).is_some() {
-                in_place.push((index, visible[index as usize]));
-            } else if self.table.privately_writable(ws, index)? {
+            if self.table.privately_writable(ws, index)? {
                 in_place.push((index, visible[index as usize]));
             } else {
                 cow_start = Some(cow_start.map_or(index, |c| c.min(index)));
@@ -600,19 +572,10 @@ impl KvStore {
             });
         }
 
-        // Pin the terminal snapshot after classification: the pin guards the
-        // captured path against concurrent mutation and collection until
-        // commit/abort, but must not make this fire's own pages look shared.
-        let pinned = self.table.terminal(ws)?;
-        if let Some(terminal) = pinned {
-            self.table.pin(terminal);
-        }
-
         self.seq += 1;
         self.in_flight += 1;
         Ok(KvPreparedWrite {
             ws,
-            pinned,
             targets,
             allocated,
             old_mapped: mapped,
@@ -621,32 +584,21 @@ impl KvStore {
         })
     }
 
-    /// Commit a prepared write after the driver reports success at `epoch`.
-    /// `commits` aligns with `prepared.targets()`. All-or-nothing for now;
-    /// partial driver commits abort instead.
-    pub fn commit(
+    /// Publish one guest-ordered prepared write into the single table state.
+    /// Physical content arrives later on the same pipeline stream; only CAS
+    /// visibility waits for GPU success.
+    pub fn publish_prepared(
         &mut self,
         prepared: KvPreparedWrite,
         commits: &[PageCommit],
-        epoch: u64,
-    ) -> Result<(), KvStoreError> {
+    ) -> Result<(u64, Vec<CasIntent>), KvStoreError> {
         if commits.len() != prepared.targets.len() {
-            self.abort(prepared, epoch);
+            self.cancel_prepared(prepared);
             return Err(KvStoreError::CommitMismatch);
         }
         let ws = prepared.ws;
-        let pending_chain = self
-            .pending
-            .get(&ws)
-            .and_then(|entries| entries.iter().find(|entry| entry.seq == prepared.seq))
-            .map(|entry| entry.chain_state);
-
-        // The fire is done; release the snapshot pin before publishing so a
-        // sole-user terminal can extend in place instead of growing a node
-        // chain per fire.
-        let mut freed = prepared
-            .pinned
-            .map_or_else(Vec::new, |terminal| self.table.unpin(terminal));
+        let seq = prepared.seq;
+        let mut freed = Vec::new();
 
         for (target, commit) in prepared.targets.iter().zip(commits) {
             if let PreparedTarget::InPlace { index, .. } = *target {
@@ -695,19 +647,16 @@ impl KvStore {
             .max_by_key(|(t, _)| t.index())
         {
             let last = commit.token_hashes.iter().rev().find_map(|h| *h);
-            let state =
-                pending_chain.unwrap_or_else(|| last.unwrap_or_else(|| self.next_opaque_hash()));
+            let state = last.unwrap_or_else(|| self.next_opaque_hash());
             self.table.set_chain_state(ws, Some(state))?;
         }
 
         if mapping_changed {
             self.invalidate_flat(ws);
         }
-        self.recycle_backings(freed, epoch);
+        self.recycle_backings(freed, seq);
 
-        // CAS index: canonical FULL pages (the fire path records their
-        // page_hash) become content-addressable at their boundary chain
-        // value. Located after collection so owner compaction has settled.
+        let mut intents = Vec::new();
         for (target, commit) in prepared.targets.iter().zip(commits) {
             if commit.page_hash.is_none() {
                 continue;
@@ -716,33 +665,45 @@ impl KvStore {
                 continue;
             };
             if let Ok((node, local)) = self.table.locate_page(ws, target.index()) {
-                self.cas.insert(key, CasEntry { node, local });
+                intents.push(CasIntent { key, node, local });
             }
         }
-        self.prune_cas_if_bloated();
-        self.retire_pending_overlay(ws, prepared.seq);
-
-        self.in_flight = self.in_flight.saturating_sub(1);
-        Ok(())
+        Ok((seq, intents))
     }
 
-    /// Failure, poison, or readiness dummy-run: release pending slots and
-    /// metadata; the committed mapping and hashes remain authoritative.
-    pub fn abort(&mut self, prepared: KvPreparedWrite, epoch: u64) {
-        let ws = prepared.ws;
-        let seq = prepared.seq;
-        let freed = prepared
-            .pinned
-            .map_or_else(Vec::new, |terminal| self.table.unpin(terminal));
-        self.pool.recycle_after_epoch(prepared.allocated, epoch);
-        self.recycle_backings(freed, epoch);
-        self.retire_pending_overlay(ws, seq);
+    pub fn cancel_prepared(&mut self, prepared: KvPreparedWrite) {
+        self.pool
+            .recycle_after_epoch(prepared.allocated, prepared.seq);
         self.in_flight = self.in_flight.saturating_sub(1);
+        self.retire_idle();
+    }
+
+    pub fn settle(&mut self, intents: Vec<CasIntent>, success: bool) {
+        if success {
+            for intent in intents {
+                if self
+                    .table
+                    .node_page_last_slot_hash(intent.node, intent.local)
+                    == Some(intent.key)
+                {
+                    self.cas.insert(
+                        intent.key,
+                        CasEntry {
+                            node: intent.node,
+                            local: intent.local,
+                        },
+                    );
+                }
+            }
+            self.prune_cas_if_bloated();
+        }
+        self.in_flight = self.in_flight.saturating_sub(1);
+        self.retire_idle();
     }
 
     /// Retire completion epochs `<= epoch`, making recycled slots allocatable.
-    pub fn retire_through(&mut self, epoch: u64) {
-        self.pool.retire_through(epoch);
+    pub fn retire_through(&mut self, _epoch: u64) {
+        self.retire_idle();
     }
 
     // ------------------------------------------------------------------
@@ -768,164 +729,10 @@ impl KvStore {
         ))
     }
 
-    /// The pipeline-scoped speculative mapping: committed pages overlaid by
-    /// prepared writes in submit order. Callers must not publish this view to
-    /// the CAS or expose it through cross-pipeline store APIs.
-    pub fn visible_flat_table(
-        &mut self,
-        ws: WorkingSetId,
-    ) -> Result<Vec<PhysicalKvPageId>, KvStoreError> {
-        let mut table = {
-            let (_, committed) = self.flat_table(ws)?;
-            committed.to_vec()
-        };
-        if let Some(entries) = self.pending.get(&ws) {
-            for entry in entries {
-                for &(index, page) in &entry.mappings {
-                    if table.len() <= index as usize {
-                        table.resize(index as usize + 1, PhysicalKvPageId(0));
-                    }
-                    table[index as usize] = page;
-                }
-            }
-        }
-        Ok(table)
-    }
-
-    pub fn visible_chain_state(&self, ws: WorkingSetId) -> Result<Option<Hash256>, KvStoreError> {
-        if let Some(state) = self
-            .pending
-            .get(&ws)
-            .and_then(|entries| entries.back())
-            .map(|entry| entry.chain_state)
-        {
-            return Ok(Some(state));
-        }
-        self.chain_state(ws)
-    }
-
-    pub fn visible_page_hash_at(
-        &self,
-        ws: WorkingSetId,
-        index: u64,
-    ) -> Result<Option<Hash256>, KvStoreError> {
-        if let Some(commit) = self.pending_page(ws, index) {
-            return Ok(commit.page_hash);
-        }
-        self.page_hash_at(ws, index)
-    }
-
-    pub fn visible_page_token_hashes(
-        &self,
-        ws: WorkingSetId,
-        index: u64,
-    ) -> Result<Vec<Option<Hash256>>, KvStoreError> {
-        if let Some(commit) = self.pending_page(ws, index) {
-            return Ok(commit.token_hashes.clone());
-        }
-        self.page_token_hashes(ws, index)
-    }
-
-    pub fn visible_token_len(&self, ws: WorkingSetId, page_size: u32) -> Result<u64, KvStoreError> {
-        if let Some(token_len) = self
-            .pending
-            .get(&ws)
-            .and_then(|entries| entries.iter().rev().find_map(|entry| entry.token_len_after))
-        {
-            return Ok(token_len);
-        }
+    /// Token cursor for a newly bound pass. Prepare-at-submit has already
+    /// published every earlier guest-ordered fire into the single table state.
+    pub fn pass_token_len(&self, ws: WorkingSetId, page_size: u32) -> Result<u64, KvStoreError> {
         self.committed_token_len(ws, page_size)
-    }
-
-    pub fn track_pending_write(
-        &mut self,
-        prepared: &KvPreparedWrite,
-        commits: &[PageCommit],
-        token_len_after: Option<u64>,
-    ) {
-        debug_assert_eq!(prepared.targets.len(), commits.len());
-        let chain_state = commits
-            .iter()
-            .rev()
-            .find_map(|commit| commit.token_hashes.iter().rev().find_map(|hash| *hash))
-            .unwrap_or_else(|| self.next_opaque_hash());
-        let entry = PendingOverlay {
-            seq: prepared.seq,
-            mappings: prepared
-                .targets
-                .iter()
-                .map(|target| (target.index(), target.dst()))
-                .collect(),
-            pages: prepared
-                .targets
-                .iter()
-                .zip(commits)
-                .map(|(target, commit)| (target.index(), commit.clone()))
-                .collect(),
-            chain_state,
-            token_len_after,
-        };
-        let entries = self.pending.entry(prepared.ws).or_default();
-        debug_assert!(
-            entries.back().is_none_or(|prior| prior.seq < prepared.seq),
-            "pending KV overlays must be registered in submit order"
-        );
-        entries.push_back(entry);
-    }
-
-    fn pending_target(&self, ws: WorkingSetId, index: u64) -> Option<PhysicalKvPageId> {
-        self.latest_pending(ws, |entry| {
-            entry
-                .mappings
-                .iter()
-                .rev()
-                .find_map(|&(candidate, page)| (candidate == index).then_some(page))
-        })
-    }
-
-    fn pending_page(&self, ws: WorkingSetId, index: u64) -> Option<&PageCommit> {
-        self.latest_pending(ws, |entry| {
-            entry
-                .pages
-                .iter()
-                .rev()
-                .find_map(|(candidate, commit)| (*candidate == index).then_some(commit))
-        })
-    }
-
-    fn latest_pending<'a, T>(
-        &'a self,
-        ws: WorkingSetId,
-        mut find: impl FnMut(&'a PendingOverlay) -> Option<T>,
-    ) -> Option<T> {
-        self.pending
-            .get(&ws)
-            .and_then(|entries| entries.iter().rev().find_map(&mut find))
-    }
-
-    fn retire_pending_overlay(&mut self, ws: WorkingSetId, seq: u64) {
-        let Some(entries) = self.pending.get_mut(&ws) else {
-            return;
-        };
-        if entries.front().is_some_and(|entry| entry.seq == seq) {
-            entries.pop_front();
-        } else if let Some(position) = entries.iter().position(|entry| entry.seq == seq) {
-            debug_assert_eq!(
-                position, 0,
-                "KV overlays must finalize in pipeline FIFO order"
-            );
-            entries.remove(position);
-        }
-        if entries.is_empty() {
-            self.pending.remove(&ws);
-            if let Some(release) = self.deferred_releases.remove(&ws) {
-                let epoch = self.current_epoch();
-                match release.cache_roots_max {
-                    Some(max_roots) => self.release_working_set_cached(ws, epoch, max_roots),
-                    None => self.release_working_set_now(ws, epoch),
-                }
-            }
-        }
     }
 
     fn invalidate_flat(&mut self, ws: WorkingSetId) {
@@ -974,9 +781,7 @@ impl KvStore {
     /// The PUBLISHED committed token extent of `ws`: full pages below the
     /// last mapped page plus the written prefix of the last page (every
     /// committed slot carries a token-slot hash — chained or opaque — so the
-    /// last `Some` bounds the written prefix). Excludes pending
-    /// (prepared-but-unfinalized) fires: a pass's own run-ahead cursor covers
-    /// those.
+    /// last `Some` bounds the written prefix).
     pub fn committed_token_len(
         &self,
         ws: WorkingSetId,
@@ -1126,14 +931,7 @@ impl KvStore {
             });
         }
         let empty = match (self.mapped_len(ws), self.chain_state(ws)) {
-            (Ok(mapped), Ok(chain)) => {
-                mapped == 0
-                    && chain.is_none()
-                    && !self
-                        .pending
-                        .get(&ws)
-                        .is_some_and(|pending| !pending.is_empty())
-            }
+            (Ok(mapped), Ok(chain)) => mapped == 0 && chain.is_none(),
             (Err(error), _) | (_, Err(error)) => {
                 self.pool.release_reserved(pages);
                 return Err(error);
@@ -1153,7 +951,6 @@ impl KvStore {
         }
         let indexes = (0..page_count).collect::<Vec<_>>();
         let prepared = self.prepare_write_granted(ws, &indexes, pages)?;
-        let sequence = prepared.seq();
         let mut previous = None;
         let mut commits = Vec::with_capacity(page_count as usize);
         for (page_index, page_tokens) in tokens.chunks_exact(page_size as usize).enumerate() {
@@ -1174,8 +971,8 @@ impl KvStore {
                 token_hashes,
             });
         }
-        let epoch = self.current_epoch();
-        self.commit(prepared, &commits, epoch)?;
+        let (sequence, intents) = self.publish_prepared(prepared, &commits)?;
+        self.settle(intents, true);
         self.retire_through(sequence);
         Ok(page_count)
     }
@@ -1199,15 +996,6 @@ impl KvStore {
         &mut self,
         working_sets: &HashSet<WorkingSetId>,
     ) -> Result<KvSuspendPrepare, KvStoreError> {
-        if working_sets.iter().any(|ws| {
-            self.pending
-                .get(ws)
-                .is_some_and(|entries| !entries.is_empty())
-        }) {
-            return Ok(KvSuspendPrepare::Deferred(
-                SuspendDisposition::GraceDeferred,
-            ));
-        }
         let (pages, pinned) = self.table.private_resident_pages(working_sets)?;
         if pinned {
             return Ok(KvSuspendPrepare::Deferred(
@@ -1263,21 +1051,12 @@ impl KvStore {
         &self,
         working_sets: &HashSet<WorkingSetId>,
     ) -> Result<usize, KvStoreError> {
-        let mut pages: HashSet<_> = self
+        let pages: HashSet<_> = self
             .table
             .post_drain_private_resident_pages(working_sets)?
             .into_iter()
             .map(|(_, page)| page)
             .collect();
-        for ws in working_sets {
-            if let Some(entries) = self.pending.get(ws) {
-                pages.extend(
-                    entries
-                        .iter()
-                        .flat_map(|entry| entry.mappings.iter().map(|(_, page)| *page)),
-                );
-            }
-        }
         Ok(pages.len())
     }
 
@@ -1349,14 +1128,6 @@ impl KvStore {
         working_sets: &HashSet<WorkingSetId>,
         gpu_pages: Vec<PhysicalKvPageId>,
     ) -> Result<KvRestoreTxn, KvStoreError> {
-        if working_sets.iter().any(|ws| {
-            self.pending
-                .get(ws)
-                .is_some_and(|entries| !entries.is_empty())
-        }) {
-            self.pool.release_reserved(gpu_pages);
-            return Err(KvStoreError::Busy);
-        }
         let swapped = match self.table.swapped_pages(working_sets) {
             Ok(swapped) => swapped,
             Err(error) => {

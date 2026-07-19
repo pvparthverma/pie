@@ -18,7 +18,6 @@ use crate::store::kv::{KvRestoreTxn, KvSuspendPrepare, KvSuspendTxn, SuspendDisp
 struct TeardownFireContext {
     process_id: uuid::Uuid,
     resources: wasmtime::component::ResourceTable,
-    working_sets: HashSet<WorkingSetId>,
 }
 
 impl crate::pipeline::fire::FireContext for TeardownFireContext {
@@ -28,10 +27,6 @@ impl crate::pipeline::fire::FireContext for TeardownFireContext {
 
     fn process_id(&self) -> uuid::Uuid {
         self.process_id
-    }
-
-    fn kv_working_sets(&self) -> HashSet<WorkingSetId> {
-        self.working_sets.clone()
     }
 
     async fn honor_preemption(&mut self) -> Result<()> {
@@ -49,15 +44,9 @@ pub(crate) fn defer_resource_teardown(
     residency: Arc<Mutex<crate::inferlet::process::ProcessResidency>>,
 ) {
     let snapshot = residency.lock().unwrap().snapshot();
-    let working_sets = snapshot
-        .kv_working_sets
-        .into_iter()
-        .filter_map(|(model, driver, ws)| (model == 0 && driver == 0).then_some(ws))
-        .collect();
     let mut context = TeardownFireContext {
         process_id,
         resources,
-        working_sets,
     };
     if snapshot
         .pipelines
@@ -481,22 +470,21 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
     let orchestrator = crate::store::reclaim::contention()
         .context("KV contention orchestrator disappeared during suspend")?;
     let stores = crate::store::registry::get(0, 0);
-    let prepared = match crate::store::registry::with_kv_lock(
-        &stores.kv,
-        "preemption-suspend",
-        |kv| kv.prepare_suspend(&working_sets),
-    ) {
-        Ok(prepared) => prepared,
-        Err(crate::store::kv::KvStoreError::HostSwapFull { .. }) => {
-            orchestrator.record_host_swap_exhaustion();
-            decline_park(pid);
-            return Ok(());
-        }
-        Err(error) => {
-            decline_park(pid);
-            return Err(error).context("prepare KV suspend");
-        }
-    };
+    let prepared =
+        match crate::store::registry::with_kv_lock(&stores.kv, "preemption-suspend", |kv| {
+            kv.prepare_suspend(&working_sets)
+        }) {
+            Ok(prepared) => prepared,
+            Err(crate::store::kv::KvStoreError::HostSwapFull { .. }) => {
+                orchestrator.record_host_swap_exhaustion();
+                decline_park(pid);
+                return Ok(());
+            }
+            Err(error) => {
+                decline_park(pid);
+                return Err(error).context("prepare KV suspend");
+            }
+        };
     let txn = match prepared {
         KvSuspendPrepare::Prepared(txn) => txn,
         KvSuspendPrepare::Deferred(
@@ -540,11 +528,9 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
     orchestrator.record_d2h_copy(copy_started.elapsed());
     suspend.disarm_completion();
     let txn = suspend.take_suspend();
-    let freed = match crate::store::registry::with_kv_lock(
-        &stores.kv,
-        "preemption-suspend",
-        |kv| kv.commit_suspend(txn),
-    ) {
+    let freed = match crate::store::registry::with_kv_lock(&stores.kv, "preemption-suspend", |kv| {
+        kv.commit_suspend(txn)
+    }) {
         Ok(freed) => freed,
         Err(error) => {
             orchestrator.record_suspend_rollback();
@@ -564,21 +550,20 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
             .park_until_restore_granted(pid)
             .await
             .context("wait for KV restore grant")?;
-        let txn = match crate::store::registry::with_kv_lock(
-            &stores.kv,
-            "preemption-restore",
-            |kv| kv.prepare_restore(&working_sets, grant.into_pages()),
-        ) {
-            Ok(txn) => txn,
-            Err(error) => {
-                orchestrator.record_restore_rollback();
-                orchestrator.report_restore_failed(pid);
-                if attempt == max_restore_attempts {
-                    return Err(error).context("prepare KV restore");
+        let txn =
+            match crate::store::registry::with_kv_lock(&stores.kv, "preemption-restore", |kv| {
+                kv.prepare_restore(&working_sets, grant.into_pages())
+            }) {
+                Ok(txn) => txn,
+                Err(error) => {
+                    orchestrator.record_restore_rollback();
+                    orchestrator.report_restore_failed(pid);
+                    if attempt == max_restore_attempts {
+                        return Err(error).context("prepare KV restore");
+                    }
+                    continue;
                 }
-                continue;
-            }
-        };
+            };
         let mut restore = ResidencyTxnGuard::restore(0, 0, txn);
         orchestrator.record_restore_prepared();
         let gpu_ids = match restore.txn.as_ref() {
@@ -618,21 +603,20 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
         orchestrator.record_h2d_copy(copy_started.elapsed());
         restore.disarm_completion();
         let txn = restore.take_restore();
-        let restored = match crate::store::registry::with_kv_lock(
-            &stores.kv,
-            "preemption-restore",
-            |kv| kv.commit_restore(txn),
-        ) {
-            Ok(restored) => restored,
-            Err(error) => {
-                orchestrator.record_restore_rollback();
-                orchestrator.report_restore_failed(pid);
-                if attempt == max_restore_attempts {
-                    return Err(error).context("commit KV restore");
+        let restored =
+            match crate::store::registry::with_kv_lock(&stores.kv, "preemption-restore", |kv| {
+                kv.commit_restore(txn)
+            }) {
+                Ok(restored) => restored,
+                Err(error) => {
+                    orchestrator.record_restore_rollback();
+                    orchestrator.report_restore_failed(pid);
+                    if attempt == max_restore_attempts {
+                        return Err(error).context("commit KV restore");
+                    }
+                    continue;
                 }
-                continue;
-            }
-        };
+            };
         orchestrator.report_restored(pid, restored as u32);
         crate::scheduler::resume_pipeline(pid);
         crate::scheduler::nudge(0);

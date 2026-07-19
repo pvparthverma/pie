@@ -130,7 +130,7 @@ fn publish_lookup_flatten_roundtrip() {
 }
 
 #[test]
-fn cached_release_bounds_deferred_in_place_owner_chain() {
+fn cached_release_retains_single_state_path() {
     let mut store = KvStore::new(32, h(42));
     let ws = store.create_working_set();
     commit_fresh(&mut store, ws, 1, 1);
@@ -139,26 +139,27 @@ fn cached_release_bounds_deferred_in_place_owner_chain() {
         store.reserve(ws, 1).unwrap();
         let append = store.prepare_write(ws, &[index]).unwrap();
         let append_commit = pc(100 + index as u32);
-        store.track_pending_write(&append, std::slice::from_ref(&append_commit), None);
+        let (append_seq, append_intents) = store
+            .publish_prepared(append, std::slice::from_ref(&append_commit))
+            .unwrap();
 
         let follow = store.prepare_write(ws, &[index]).unwrap();
         assert!(matches!(follow.targets(), [PreparedTarget::InPlace { .. }]));
         let follow_commit = pc(200 + index as u32);
-        store.track_pending_write(&follow, std::slice::from_ref(&follow_commit), None);
-
-        store
-            .commit(append, std::slice::from_ref(&append_commit), index * 2)
+        let (follow_seq, follow_intents) = store
+            .publish_prepared(follow, std::slice::from_ref(&follow_commit))
             .unwrap();
-        store
-            .commit(follow, std::slice::from_ref(&follow_commit), index * 2 + 1)
-            .unwrap();
+        store.settle(append_intents, true);
+        store.retire_through(append_seq);
+        store.settle(follow_intents, true);
+        store.retire_through(follow_seq);
     }
 
-    assert_eq!(store.table().node_count(), 8);
+    assert_eq!(store.table().node_count(), 1);
     let epoch = store.current_epoch();
     store.release_working_set_cached(ws, epoch, 32);
     store.retire_idle();
-    assert_eq!(store.table().node_count(), 8);
+    assert_eq!(store.table().node_count(), 1);
     assert_eq!(store.available_pages(), 24);
 
     assert_eq!(store.drop_unused_cache_leases(store.current_epoch()), 8);
@@ -167,38 +168,23 @@ fn cached_release_bounds_deferred_in_place_owner_chain() {
 }
 
 #[test]
-fn deferred_cow_backing_reclaims_when_its_final_pin_retires() {
+fn single_state_runahead_reuses_the_published_mapping() {
     let mut store = KvStore::new(2, h(42));
     let ws = store.create_working_set();
     commit_fresh(&mut store, ws, 1, 1);
 
-    let blocker = store.prepare_write(ws, &[0]).unwrap();
-    let cow = store.prepare_write(ws, &[0]).unwrap();
-    assert!(matches!(cow.targets(), [PreparedTarget::Cow { .. }]));
-    let cow_commit = pc(20);
-    store.track_pending_write(&cow, std::slice::from_ref(&cow_commit), None);
-
+    let first = store.prepare_write(ws, &[0]).unwrap();
+    let (first_seq, first_intents) = store.publish_prepared(first, &[pc(19)]).unwrap();
     let follower = store.prepare_write(ws, &[0]).unwrap();
     assert!(matches!(
         follower.targets(),
         [PreparedTarget::InPlace { .. }]
     ));
-    let follower_commit = pc(21);
-    store.track_pending_write(&follower, std::slice::from_ref(&follower_commit), None);
-
-    store.commit(blocker, &[pc(19)], 2).unwrap();
-    store
-        .commit(cow, std::slice::from_ref(&cow_commit), 3)
-        .unwrap();
-    store
-        .commit(follower, std::slice::from_ref(&follower_commit), 4)
-        .unwrap();
-
-    assert_eq!(store.available_pages(), 0);
-    store.retire_idle();
-    assert_eq!(store.available_pages(), 1);
-    let epoch = store.current_epoch();
-    assert_eq!(store.drop_unused_cache_leases(epoch), 0);
+    let (follow_seq, follow_intents) = store.publish_prepared(follower, &[pc(21)]).unwrap();
+    store.settle(first_intents, true);
+    store.retire_through(first_seq);
+    store.settle(follow_intents, true);
+    store.retire_through(follow_seq);
     assert_eq!(store.available_pages(), 1);
 }
 
@@ -722,6 +708,16 @@ fn pc(seed: u32) -> PageCommit {
     }
 }
 
+fn publish_prepared(
+    store: &mut KvStore,
+    prepared: super::write::KvPreparedWrite,
+    commits: &[PageCommit],
+) {
+    let (seq, intents) = store.publish_prepared(prepared, commits).unwrap();
+    store.settle(intents, true);
+    store.retire_through(seq);
+}
+
 /// Prepare+commit `n` fresh pages onto `ws`, returning the committed ids.
 fn commit_fresh(
     store: &mut KvStore,
@@ -735,7 +731,8 @@ fn commit_fresh(
     let prepared = store.prepare_write(ws, &indexes).unwrap();
     let ids: Vec<PhysicalKvPageId> = prepared.targets().iter().map(|t| t.dst()).collect();
     let commits: Vec<PageCommit> = (0..n as u32).map(|i| pc(1000 + i)).collect();
-    store.commit(prepared, &commits, epoch).unwrap();
+    let _ = epoch;
+    publish_prepared(store, prepared, &commits);
     ids
 }
 
@@ -755,7 +752,7 @@ fn store_fresh_append_roundtrip() {
     assert_eq!(prepared.copy_plan().count(), 0);
     assert_eq!(store.available_pages(), 5);
     let ids: Vec<PhysicalKvPageId> = prepared.targets().iter().map(|t| t.dst()).collect();
-    store.commit(prepared, &[pc(0), pc(1), pc(2)], 1).unwrap();
+    publish_prepared(&mut store, prepared, &[pc(0), pc(1), pc(2)]);
     assert_eq!(store.mapped_len(ws).unwrap(), 3);
     for (i, id) in ids.iter().enumerate() {
         assert_eq!(store.lookup(ws, i as u64).unwrap(), *id);
@@ -779,7 +776,7 @@ fn store_in_place_write_on_private_page() {
         }]
     );
     assert_eq!(store.available_pages(), 5); // no allocation
-    store.commit(prepared, &[pc(77)], 2).unwrap();
+    publish_prepared(&mut store, prepared, &[pc(77)]);
 
     assert_eq!(store.lookup(ws, 2).unwrap(), id_before); // id stable
     assert_eq!(store.table().page_hash_at(ws, 2).unwrap(), Some(h(77)));
@@ -808,9 +805,7 @@ fn store_cow_on_shared_tail() {
     assert_eq!(copy_plan[0].0, a_ids[2]); // preserved cells come from a's tail
     let new_ids: Vec<PhysicalKvPageId> = prepared.targets().iter().map(|t| t.dst()).collect();
 
-    store
-        .commit(prepared, &[pc(10), pc(11), pc(12)], 2)
-        .unwrap();
+    publish_prepared(&mut store, prepared, &[pc(10), pc(11), pc(12)]);
     // b: shared prefix + private rebased tail.
     assert_eq!(store.lookup(b, 0).unwrap(), a_ids[0]);
     assert_eq!(store.lookup(b, 1).unwrap(), a_ids[1]);
@@ -839,7 +834,7 @@ fn store_shared_write_inside_the_tail_joins_the_rebase() {
             .iter()
             .all(|t| matches!(t, PreparedTarget::Cow { .. }))
     );
-    store.commit(prepared, &[pc(20), pc(21)], 2).unwrap();
+    publish_prepared(&mut store, prepared, &[pc(20), pc(21)]);
     assert_eq!(store.lookup(b, 0).unwrap(), a_ids[0]);
     assert_ne!(store.lookup(b, 1).unwrap(), a_ids[1]);
     assert_ne!(store.lookup(b, 2).unwrap(), a_ids[2]);
@@ -863,28 +858,52 @@ fn store_prepare_oom_is_typed_and_leak_free() {
 }
 
 #[test]
-fn store_abort_recycles_after_epoch() {
+fn store_cancel_prepared_recycles_when_store_becomes_idle() {
     let mut store = KvStore::new(4, h(42));
     let ws = store.create_working_set();
     store.reserve(ws, 2).unwrap();
     let prepared = store.prepare_write(ws, &[0, 1]).unwrap();
     assert_eq!(store.available_pages(), 2);
-    store.abort(prepared, 7);
-    assert_eq!(store.available_pages(), 2); // held until the epoch retires
-    store.retire_through(7);
+    store.cancel_prepared(prepared);
     assert_eq!(store.available_pages(), 4);
     assert_eq!(store.mapped_len(ws).unwrap(), 0); // committed state unchanged
 }
 
 #[test]
-fn store_commit_mismatch_aborts() {
+fn later_settlement_does_not_retire_older_inflight_pages() {
+    let mut store = KvStore::new(4, h(42));
+    let first_ws = store.create_working_set();
+    let second_ws = store.create_working_set();
+    store.reserve(first_ws, 1).unwrap();
+    store.reserve(second_ws, 1).unwrap();
+    let first = store.prepare_write(first_ws, &[0]).unwrap();
+    let second = store.prepare_write(second_ws, &[0]).unwrap();
+    let (_first_seq, first_intents) = store.publish_prepared(first, &[pc(1)]).unwrap();
+    let (_second_seq, second_intents) = store.publish_prepared(second, &[pc(2)]).unwrap();
+    store
+        .discard(first_ws, &[0..1], store.current_epoch())
+        .unwrap();
+
+    store.settle(second_intents, true);
+    assert_eq!(
+        store.available_pages(),
+        2,
+        "a later fire cannot retire a page still protected by an older fire"
+    );
+    store.settle(first_intents, true);
+    assert_eq!(store.available_pages(), 3);
+}
+
+#[test]
+fn store_publish_mismatch_cancels_prepared_write() {
     let mut store = KvStore::new(4, h(42));
     let ws = store.create_working_set();
     store.reserve(ws, 2).unwrap();
     let prepared = store.prepare_write(ws, &[0, 1]).unwrap();
-    let err = store.commit(prepared, &[pc(0)], 3).unwrap_err();
+    let seq = prepared.seq();
+    let err = store.publish_prepared(prepared, &[pc(0)]).unwrap_err();
     assert_eq!(err, KvStoreError::CommitMismatch);
-    store.retire_through(3);
+    store.retire_through(seq);
     assert_eq!(store.available_pages(), 4);
     assert_eq!(store.mapped_len(ws).unwrap(), 0);
 }
@@ -1002,7 +1021,7 @@ fn store_suspend_preserves_pages_shared_with_an_external_working_set() {
     let b = store.fork(a).unwrap();
     store.reserve(b, 1).unwrap();
     let prepared = store.prepare_write(b, &[3]).unwrap();
-    store.commit(prepared, &[pc(9)], 2).unwrap();
+    publish_prepared(&mut store, prepared, &[pc(9)]);
 
     let txn = match store.prepare_suspend(&HashSet::from([b])).unwrap() {
         super::KvSuspendPrepare::Prepared(txn) => txn,
@@ -1121,16 +1140,14 @@ fn cas_adoption_rejects_a_path_pinned_by_suspend() {
     store.reserve(source, 1).unwrap();
     let prepared = store.prepare_write(source, &[0]).unwrap();
     let key = h(77);
-    store
-        .commit(
-            prepared,
-            &[PageCommit {
-                token_hashes: vec![Some(key)],
-                page_hash: Some(h(88)),
-            }],
-            1,
-        )
-        .unwrap();
+    publish_prepared(
+        &mut store,
+        prepared,
+        &[PageCommit {
+            token_hashes: vec![Some(key)],
+            page_hash: Some(h(88)),
+        }],
+    );
     let target = store.create_working_set();
     store.reserve(target, 2).unwrap();
     let suspend = match store.prepare_suspend(&HashSet::from([source])).unwrap() {

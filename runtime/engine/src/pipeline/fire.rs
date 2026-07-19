@@ -36,7 +36,6 @@ pub mod rs;
 pub mod shadow;
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use wasmtime::component::Resource;
@@ -82,75 +81,150 @@ impl PendingFireQueue {
 pub type PendingFires = Arc<PendingFireQueue>;
 pub type PipelineFailure = Arc<Mutex<Option<String>>>;
 
-#[derive(Clone)]
-struct AcquireCancellation {
-    cancelled: Arc<AtomicBool>,
-    notify: Arc<tokio::sync::Notify>,
-}
-
-impl AcquireCancellation {
-    async fn cancelled(&self) {
-        if self.cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        let notified = self.notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if self.cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        notified.await;
-    }
-}
-
-struct AcquireOwner {
-    cancellation: AcquireCancellation,
-}
-
-impl AcquireOwner {
-    fn new() -> Self {
-        Self {
-            cancellation: AcquireCancellation {
-                cancelled: Arc::new(AtomicBool::new(false)),
-                notify: Arc::new(tokio::sync::Notify::new()),
-            },
-        }
-    }
-
-    fn cancellation(&self) -> AcquireCancellation {
-        self.cancellation.clone()
-    }
-}
-
-impl Drop for AcquireOwner {
-    fn drop(&mut self) {
-        self.cancellation.cancelled.store(true, Ordering::Release);
-        self.cancellation.notify.notify_waiters();
-    }
-}
-
-fn reclaimable_probe(
+struct CopyCompletionGuard {
+    completion: Option<crate::driver::SubmissionCompletion>,
+    lease: Option<KvFireLease>,
     model: usize,
     driver: usize,
-    process_id: uuid::Uuid,
-    working_sets: std::collections::HashSet<crate::store::kv::page_table::WorkingSetId>,
-) -> crate::store::reclaim::ReclaimableProbe {
-    Arc::new(move || {
+    ws: crate::store::kv::page_table::WorkingSetId,
+    indexes: Vec<u32>,
+}
+
+impl CopyCompletionGuard {
+    fn invalidate(
+        model: usize,
+        driver: usize,
+        ws: crate::store::kv::page_table::WorkingSetId,
+        indexes: &[u32],
+    ) {
         let stores = crate::store::registry::get(model, driver);
-        match crate::store::registry::with_kv_lock(&stores.kv, "reclaim", |kv| {
-            kv.post_drain_reclaimable_page_count(&working_sets)
-        }) {
-            Ok(pages) => pages > 0,
-            Err(error) => {
-                tracing::warn!(
-                    pid = %process_id,
-                    %error,
-                    "failed to refresh KV reclaimability"
-                );
-                false
-            }
+        if let Err(error) =
+            crate::store::registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
+                kv.invalidate_copied_pages(ws, indexes)
+            })
+        {
+            tracing::error!(%error, "failed to invalidate copied KV page metadata");
         }
-    })
+    }
+
+    async fn finish(mut self) -> anyhow::Result<()> {
+        let completion = self.completion.take().expect("copy completion present");
+        let result = completion.await;
+        Self::invalidate(self.model, self.driver, self.ws, &self.indexes);
+        drop(self.lease.take());
+        result
+    }
+}
+
+impl Drop for CopyCompletionGuard {
+    fn drop(&mut self) {
+        let Some(completion) = self.completion.take() else {
+            return;
+        };
+        let lease = self.lease.take();
+        let model = self.model;
+        let driver = self.driver;
+        let ws = self.ws;
+        let indexes = std::mem::take(&mut self.indexes);
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            Self::invalidate(model, driver, ws, &indexes);
+            if let Some(lease) = lease {
+                std::mem::forget(lease);
+            }
+            tracing::error!(
+                "KV copy dropped without a Tokio runtime; invalidated metadata and preserved its lease"
+            );
+            return;
+        };
+        runtime.spawn(async move {
+            let _ = completion.await;
+            Self::invalidate(model, driver, ws, &indexes);
+            drop(lease);
+        });
+    }
+}
+
+type PreparedHostKv = (
+    crate::store::kv::project::KvProjection,
+    (Vec<u32>, Vec<u32>),
+    Vec<u32>,
+    kv::KvTxn,
+);
+
+type PreparedExplicitKv = (Vec<(u64, u32)>, (Vec<u32>, Vec<u32>), Vec<u32>, kv::KvTxn);
+
+fn prepare_host_kv(
+    stores: &crate::store::registry::Stores,
+    ws: &KvWorkingSet,
+    committed_tokens: u32,
+    new_tokens: &[u32],
+    hash_tokens: Option<&[u32]>,
+) -> Result<PreparedHostKv, String> {
+    let prepare = || {
+        crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+            kv::prepare(
+                kv_store,
+                ws.id,
+                committed_tokens,
+                new_tokens,
+                ws.page_size,
+                hash_tokens,
+            )
+        })
+    };
+    match prepare() {
+        Ok(prepared) => Ok(prepared),
+        Err(kv::KvError::OutOfPages { .. }) => {
+            let reclaimed =
+                crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+                    let epoch = kv_store.current_epoch();
+                    let reclaimed = kv_store.drop_unused_cache_leases(epoch);
+                    kv_store.retire_idle();
+                    reclaimed
+                });
+            if reclaimed == 0 {
+                return Err(
+                    "pipeline: in-lease KV allocation failed; reservation accounting is inconsistent"
+                        .to_string(),
+                );
+            }
+
+            prepare().map_err(|error| format!("pipeline: kv submit preparation: {error}"))
+        }
+        Err(error) => Err(format!("pipeline: kv submit preparation: {error}")),
+    }
+}
+
+fn prepare_explicit_kv(
+    stores: &crate::store::registry::Stores,
+    ws: &KvWorkingSet,
+    write_indexes: &[u64],
+) -> Result<PreparedExplicitKv, String> {
+    let prepare = || {
+        crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+            kv::prepare_explicit(kv_store, ws.id, write_indexes)
+        })
+    };
+    match prepare() {
+        Ok(prepared) => Ok(prepared),
+        Err(kv::KvError::OutOfPages { .. }) => {
+            let reclaimed =
+                crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+                    let epoch = kv_store.current_epoch();
+                    let reclaimed = kv_store.drop_unused_cache_leases(epoch);
+                    kv_store.retire_idle();
+                    reclaimed
+                });
+            if reclaimed == 0 {
+                return Err(
+                    "pipeline: in-lease device-geometry allocation failed; reservation accounting is inconsistent"
+                        .to_string(),
+                );
+            }
+            prepare().map_err(|error| format!("pipeline: device-geometry grant: {error}"))
+        }
+        Err(error) => Err(format!("pipeline: device-geometry grant: {error}")),
+    }
 }
 
 /// A pipeline FIFO entry: a forward FIRE or a KV cell MOVE (Design-B
@@ -158,7 +232,8 @@ fn reclaimable_probe(
 /// happens-before invariant; `take`/`read` drain them in submit order.
 pub enum PendingOp {
     Fire(PendingFire),
-    Move(PendingMove),
+    #[cfg(test)]
+    TestStub,
 }
 
 impl PendingOp {
@@ -166,7 +241,8 @@ impl PendingOp {
     fn is_settled(&self) -> bool {
         match self {
             PendingOp::Fire(fire) => fire.completion.is_settled(),
-            PendingOp::Move(mv) => mv.completion.is_settled(),
+            #[cfg(test)]
+            PendingOp::TestStub => true,
         }
     }
 
@@ -176,7 +252,8 @@ impl PendingOp {
     fn completion_signal(&self) -> OpSignal {
         match self {
             PendingOp::Fire(fire) => OpSignal::Fire(fire.completion.clone()),
-            PendingOp::Move(mv) => OpSignal::Move(mv.completion.clone()),
+            #[cfg(test)]
+            PendingOp::TestStub => OpSignal::TestReady,
         }
     }
 
@@ -188,23 +265,16 @@ impl PendingOp {
     }
 
     pub(crate) fn is_preemption_safe_unprepared(&self) -> bool {
-        matches!(
-            self,
-            PendingOp::Fire(PendingFire {
-                kv: FireKv::Deferred(slot),
-                ..
-            }) if slot.lock().unwrap().is_none()
-        )
+        false
     }
 
     pub(crate) fn is_preemption_detachable(&self) -> bool {
         matches!(
             self,
-            PendingOp::Move(_)
-                | PendingOp::Fire(PendingFire {
-                    kv: FireKv::Deferred(_),
-                    ..
-                })
+            PendingOp::Fire(PendingFire {
+                kv: FireKv::Host(_),
+                ..
+            })
         )
     }
 
@@ -237,7 +307,8 @@ pub(crate) struct FinalizeOutcome {
 /// See [`PendingOp::completion_signal`].
 enum OpSignal {
     Fire(crate::driver::WorkItemCompletion),
-    Move(crate::driver::SubmissionCompletion),
+    #[cfg(test)]
+    TestReady,
 }
 
 impl std::future::Future for OpSignal {
@@ -249,30 +320,21 @@ impl std::future::Future for OpSignal {
     ) -> std::task::Poll<()> {
         match self.get_mut() {
             OpSignal::Fire(completion) => std::pin::Pin::new(completion).poll(cx).map(|_| ()),
-            OpSignal::Move(completion) => std::pin::Pin::new(completion).poll(cx).map(|_| ()),
+            #[cfg(test)]
+            OpSignal::TestReady => std::task::Poll::Ready(()),
         }
     }
-}
-
-/// One in-flight KV cell MOVE (`pipeline.copy-into`). It holds an ordered slot
-/// in the pipeline FIFO and finalizes by awaiting its payload-free completion.
-pub struct PendingMove {
-    completion: crate::driver::SubmissionCompletion,
-    failure: PipelineFailure,
 }
 
 /// Test-only inert FIFO entry: enough to make a pass's shared fires queue
 /// non-empty for `ForwardPass::can_close_native_on_drop`/`Drop` tests
 /// (`pipeline::instance`'s `native_cleanup` test module), without needing a
-/// live completion. `PendingMove`/`PendingFire`'s fields are private
+/// live completion. `PendingFire`'s fields are private
 /// to this module, so cross-module tests construct a stub through here
 /// rather than reaching in directly.
 #[cfg(test)]
-pub(crate) fn test_pending_move_stub() -> PendingOp {
-    PendingOp::Move(PendingMove {
-        completion: crate::driver::SubmissionCompletion::ready(),
-        failure: Arc::new(Mutex::new(None)),
-    })
+pub(crate) fn test_pending_op_stub() -> PendingOp {
+    PendingOp::TestStub
 }
 
 /// The open KV/arena transaction(s) one in-flight fire holds until it resolves.
@@ -283,7 +345,7 @@ pub(crate) fn test_pending_move_stub() -> PendingOp {
 /// plan's "pin float bounded by run-ahead depth × B, riding the per-fire arena
 /// txns").
 enum FireKv {
-    Deferred(Arc<Mutex<Option<kv::KvTxn>>>),
+    Host(kv::KvTxn),
     /// A device-geometry fire's prepared write over the lease-granted slots
     /// (B2's explicit-KV path): same commit/abort protocol, no host
     /// projection.
@@ -545,12 +607,9 @@ pub async fn submit_pass<C: FireContext>(
             // F7: `finish` ended the ordered stream — a later submit is a
             // guest contract error, surfaced here rather than as a
             // scheduler mystery.
-            if pipeline
-                .finished
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
+            if pipeline.finished.load(std::sync::atomic::Ordering::Acquire) {
                 return Ok(Err(
-                    "pipeline: submit after finish (the stream ended)".to_string(),
+                    "pipeline: submit after finish (the stream ended)".to_string()
                 ));
             }
             (
@@ -695,7 +754,6 @@ pub async fn submit_pass<C: FireContext>(
         let ws = ctx.resources().get(&ws_res)?.clone();
         let stores = crate::store::registry::get(ws.model, ws.driver as usize);
         let pid = ctx.process_id();
-        let process_working_sets = ctx.kv_working_sets();
         if let Err(owner) = ws.claim_pipeline_scope(&pipeline_scope) {
             return Ok(Err(format!(
                 "pipeline: KV working set is already scoped to pipeline {owner:032x}"
@@ -724,37 +782,6 @@ pub async fn submit_pass<C: FireContext>(
         req.rs_slot_ids = rs_slot_ids;
         req.rs_slot_flags = rs_slot_flags;
 
-        // Monotonic containment bound only. It never rolls back or claims
-        // actual token extent; device-carried len remains the append truth.
-        let committed_floor = match crate::store::registry::with_kv_lock(
-            &stores.kv,
-            "host-other",
-            |kv| kv.visible_token_len(ws.id, ws.page_size),
-        ) {
-            Ok(floor) => floor,
-            Err(error) => {
-                abort_rs_transactions(&stores, rstxns);
-                return Ok(Err(format!("pipeline: KV visible token extent: {error}")));
-            }
-        };
-        let token_bound_start = match ws.advance_token_bound(
-            u64::from(committed_tokens),
-            committed_floor,
-            new_tokens.len() as u64,
-        ) {
-            Ok(bound) => bound,
-            Err(error) => {
-                abort_rs_transactions(&stores, rstxns);
-                return Ok(Err(format!("pipeline: KV working set: {error}")));
-            }
-        };
-        let committed_tokens = match u32::try_from(token_bound_start) {
-            Ok(cursor) => cursor,
-            Err(_) => {
-                abort_rs_transactions(&stores, rstxns);
-                return Ok(Err("pipeline: KV token cursor exceeds u32".to_string()));
-            }
-        };
         let reserved_end = match committed_tokens.checked_add(new_tokens.len() as u32) {
             Some(end) => end,
             None => {
@@ -765,7 +792,9 @@ pub async fn submit_pass<C: FireContext>(
         if decode_envelope.is_some() {
             let floor = {
                 let pass = ctx.resources().get_mut(&fwd)?;
-                *pass.containment_floor.get_or_insert(committed_floor)
+                *pass
+                    .containment_floor
+                    .get_or_insert(u64::from(committed_tokens))
             };
             req.kv_write_lower_bounds = vec![floor];
             req.kv_write_upper_bounds = vec![u64::from(reserved_end)];
@@ -842,9 +871,7 @@ pub async fn submit_pass<C: FireContext>(
                     let adopted = crate::store::registry::with_kv_lock(
                         &stores.kv,
                         "host-other",
-                        |kv_store| {
-                            kv::match_prefix(kv_store, ws.id, &toks[..cap], ws.page_size)
-                        },
+                        |kv_store| kv::match_prefix(kv_store, ws.id, &toks[..cap], ws.page_size),
                     );
                     match adopted {
                         Ok(Some(pages)) if pages > 0 => {
@@ -936,212 +963,26 @@ pub async fn submit_pass<C: FireContext>(
             u64::from(reserved_end)
         );
         let next_committed = reserved_end;
-        let kvtxn_slot = Arc::new(Mutex::new(None));
-
         let model = ws.model;
         let driver = ws.driver as usize;
-        let ws_id = ws.id;
-        let page_size = ws.page_size;
-        let deferred_slot = kvtxn_slot.clone();
-        let mut deferred_new_tokens = Some(new_tokens);
-        let mut deferred_hash_tokens = Some(hash_tokens);
-        let acquire_started = Arc::new(AtomicBool::new(false));
-        let acquire_result = Arc::new(Mutex::new(
-            None::<Result<crate::store::reclaim::Acquired, String>>,
-        ));
-        let self_suspend_wait = Arc::new(AtomicBool::new(false));
-        let acquire_owner = AcquireOwner::new();
-        let runtime = tokio::runtime::Handle::current();
-        let preparation: crate::scheduler::LaunchPreparation = Box::new(move |request| {
-            if let Some(orchestrator) = crate::store::reclaim::contention()
-                && !orchestrator.is_running(pid)
-            {
-                if orchestrator.is_registered(pid) {
-                    return Err(crate::scheduler::LaunchPreparationError::Blocked(
-                        "pipeline is quiesced for KV suspension".to_string(),
-                    ));
-                }
-                return Err(crate::scheduler::LaunchPreparationError::Failed(
-                    "pipeline terminated during KV preparation".to_string(),
-                ));
+        let (projection, (copy_src, copy_dst), translation, kvtxn) = match prepare_host_kv(
+            &stores,
+            &ws,
+            committed_tokens,
+            &new_tokens,
+            hash_tokens.as_deref(),
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                abort_rs_transactions(&stores, rstxns);
+                return Ok(Err(error));
             }
-            let new_tokens = deferred_new_tokens
-                .as_ref()
-                .expect("dispatch preparation payload remains live");
-            let hash_tokens = deferred_hash_tokens
-                .as_ref()
-                .expect("dispatch preparation hash payload remains live");
-            if self_suspend_wait.load(Ordering::Acquire) {
-                if crate::store::reclaim::contention()
-                    .is_some_and(|orchestrator| orchestrator.is_running(pid))
-                {
-                    self_suspend_wait.store(false, Ordering::Release);
-                } else {
-                    return Err(crate::scheduler::LaunchPreparationError::Blocked(
-                        "KV requester is self-suspended".to_string(),
-                    ));
-                }
-            }
-            let grant = match acquire_result.lock().unwrap().take() {
-                Some(Ok(crate::store::reclaim::Acquired::Granted(grant))) => {
-                    acquire_started.store(false, Ordering::Release);
-                    Some(grant.into_pages())
-                }
-                Some(Ok(crate::store::reclaim::Acquired::SelfSuspendFirst)) => {
-                    acquire_started.store(false, Ordering::Release);
-                    self_suspend_wait.store(true, Ordering::Release);
-                    return Err(crate::scheduler::LaunchPreparationError::Blocked(
-                        "KV requester must self-suspend".to_string(),
-                    ));
-                }
-                Some(Err(error)) => {
-                    acquire_started.store(false, Ordering::Release);
-                    return Err(crate::scheduler::LaunchPreparationError::Failed(format!(
-                        "pipeline: KV contention: {error}"
-                    )));
-                }
-                None => None,
-            };
-            let stores = crate::store::registry::get(model, driver);
-            if grant.is_none()
-                && let Some(orchestrator) = crate::store::reclaim::contention()
-                && orchestrator.allocation_requires_grant()
-            {
-                let requested = crate::store::registry::with_kv_lock(
-                    &stores.kv,
-                    "host-other",
-                    |kv_store| {
-                        kv::required_pages(
-                            kv_store,
-                            ws_id,
-                            committed_tokens,
-                            new_tokens.len() as u32,
-                            page_size,
-                        )
-                        .map_err(|error| {
-                            crate::scheduler::LaunchPreparationError::Failed(format!(
-                                "pipeline: KV grant sizing: {error}"
-                            ))
-                        })
-                    },
-                )?;
-                if requested > 0 && !acquire_started.swap(true, Ordering::AcqRel) {
-                    let reclaimable =
-                        reclaimable_probe(model, driver, pid, process_working_sets.clone());
-                    let result = acquire_result.clone();
-                    let cancellation = acquire_owner.cancellation();
-                    runtime.spawn(async move {
-                        let acquire = orchestrator.acquire_or_self_suspend_live(
-                            pid,
-                            requested as u32,
-                            reclaimable,
-                        );
-                        tokio::pin!(acquire);
-                        tokio::select! {
-                            outcome = &mut acquire => {
-                                *result.lock().unwrap() =
-                                    Some(outcome.map_err(|error| error.to_string()));
-                                crate::scheduler::nudge(driver);
-                            }
-                            _ = cancellation.cancelled() => {}
-                        }
-                    });
-                }
-                if requested > 0 {
-                    return Err(crate::scheduler::LaunchPreparationError::Blocked(
-                        "KV allocation waits for an older grant".to_string(),
-                    ));
-                }
-            }
-            let prepared = crate::store::registry::with_kv_lock(
-                &stores.kv,
-                "host-other",
-                |kv_store| {
-                match grant {
-                    Some(granted) => kv::prepare_granted(
-                        kv_store,
-                        ws_id,
-                        committed_tokens,
-                        new_tokens,
-                        page_size,
-                        hash_tokens.as_deref(),
-                        granted,
-                    ),
-                    None => kv::prepare(
-                        kv_store,
-                        ws_id,
-                        committed_tokens,
-                        new_tokens,
-                        page_size,
-                        hash_tokens.as_deref(),
-                    ),
-                }
-            });
-            match prepared {
-                Ok((projection, (copy_src, copy_dst), translation, txn)) => {
-                    let translation_version = txn.mapping_version();
-                    request.kv_translation = translation;
-                    *deferred_slot.lock().unwrap() = Some(txn);
-                    deferred_new_tokens.take();
-                    deferred_hash_tokens.take();
-                    Ok(crate::scheduler::PreparedLaunch {
-                        last_page_len: projection.last_page_len,
-                        kv_translation_version: translation_version,
-                        copy_src,
-                        copy_dst,
-                    })
-                }
-                Err(kv::KvError::OutOfPages { requested, .. }) => {
-                    let reclaimed = crate::store::registry::with_kv_lock(
-                        &stores.kv,
-                        "host-other",
-                        |kv_store| {
-                            let epoch = kv_store.current_epoch();
-                            let reclaimed = kv_store.drop_unused_cache_leases(epoch);
-                            kv_store.retire_idle();
-                            reclaimed
-                        },
-                    );
-                    if reclaimed == 0
-                        && let Some(orchestrator) = crate::store::reclaim::contention()
-                    {
-                        if !acquire_started.swap(true, Ordering::AcqRel) {
-                            let reclaimable =
-                                reclaimable_probe(model, driver, pid, process_working_sets.clone());
-                            let result = acquire_result.clone();
-                            let cancellation = acquire_owner.cancellation();
-                            runtime.spawn(async move {
-                                let acquire = orchestrator.acquire_or_self_suspend_live(
-                                    pid,
-                                    requested as u32,
-                                    reclaimable,
-                                );
-                                tokio::pin!(acquire);
-                                tokio::select! {
-                                    outcome = &mut acquire => {
-                                        *result.lock().unwrap() =
-                                            Some(outcome.map_err(|error| error.to_string()));
-                                        crate::scheduler::nudge(driver);
-                                    }
-                                    _ = cancellation.cancelled() => {}
-                                }
-                            });
-                        }
-                        return Err(crate::scheduler::LaunchPreparationError::Blocked(
-                            "KV pages unavailable at dispatch".to_string(),
-                        ));
-                    }
-                    Err(crate::scheduler::LaunchPreparationError::Retry(
-                        "KV pages unavailable at dispatch".to_string(),
-                    ))
-                }
-                Err(error) => Err(crate::scheduler::LaunchPreparationError::Failed(format!(
-                    "pipeline: kv dispatch preparation: {error}"
-                ))),
-            }
-        });
+        };
+        req.kv_translation_version = kvtxn.mapping_version();
+        req.kv_translation = translation;
 
-        // Fire through the scheduler → dispatch-time KV preparation → driver.
+        // Preparation is complete in guest order; the scheduler sees only
+        // launch-ready work.
         let ticket_reservation = TicketReservation::new(&cells, &accesses);
         ticket_reservation.apply_to(&mut req);
         let retry_cells = cells.clone();
@@ -1172,25 +1013,33 @@ pub async fn submit_pass<C: FireContext>(
                     })
                 })
         });
-        let submit_error = crate::scheduler::submit_async_deferred_with_rs_copy_on(
+        let submit_error = crate::scheduler::submit_prebuilt_tracked_async_with_kv_and_rs_copy_on(
             &scheduler,
             req,
             instance_id,
-            Some(pid),
-            Some(u64::from(ws_rep)),
+            pid,
+            projection.last_page_len,
             completion.clone(),
-            preparation,
-            Some(retry_classifier),
-            timing_enabled,
+            copy_src,
+            copy_dst,
             rs_copy_src,
             rs_copy_dst,
+            Some(retry_classifier),
+            timing_enabled,
         )
         .err()
         .map(|error| format!("{error:#}"));
         if let Some(error) = submit_error {
             let reason = format!("pipeline: submit failed: {error}");
             abort_rs_transactions(&stores, rstxns);
+            crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+                let _ = kv::finalize(kv_store, kvtxn, false);
+            });
             ctx.resources().get_mut(&fwd)?.failed = Some(reason.clone());
+            let mut failure = pipeline_failure.lock().unwrap();
+            if failure.is_none() {
+                *failure = Some(reason.clone());
+            }
             return Ok(Err(reason));
         }
         ctx.commit_fire_timing(timing_enabled);
@@ -1205,11 +1054,8 @@ pub async fn submit_pass<C: FireContext>(
             let p = ctx.resources().get_mut(&fwd)?;
             p.committed_tokens = next_committed;
             p.fired_once = true; // seeds are consumed; the seed rule is off
-            let (shadow, bound, shadow_cells) = (
-                &mut p.host_shadow,
-                &p.instance.program.bound,
-                &p.cells,
-            );
+            let (shadow, bound, shadow_cells) =
+                (&mut p.host_shadow, &p.instance.program.bound, &p.cells);
             shadow.advance(bound, shadow_cells);
         }
 
@@ -1218,7 +1064,7 @@ pub async fn submit_pass<C: FireContext>(
             .unwrap()
             .push_back(PendingOp::Fire(PendingFire {
                 completion,
-                kv: FireKv::Deferred(kvtxn_slot),
+                kv: FireKv::Host(kvtxn),
                 rstxns,
                 ws_guard,
                 model,
@@ -1236,14 +1082,8 @@ pub async fn submit_pass<C: FireContext>(
 
 /// Compaction (Design-B lazy KV GC): move `n` token KV cells within `ws`,
 /// all layers, from (`src_page_ids[i]`, `src_tok_idx[i]`) -> (`dst_page_ids[i]`,
-/// `dst_tok_idx[i]`). Enqueues a `PendingOp::Move` on the SAME pipeline FIFO /
-/// stream as forward fires (submitted solo/prebuilt), so ordering is automatic
-/// (happens-after prior fires' KV writes, happens-before later fires' reads) —
-/// no drain barrier (K6 dissolved). The guest's page ids are the PHYSICAL KV
-/// block ids it also binds to the `Pages`/`WSlot` ports (Design B works in
-/// physical page ids directly), so they pass straight through to the move — the
-/// wire / kernel operate on exactly the physical pages the fires read/write.
-/// The guest computed the post-move layout itself, so no result is taken.
+/// `dst_tok_idx[i]`). The copy is submitted in pipeline order and awaited here,
+/// so no separate pending-move lifetime or recycle epoch exists.
 pub async fn copy_into_inner<C: FireContext>(
     ctx: &mut C,
     this: Resource<Pipeline>,
@@ -1270,7 +1110,19 @@ pub async fn copy_into_inner<C: FireContext>(
     if n == 0 {
         return Ok(Ok(()));
     }
-    let pipeline_scope = ctx.resources().get(&this)?.scope.clone();
+    let (pipeline_scope, pipe_fires, pipeline_failure) = {
+        let pipeline = ctx.resources().get(&this)?;
+        (
+            pipeline.scope.clone(),
+            pipeline.fires.clone(),
+            pipeline.failure.clone(),
+        )
+    };
+    drain_rs_predecessors(ctx, &pipe_fires).await?;
+    if let Some(reason) = pipeline_failure.lock().unwrap().clone() {
+        return Ok(Err(format!("pipeline: pipeline failed: {reason}")));
+    }
+    let ws_handle = ctx.resources().get(&ws)?.clone();
 
     // The WIT contract passes WorkingSet-RELATIVE page indexes (guests
     // never hold physical ids); translate through the flattened table so
@@ -1279,48 +1131,39 @@ pub async fn copy_into_inner<C: FireContext>(
     // in-flight fires that could remap these pages (a CoW rebase) are the
     // guest's ordering hazard, like any same-WS run-ahead write overlap.
     let (kv_move_dst_pages, kv_move_src_pages): (Vec<u32>, Vec<u32>) = {
-        let ws = ctx.resources().get(&ws)?.clone();
-        let stores = crate::store::registry::get(ws.model, ws.driver as usize);
-        if let Err(owner) = ws.claim_pipeline_scope(&pipeline_scope) {
+        let stores = crate::store::registry::get(ws_handle.model, ws_handle.driver as usize);
+        if let Err(owner) = ws_handle.claim_pipeline_scope(&pipeline_scope) {
             return Ok(Err(format!(
                 "pipeline: KV working set is already scoped to pipeline {owner:032x}"
             )));
         }
-        let translated =
-            crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store|
-             -> anyhow::Result<Result<(Vec<u32>, Vec<u32>), String>> {
-            let (_, flat) = kv_store
-                .flat_table(ws.id)
-                .map_err(|e| anyhow::anyhow!("copy_into flat table: {e}"))?;
-            let translate = |ids: &[u32]| -> Result<Vec<u32>, String> {
-                ids.iter()
-                    .map(|&i| {
-                        flat.get(i as usize).map(|p| p.0).ok_or_else(|| {
-                            format!("copy_into: page index {i} beyond the mapped extent")
+        let translated = crate::store::registry::with_kv_lock(
+            &stores.kv,
+            "host-other",
+            |kv_store| -> anyhow::Result<Result<(Vec<u32>, Vec<u32>), String>> {
+                let (_, flat) = kv_store
+                    .flat_table(ws_handle.id)
+                    .map_err(|e| anyhow::anyhow!("copy_into flat table: {e}"))?;
+                let translate = |ids: &[u32]| -> Result<Vec<u32>, String> {
+                    ids.iter()
+                        .map(|&i| {
+                            flat.get(i as usize).map(|p| p.0).ok_or_else(|| {
+                                format!("copy_into: page index {i} beyond the mapped extent")
+                            })
                         })
-                    })
-                    .collect()
-            };
-            match (translate(&dst_page_ids), translate(&src_page_ids)) {
-                (Ok(dst), Ok(src)) => Ok(Ok((dst, src))),
-                (Err(error), _) | (_, Err(error)) => Ok(Err(error)),
-            }
-        })?;
+                        .collect()
+                };
+                match (translate(&dst_page_ids), translate(&src_page_ids)) {
+                    (Ok(dst), Ok(src)) => Ok(Ok((dst, src))),
+                    (Err(error), _) | (_, Err(error)) => Ok(Err(error)),
+                }
+            },
+        )?;
         match translated {
             Ok(pages) => pages,
             Err(error) => return Ok(Err(error)),
         }
     };
-
-    // Point this pipeline's FIFO at the move so a later `take`/`read` on any
-    // channel fed by this pipeline drains it in submit order.
-    let (pipe_fires, pipeline_failure) = {
-        let pipeline = ctx.resources().get(&this)?;
-        (pipeline.fires.clone(), pipeline.failure.clone())
-    };
-    if let Some(reason) = pipeline_failure.lock().unwrap().clone() {
-        return Ok(Err(format!("pipeline: pipeline failed: {reason}")));
-    }
 
     let cells = kv_move_dst_pages
         .into_iter()
@@ -1337,17 +1180,32 @@ pub async fn copy_into_inner<C: FireContext>(
             },
         )
         .collect::<Vec<_>>();
+    let lease = match ws_handle.fire_lease() {
+        Ok(lease) => lease,
+        Err(error) => return Ok(Err(format!("pipeline copy_into: {error}"))),
+    };
     let completion = match crate::scheduler::copy_kv_cells(0, cells).await {
         Ok(completion) => completion,
         Err(e) => return Ok(Err(format!("pipeline copy_into: submit failed: {e:#}"))),
     };
-    pipe_fires
-        .lock()
-        .unwrap()
-        .push_back(PendingOp::Move(PendingMove {
-            completion,
-            failure: pipeline_failure,
-        }));
+    let result = CopyCompletionGuard {
+        completion: Some(completion),
+        lease: Some(lease),
+        model: ws_handle.model,
+        driver: ws_handle.driver as usize,
+        ws: ws_handle.id,
+        indexes: dst_page_ids,
+    }
+    .finish()
+    .await;
+    if let Err(error) = result {
+        let reason = format!("pipeline kv-move (copy_into) failed: {error:#}");
+        let mut failure = pipeline_failure.lock().unwrap();
+        if failure.is_none() {
+            *failure = Some(reason.clone());
+        }
+        return Ok(Err(reason));
+    }
     Ok(Ok(()))
 }
 
@@ -1365,8 +1223,8 @@ pub async fn copy_into_inner<C: FireContext>(
 /// its cancel flag and rejects WITHOUT publishing a credit — no stale
 /// publication exists on the close path, which is what lets the W1
 /// leave-transfer stay deleted (F6). The pin-safety finalize drain stays:
-/// each fire's prepared KV/RS state (snapshot pins, pending slots) must
-/// resolve — settled or rejected — before close returns (the
+/// each fire's prepared KV/RS state must resolve — settled or rejected —
+/// before close returns (the
 /// concurrent_race probe catches finalization deferred past close).
 async fn pipeline_cancel_and_drain<C: FireContext>(
     ctx: &mut C,
@@ -1503,20 +1361,11 @@ pub async fn finalize_op<C: FireContext>(ctx: &mut C, op: PendingOp) -> Anyhow<(
 pub(crate) async fn finalize_op_await(op: PendingOp) -> Anyhow<FinalizeOutcome> {
     match op {
         PendingOp::Fire(fire) => finalize_fire_await(fire).await,
-        PendingOp::Move(mv) => {
-            if let Err(e) = mv.completion.await {
-                let reason = format!("pipeline kv-move (copy_into) failed: {e:#}");
-                let mut failure = mv.failure.lock().unwrap();
-                if failure.is_none() {
-                    *failure = Some(reason.clone());
-                }
-                tracing::warn!("{reason}");
-            }
-            Ok(FinalizeOutcome {
-                action: FinalizeAction::None,
-                ws_guard: None,
-            })
-        }
+        #[cfg(test)]
+        PendingOp::TestStub => Ok(FinalizeOutcome {
+            action: FinalizeAction::None,
+            ws_guard: None,
+        }),
     }
 }
 
@@ -1612,24 +1461,19 @@ async fn finalize_fire_await(fire: PendingFire) -> Anyhow<FinalizeOutcome> {
                 .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
         };
         let kv_failure = match kv {
-            FireKv::DeviceGeom { kvtxn } => crate::store::registry::with_kv_lock(
-                &stores.kv,
-                "host-other",
-                |kv_store| {
-                kv::finalize(kv_store, kvtxn, success)
-                    .err()
-                    .map(|error| format!("pipeline: KV finalize failed: {error}"))
-            }),
-            FireKv::Deferred(slot) => {
-                let kvtxn = { slot.lock().unwrap().take() };
-                if let Some(kvtxn) = kvtxn {
-                    kv::finalize_batched(&stores.kv_executor, kvtxn, success)
-                        .await
+            FireKv::DeviceGeom { kvtxn } => {
+                crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+                    kv::finalize(kv_store, kvtxn, success)
                         .err()
                         .map(|error| format!("pipeline: KV finalize failed: {error}"))
-                } else {
-                    None
-                }
+                })
+            }
+            FireKv::Host(kvtxn) => {
+                crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+                    kv::finalize(kv_store, kvtxn, success)
+                        .err()
+                        .map(|error| format!("pipeline: KV finalize failed: {error}"))
+                })
             }
         };
         (kv_failure, rs_failure)
@@ -1685,6 +1529,31 @@ fn fail_pass<C: FireContext>(ctx: &mut C, fwd_rep: u32, reason: &str) {
     }
 }
 
+fn record_submit_failure<C: FireContext>(
+    ctx: &mut C,
+    fwd: &Resource<ForwardPass>,
+    failure: &PipelineFailure,
+    reason: &str,
+) {
+    if let Ok(pass) = ctx.resources().get_mut(fwd)
+        && pass.failed.is_none()
+    {
+        pass.failed = Some(reason.to_string());
+    }
+    let mut pipeline = failure.lock().unwrap();
+    if pipeline.is_none() {
+        *pipeline = Some(reason.to_string());
+    }
+}
+
+fn reclaim_pending_device_grant<C: FireContext>(ctx: &mut C, fwd: &Resource<ForwardPass>) {
+    if let Ok(pass) = ctx.resources().get_mut(fwd)
+        && let Some(devgeo) = pass.devgeo.as_mut()
+    {
+        devgeo.lease.reclaim_after_fire(&vec![true; devgeo.b]);
+    }
+}
+
 /// Device-geometry fire (Track B): the pass's [B,P] geometry is
 /// DEVICE-produced (the program traces `page_indptr = CumSum(np)` + packed
 /// live pages in-graph) and the driver resolves it pre-forward, so the host
@@ -1714,12 +1583,9 @@ async fn fire_device_geometry<C: FireContext>(
             return Ok(Err("pipeline: pipeline is closed".to_string()));
         }
         // F7 — same contract as the ordinary submit.
-        if pipeline
-            .finished
-            .load(std::sync::atomic::Ordering::Acquire)
-        {
+        if pipeline.finished.load(std::sync::atomic::Ordering::Acquire) {
             return Ok(Err(
-                "pipeline: submit after finish (the stream ended)".to_string(),
+                "pipeline: submit after finish (the stream ended)".to_string()
             ));
         }
         (
@@ -1811,133 +1677,24 @@ async fn fire_device_geometry<C: FireContext>(
         // contention.
         let grant_slots =
             crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
-            devgeo.lease.grant(|| {
-                kv_store
-                    .reserve(ws.id, 1)
-                    .map(|r| r.start as u32)
-                    .unwrap_or(0)
-            })
-        });
-        let mut allocation_grant: Option<crate::store::reclaim::AllocationGrant> = None;
-        let (pages, (copy_src, copy_dst), kv_translation, kvtxn) = loop {
-            if allocation_grant.is_none()
-                && let Some(orchestrator) = crate::store::reclaim::contention()
-                && orchestrator.allocation_requires_grant()
-            {
-                let required = crate::store::registry::with_kv_lock(
-                    &stores.kv,
-                    "host-other",
-                    |kv_store| -> Result<usize, kv::KvError> {
-                    let mut write_indexes: Vec<u64> =
-                        grant_slots.iter().map(|&slot| u64::from(slot)).collect();
-                    write_indexes.sort_unstable();
-                    write_indexes.dedup();
+                devgeo.lease.grant(|| {
                     kv_store
-                        .required_pages(ws.id, &write_indexes)
-                        .map_err(kv::KvError::from)
-                });
-                let required = match required {
-                    Ok(required) => required,
-                    Err(error) => {
-                        ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
-                        return Ok(Err(format!(
-                            "pipeline: device-geometry grant sizing: {error}"
-                        )));
-                    }
-                };
-                if required > 0 {
-                    let reclaimable =
-                        reclaimable_probe(ws.model, ws.driver as usize, pid, ctx.kv_working_sets());
-                    match orchestrator
-                        .acquire_or_self_suspend_live(pid, required as u32, reclaimable)
-                        .await
-                    {
-                        Ok(crate::store::reclaim::Acquired::Granted(grant)) => {
-                            allocation_grant = Some(grant);
-                        }
-                        Ok(crate::store::reclaim::Acquired::SelfSuspendFirst) => {
-                            if let Err(error) = ctx.honor_preemption().await {
-                                ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
-                                return Err(error);
-                            }
-                        }
-                        Err(error) => {
-                            ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
-                            return Ok(Err(format!("pipeline: device-geometry grant: {error}")));
-                        }
-                    }
-                    continue;
-                }
-            }
-            let prepared = crate::store::registry::with_kv_lock(
-                &stores.kv,
-                "host-other",
-                |kv_store| {
-                // One prepared write covers exactly the granted slots: the
-                // no-reclaim KV ledger has no holes, so writes are already
-                // contiguous and there is no gap to fill.
-                let mut write_indexes: Vec<u64> = grant_slots.iter().map(|&s| s as u64).collect();
-                write_indexes.sort_unstable();
-                write_indexes.dedup();
-                match allocation_grant.take() {
-                    Some(grant) => kv::prepare_explicit_granted(
-                        kv_store,
-                        ws.id,
-                        &write_indexes,
-                        grant.into_pages(),
-                    ),
-                    None => kv::prepare_explicit(kv_store, ws.id, &write_indexes),
-                }
-            }); // kv lock dropped before any contention await below
-            match prepared {
-                Ok(v) => break v,
-                Err(e @ kv::KvError::OutOfPages { requested, .. }) => {
-                    // Same contention-ladder seam as the host-geometry
-                    // path (see submit_pass), including the Error-mode
-                    // inline rung 1.
-                    let Some(orch) = crate::store::reclaim::contention() else {
-                        let freed = crate::store::registry::with_kv_lock(
-                            &stores.kv,
-                            "host-other",
-                            |kv_store| {
-                            let epoch = kv_store.current_epoch();
-                            let freed = kv_store.drop_unused_cache_leases(epoch);
-                            kv_store.retire_idle();
-                            freed
-                        });
-                        if freed > 0 {
-                            continue;
-                        }
-                        ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
-                        return Ok(Err(format!("pipeline: device-geometry grant: {e}")));
-                    };
-                    let reclaimable =
-                        reclaimable_probe(ws.model, ws.driver as usize, pid, ctx.kv_working_sets());
-                    match orch
-                        .acquire_or_self_suspend_live(pid, requested as u32, reclaimable)
-                        .await
-                    {
-                        Ok(crate::store::reclaim::Acquired::Granted(grant)) => {
-                            allocation_grant = Some(grant)
-                        }
-                        Ok(crate::store::reclaim::Acquired::SelfSuspendFirst) => {
-                            if let Err(error) = ctx.honor_preemption().await {
-                                ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
-                                return Err(error);
-                            }
-                        }
-                        Err(hard) => {
-                            ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
-                            return Ok(Err(format!("pipeline: device-geometry grant: {hard}")));
-                        }
-                    }
-                }
-                Err(e) => {
+                        .reserve(ws.id, 1)
+                        .map(|r| r.start as u32)
+                        .unwrap_or(0)
+                })
+            });
+        let mut write_indexes: Vec<u64> = grant_slots.iter().map(|&slot| u64::from(slot)).collect();
+        write_indexes.sort_unstable();
+        write_indexes.dedup();
+        let (pages, (copy_src, copy_dst), kv_translation, kvtxn) =
+            match prepare_explicit_kv(&stores, &ws, &write_indexes) {
+                Ok(prepared) => prepared,
+                Err(error) => {
                     ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
-                    return Ok(Err(format!("pipeline: device-geometry grant: {e}")));
+                    return Ok(Err(error));
                 }
-            }
-        };
+            };
         // Device geometry resolves B request rows in-graph. Validate the bound
         // RS list against that resolved arity before the launch and prepare one
         // folded target per row. The zero-valued `qo_indptr` carries only the
@@ -1955,18 +1712,22 @@ async fn fire_device_geometry<C: FireContext>(
         let (rs_slot_ids, rs_slot_flags, rs_copy_src, rs_copy_dst, rstxns) = match prepared_rs {
             Ok(Ok(prepared)) => prepared,
             outcome => {
-                crate::store::registry::with_kv_lock(
-                    &stores.kv,
-                    "host-other",
-                    |kv_store| {
-                        let _ = kv::finalize(kv_store, kvtxn, false);
-                    },
-                );
+                crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+                    let _ = kv::finalize(kv_store, kvtxn, false);
+                });
                 devgeo.lease.reclaim_after_fire(&vec![true; devgeo.b]);
                 ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
                 return match outcome {
-                    Ok(Err(error)) => Ok(Err(error)),
-                    Err(error) => Err(error),
+                    Ok(Err(error)) => {
+                        record_submit_failure(ctx, &fwd, &pipeline_failure, &error);
+                        Ok(Err(error))
+                    }
+                    Err(error) => {
+                        let reason =
+                            format!("pipeline: device-geometry RS prepare failed: {error:#}");
+                        record_submit_failure(ctx, &fwd, &pipeline_failure, &reason);
+                        Err(error)
+                    }
                     Ok(Ok(_)) => unreachable!(),
                 };
             }
@@ -1999,9 +1760,10 @@ async fn fire_device_geometry<C: FireContext>(
             crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
                 let _ = kv::finalize(kv_store, kvtxn, false);
             });
-            return Ok(Err(format!(
-                "pipeline: device-geometry fresh grant put: {error}"
-            )));
+            reclaim_pending_device_grant(ctx, &fwd);
+            let reason = format!("pipeline: device-geometry fresh grant put: {error}");
+            record_submit_failure(ctx, &fwd, &pipeline_failure, &reason);
+            return Ok(Err(reason));
         }
 
         let p = ctx.resources().get_mut(&fwd)?;
@@ -2055,6 +1817,7 @@ async fn fire_device_geometry<C: FireContext>(
         copy_dst,
         rs_copy_src,
         rs_copy_dst,
+        None,
         timing_enabled,
     )
     .err()
@@ -2065,7 +1828,8 @@ async fn fire_device_geometry<C: FireContext>(
         crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
             let _ = kv::finalize(kv_store, kvtxn, false);
         });
-        ctx.resources().get_mut(&fwd)?.failed = Some(reason.clone());
+        reclaim_pending_device_grant(ctx, &fwd);
+        record_submit_failure(ctx, &fwd, &pipeline_failure, &reason);
         return Ok(Err(reason));
     }
     ctx.commit_fire_timing(timing_enabled);
