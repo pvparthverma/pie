@@ -1,0 +1,49 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N16c bounded preparation pumping diagnostic",
+  "base": "sound B4 source at 5bc4500b behavior",
+  "instrument": {
+    "env": "PIE_DIAG_MAX_ACTIVE_PREPARATIONS",
+    "default": "unlimited exact behavior",
+    "effect": "Stop the scheduler preparation pump when the active count reaches the cap so the outer loop drains completions before admitting more."
+  },
+  "initial_order": [
+    "unlimited-r1",
+    "cap32-r1",
+    "cap8-r1",
+    "cap1-r1"
+  ],
+  "conditional_repeat": "If an arm raises N5 steady by at least 8% and halves missing/wave versus unlimited-r1, repeat that arm and unlimited twice more for n=3 medians.",
+  "readings": {
+    "supported": "A capped arm raises N5 steady by at least 8% and halves missing/wave.",
+    "refuted": "No capped arm raises N5 steady by at least 3%.",
+    "partial": "Anything between supported and refuted."
+  },
+  "prediction": {
+    "best_cap": 8,
+    "steady": "at least 8% above unlimited",
+    "missing": "at most half of unlimited",
+    "mechanism": "Bounding active preparation forces scheduler result draining and prevents the 256-job preparation cohort from aging through a quorum window."
+  },
+  "metrics": [
+    "whole tok/s",
+    "N5 steady tok/s",
+    "missing/wave",
+    "deferred/wave",
+    "demotions",
+    "first-full",
+    "request-0 output SHA"
+  ],
+  "constraints": [
+    "guest3",
+    "cap2",
+    "workers16",
+    "prewarm64",
+    "PIE_LEDGER_TIMING only",
+    "no tuning after the sweep",
+    "delete the diagnostic knob after the decision",
+    "restore B4 binary and guest2"
+  ],
+  "caveat": "This is a behavior-changing diagnostic, not a production fix or correctness design."
+}
