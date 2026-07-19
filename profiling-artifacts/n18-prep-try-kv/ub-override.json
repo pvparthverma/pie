@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "operator_instruction": "Run an actual undefined-behavior arm that mutates KvStore through Mutex::data_ptr without locking; gibberish and incorrectness are acceptable.",
+  "env": "PIE_DIAG_PREP_UB_KV",
+  "arms": [
+    "ub-default-r1",
+    "ub-kv-r1"
+  ],
+  "reading": {
+    "supported": "UB arm raises N5 steady by at least 8% and halves missing/wave.",
+    "refuted": "UB arm raises N5 steady by less than 3%.",
+    "partial": "Anything between."
+  },
+  "safety": "Benchmark-process-only diagnostic. The UB source and live binary must be removed immediately after the run."
+}
