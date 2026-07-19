@@ -1,0 +1,105 @@
+{
+  "schema": 1,
+  "round": "N14 KV mutex holder forensics",
+  "written_before_any_n14_arm": true,
+  "date": "2026-07-18",
+  "provenance": {
+    "source_commit": "85f60029",
+    "baseline_code_commit": "de54822a",
+    "b2_code_commit": "5a65430e",
+    "baseline_original_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "b2_original_engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "instrumentation_commit": null,
+    "baseline_instrumented_engine_sha256": null,
+    "b2_instrumented_engine_sha256": null
+  },
+  "instrumentation": {
+    "enable_env": "PIE_KV_LOCK_TRACE",
+    "file_env": "PIE_KV_LOCK_TRACE_FILE",
+    "threshold_env": "PIE_KV_LOCK_TRACE_THRESHOLD_US",
+    "default_threshold_us": 250,
+    "diagnostic_threshold_us": 50,
+    "ring_capacity": 1048576,
+    "record": [
+      "t_acquire_us",
+      "wait_ns",
+      "hold_ns",
+      "tag"
+    ],
+    "record_condition": "wait_ns > threshold or hold_ns > threshold",
+    "dump_timing": "runtime shutdown, after measured wall",
+    "off_path": "one cached static-bool check followed by the original plain mutex lock"
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "compact_ledger": true
+  },
+  "gates": {
+    "G1": {
+      "arms": "instrumented trace-OFF versus preserved original, one pair per code base",
+      "rule": "absolute whole-throughput delta <=0.5%",
+      "failure": "stop N14 before trace-on arms"
+    },
+    "G2": {
+      "arms": "trace-ON versus trace-OFF on the same instrumented binary, one pair per code base",
+      "rule": "absolute whole-throughput delta <=0.5%",
+      "failure": "holder magnitudes and correlation are conditional"
+    }
+  },
+  "measurement": {
+    "trace_on_repetitions_per_binary": 2,
+    "order": [
+      "baseline-trace-r1",
+      "b2-trace-r1",
+      "baseline-trace-r2",
+      "b2-trace-r2"
+    ],
+    "matched_ledger": true,
+    "low_threshold_diagnostic": {
+      "repetitions_per_binary": 1,
+      "output_tokens": 1024,
+      "window": "N5 five-second steady slice",
+      "threshold_us": 50,
+      "gate_status": "conditional",
+      "operator_ruling": "Diagnostic arm alone may raise output tokens to 1024 to obtain a five-second steady window."
+    }
+  },
+  "analysis": {
+    "long_hold_us": 2000,
+    "burst_missing_threshold": 32,
+    "convoy": "CONFIRMED if >=60% of N5 burst waves overlap a hold >=2ms and B2 has materially more or longer long holds than baseline",
+    "saturation": "CONFIRMED if burst-window utilization >=70% and hold p99 <1ms",
+    "waiter_convoy_size": "count recorded wait intervals overlapping each hold >=2ms",
+    "utilization_bucket_ms": 50,
+    "verdicts": [
+      "CONVOY",
+      "SATURATION",
+      "MIXED",
+      "NEITHER"
+    ]
+  },
+  "discipline": {
+    "measurement_only": true,
+    "no_fixes": true,
+    "no_tuning": true,
+    "no_design_proposals": true,
+    "stop_on": [
+      "G1 failure",
+      "request failure",
+      "output mismatch",
+      "trace overflow",
+      "unmapped production KvStore lock site"
+    ]
+  }
+}
