@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "round": "N16b token-safe jitter repeats",
+  "date": "2026-07-19",
+  "written_before_repeat_arms": true,
+  "scope": "Exclude token-divergent J3000; complete J0/J500/J1500 to n=3 and A to n=2.",
+  "existing_runs_reused": [
+    "J0-r1",
+    "J500-r1",
+    "J1500-r1"
+  ],
+  "new_order": [
+    "J0-r2",
+    "J500-r2",
+    "J1500-r2",
+    "A-r1",
+    "J0-r3",
+    "J500-r3",
+    "J1500-r3",
+    "A-r2"
+  ],
+  "rules": {
+    "token_gate": "Every run must retain 66fdcecbbed100f1; stop on first divergence.",
+    "confirmed": "Some J median steady >= J0 median +8% and median missing <= half J0.",
+    "refuted": "No J median steady >= J0 median +3%.",
+    "partial": "Anything between confirmed and refuted."
+  },
+  "provenance": {
+    "instrument_commit": "3828ab5b",
+    "instrument_removal_commit": "243b1293",
+    "instrumented_engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "note": "The source knob remains deleted; repeats use the preserved instrumented binary."
+}
