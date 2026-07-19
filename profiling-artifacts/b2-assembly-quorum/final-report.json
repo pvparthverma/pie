@@ -1,0 +1,400 @@
+{
+  "artifacts": {
+    "b2_binary": "profiling-artifacts/b2-assembly-quorum/binaries/b2/_engine.cpython-312-x86_64-linux-gnu.so",
+    "baseline_binary": "profiling-artifacts/b2-assembly-quorum/binaries/baseline/_engine.cpython-312-x86_64-linux-gnu.so",
+    "compact": "profiling-artifacts/b2-assembly-quorum/arms/compact",
+    "debug_trace": "profiling-artifacts/b2-assembly-quorum/debug-trace",
+    "predictions": "profiling-artifacts/b2-assembly-quorum/predictions.json",
+    "smoke": "profiling-artifacts/b2-assembly-quorum/smoke",
+    "waterfall": "profiling-artifacts/b2-assembly-quorum/arms/waterfall"
+  },
+  "assembly_window_evidence": {
+    "b2": {
+      "bind_count": 512,
+      "binds_before_first_wave": 512,
+      "first_wave_batch": 14,
+      "first_wave_ms_after_first_bind": 85.865,
+      "occupancy_excluding_max_mean_ms": 0.15793346379647752,
+      "occupancy_mean_ms": 0.16304882812500002,
+      "occupancy_ms": {
+        "max": 2.777,
+        "p50": 0.1495,
+        "p90": 0.172,
+        "p99": 0.3953999999999992
+      },
+      "waves_between_first_last_bind": 0
+    },
+    "baseline": {
+      "bind_count": 512,
+      "binds_before_first_wave": 10,
+      "first_wave_batch": 7,
+      "first_wave_ms_after_first_bind": 2.52,
+      "occupancy_excluding_max_mean_ms": 0.3809549902152642,
+      "occupancy_mean_ms": 0.38977734375,
+      "occupancy_ms": {
+        "max": 4.898,
+        "p50": 0.1595,
+        "p90": 0.21270000000000008,
+        "p99": 4.20846
+      },
+      "waves_between_first_last_bind": 44
+    }
+  },
+  "close_failure_count": 0,
+  "compact_medians": {
+    "b2": {
+      "deferred_per_wave": 8.394366197183098,
+      "demotions": 235,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": 190.023486,
+      "missing_per_wave": 21.106666666666666,
+      "steady_tok_per_s": 33321.421155523574,
+      "whole_tok_per_s": 26700.290955139382
+    },
+    "baseline": {
+      "deferred_per_wave": 1.7702702702702702,
+      "demotions": 510,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": 274.670747,
+      "missing_per_wave": 3.0140845070422535,
+      "steady_tok_per_s": 39341.95331441304,
+      "whole_tok_per_s": 28803.716779143928
+    }
+  },
+  "compact_runs": {
+    "b2": [
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 8.394366197183098,
+        "demotions": 350,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 189.87975,
+        "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+        "ledger": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r1.fire-timing.ndjson",
+        "log": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r1.log",
+        "missing_per_wave": 15.32394366197183,
+        "name": "b2-r1",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r1.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 34531.16111816802,
+        "whole_tok_per_s": 28070.38172959885
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 13.16,
+        "demotions": 235,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 190.023486,
+        "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+        "ledger": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r2.fire-timing.ndjson",
+        "log": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r2.log",
+        "missing_per_wave": 21.106666666666666,
+        "name": "b2-r2",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r2.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 33321.421155523574,
+        "whole_tok_per_s": 26269.12855585701
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 8.10958904109589,
+        "demotions": 193,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 191.28777,
+        "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+        "ledger": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r3.fire-timing.ndjson",
+        "log": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r3.log",
+        "missing_per_wave": 24.958904109589042,
+        "name": "b2-r3",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b2-assembly-quorum/arms/compact/b2-r3.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 33006.653926553605,
+        "whole_tok_per_s": 26700.290955139382
+      }
+    ],
+    "baseline": [
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 1.7702702702702702,
+        "demotions": 670,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 294.029448,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "ledger": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r1.fire-timing.ndjson",
+        "log": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r1.log",
+        "missing_per_wave": 1.2837837837837838,
+        "name": "baseline-r1",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r1.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 39341.95331441304,
+        "whole_tok_per_s": 27549.03571336011
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 5.287671232876712,
+        "demotions": 510,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 274.670747,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "ledger": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r2.fire-timing.ndjson",
+        "log": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r2.log",
+        "missing_per_wave": 7.657534246575342,
+        "name": "baseline-r2",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r2.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 38991.115326870015,
+        "whole_tok_per_s": 28803.716779143928
+      },
+      {
+        "close_failures": 0,
+        "deferred_per_wave": 1.4507042253521127,
+        "demotions": 282,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 268.472043,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "ledger": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r3.fire-timing.ndjson",
+        "log": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r3.log",
+        "missing_per_wave": 3.0140845070422535,
+        "name": "baseline-r3",
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "result": "profiling-artifacts/b2-assembly-quorum/arms/compact/baseline-r3.json",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 40442.4018225298,
+        "whole_tok_per_s": 29681.765449815925
+      }
+    ]
+  },
+  "fixed": {
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "concurrency": 0,
+    "driver": "cuda_native",
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "model": "Qwen/Qwen3-0.6B",
+    "output_tokens": 128,
+    "prewarm_width": 64,
+    "requests": 256,
+    "warmup_requests": 2,
+    "worker_threads": 16
+  },
+  "interleaved_order": [
+    "baseline-r1",
+    "b2-r1",
+    "baseline-r2",
+    "b2-r2",
+    "baseline-r3",
+    "b2-r3"
+  ],
+  "provenance": {
+    "b1_implementation_commit": "ba9a78493fd3996e79f7b82b0ffd4447deee34e0",
+    "b2_commit": "5a65430e",
+    "b2_engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "baseline_source_commit": "de54822a",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "predictions_commit": "64493c78"
+  },
+  "queue_evidence": {
+    "b2": {
+      "bind_us": {
+        "max": 41732.0,
+        "p50": 31155.5,
+        "p90": 39646.6,
+        "p99": 41621.57
+      },
+      "driver_bind_us": {
+        "max": 41716.0,
+        "p50": 31141.5,
+        "p90": 39631.4,
+        "p99": 41607.350000000006
+      },
+      "first_fire_submit_span_ms": 55.771,
+      "register_bind_controls": 516,
+      "register_bind_occupancy_total_ms": 86.077,
+      "register_bind_start_span_ms": 377.327
+    },
+    "baseline": {
+      "bind_us": {
+        "max": 19876.0,
+        "p50": 6175.0,
+        "p90": 12281.7,
+        "p99": 18792.25
+      },
+      "driver_bind_us": {
+        "max": 19861.0,
+        "p50": 6160.5,
+        "p90": 12264.7,
+        "p99": 18776.69
+      },
+      "first_fire_submit_span_ms": 265.511,
+      "register_bind_controls": 516,
+      "register_bind_occupancy_total_ms": 201.739,
+      "register_bind_start_span_ms": 557.208
+    }
+  },
+  "rollback_rule_firing_count": 0,
+  "round": "B2 assembly-aware quorum",
+  "schema": 1,
+  "status": "complete-stopped-after-P1-failure",
+  "stop_rule": "P1 failed; no iteration, tuning, or additional fix was attempted.",
+  "verdicts": {
+    "P1": {
+      "b2_median_tok_per_s": 26700.290955139382,
+      "baseline_median_tok_per_s": 28803.716779143928,
+      "delta_fraction": -0.07302619450582803,
+      "required_b2_tok_per_s": 30243.902618101125,
+      "verdict": "FAIL"
+    },
+    "P2": {
+      "b2_median_device_first_full_ms": 190.023486,
+      "reached_runs": 3,
+      "required_runs": 3,
+      "stretch_passed": true,
+      "verdict": "PASS"
+    },
+    "P3": {
+      "b2_median_steady_tok_per_s": 33321.421155523574,
+      "baseline_median_steady_tok_per_s": 39341.95331441304,
+      "delta_fraction": -0.15303083989690536,
+      "verdict": "FLAG"
+    },
+    "P4": {
+      "b2_median_demotions": 235,
+      "b2_median_missing_per_wave": 21.106666666666666,
+      "baseline_median_demotions": 510,
+      "baseline_median_missing_per_wave": 3.0140845070422535,
+      "missing_passed": false,
+      "paired_demotion_limit": 612.0,
+      "paired_demotions_passed": true,
+      "paired_missing_limit": 3.5140845070422535,
+      "preregistered_absolute_demotion_limit": 190.8,
+      "preregistered_absolute_demotions_passed": false,
+      "verdict": "FAIL"
+    },
+    "P5": {
+      "dispatch_near_preregistered_expectation": false,
+      "dispatch_span_ms": 98.249,
+      "driver_bind_us": {
+        "max": 41716.0,
+        "p50": 31141.5,
+        "p90": 39631.4,
+        "p99": 41607.350000000006
+      },
+      "gate_status": "conditional",
+      "occupancy_near_preregistered_expectation": false,
+      "preregistered_dispatch_span_ms": 220.0,
+      "preregistered_occupancy_total_ms": 209.0,
+      "received_span_ms": 14.207,
+      "received_span_passed": true,
+      "register_bind_occupancy_total_ms": 86.077,
+      "task_span_ms": 14.216,
+      "task_span_passed": true,
+      "verdict": "FAIL"
+    }
+  },
+  "verification_debug_trace": {
+    "binds_before_first_wave": 128,
+    "measured_bind_count": 128,
+    "occupancy_ms": {
+      "max": 526.06,
+      "p50": 0.1355,
+      "p90": 0.1546,
+      "p99": 0.48752
+    },
+    "path": "profiling-artifacts/b2-assembly-quorum/debug-trace",
+    "waves_between_first_last_bind": 0
+  },
+  "waterfall_runs": {
+    "b2": {
+      "close_failures": 0,
+      "deferred_per_wave": 2.527027027027027,
+      "demotions": 326,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": 200.607889,
+      "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+      "ledger": "profiling-artifacts/b2-assembly-quorum/arms/waterfall/b2-waterfall.fire-timing.ndjson",
+      "log": "profiling-artifacts/b2-assembly-quorum/arms/waterfall/b2-waterfall.log",
+      "missing_per_wave": 22.513513513513512,
+      "name": "b2-waterfall",
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "result": "profiling-artifacts/b2-assembly-quorum/arms/waterfall/b2-waterfall.json",
+      "rollback_rule_firings": 0,
+      "steady_tok_per_s": 35667.39756229198,
+      "whole_tok_per_s": 27353.561133255716
+    },
+    "baseline": {
+      "close_failures": 0,
+      "deferred_per_wave": 8.012987012987013,
+      "demotions": 511,
+      "depth_capped_per_wave": 0.0,
+      "device_first_full_ms": 294.907744,
+      "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+      "ledger": "profiling-artifacts/b2-assembly-quorum/arms/waterfall/baseline-waterfall.fire-timing.ndjson",
+      "log": "profiling-artifacts/b2-assembly-quorum/arms/waterfall/baseline-waterfall.log",
+      "missing_per_wave": 13.25974025974026,
+      "name": "baseline-waterfall",
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "result": "profiling-artifacts/b2-assembly-quorum/arms/waterfall/baseline-waterfall.json",
+      "rollback_rule_firings": 0,
+      "steady_tok_per_s": 38004.27726490457,
+      "whole_tok_per_s": 27586.51287404094
+    }
+  },
+  "waterfalls": {
+    "b2": {
+      "ready_to_dispatch_ms": 42.831999999999994,
+      "residual_ms": 0.0,
+      "spans_ms": {
+        "dispatch": 98.249,
+        "execution_admitted": 14.614,
+        "guest_main": 14.62,
+        "instantiated": 14.588,
+        "prep_complete": 55.856,
+        "prewarm_admitted": 14.215,
+        "ready": 55.417,
+        "received": 14.207,
+        "task_start": 14.216
+      },
+      "spread_added_ms": {
+        "execution_admitted_to_prep_complete": 41.242000000000004,
+        "guest_main_to_execution_admitted": -0.005999999999998451,
+        "instantiated_to_guest_main": 0.03200000000000003,
+        "prep_complete_to_ready": -0.43900000000000006,
+        "prewarm_admitted_to_instantiated": 0.37299999999999933,
+        "ready_to_dispatch": 42.831999999999994,
+        "received_to_task_start": 0.008999999999998565,
+        "task_start_to_prewarm_admitted": -0.0009999999999994458
+      }
+    },
+    "baseline": {
+      "ready_to_dispatch_ms": 8.239000000000033,
+      "residual_ms": 0.0,
+      "spans_ms": {
+        "dispatch": 277.956,
+        "execution_admitted": 247.521,
+        "guest_main": 247.528,
+        "instantiated": 247.526,
+        "prep_complete": 269.65,
+        "prewarm_admitted": 224.815,
+        "ready": 269.717,
+        "received": 9.131,
+        "task_start": 224.815
+      },
+      "spread_added_ms": {
+        "execution_admitted_to_prep_complete": 22.12899999999999,
+        "guest_main_to_execution_admitted": -0.007000000000005002,
+        "instantiated_to_guest_main": 0.001999999999981128,
+        "prep_complete_to_ready": 0.06700000000000728,
+        "prewarm_admitted_to_instantiated": 22.711000000000013,
+        "ready_to_dispatch": 8.239000000000033,
+        "received_to_task_start": 215.684,
+        "task_start_to_prewarm_admitted": 0.0
+      }
+    }
+  }
+}
