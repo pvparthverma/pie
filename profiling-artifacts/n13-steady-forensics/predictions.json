@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "round": "N13 B2 steady-state regression forensics",
+  "written_before_any_n13_arm": true,
+  "date": "2026-07-18",
+  "provenance": {
+    "source_commit": "25768141",
+    "baseline_code_commit": "de54822a",
+    "b2_code_commit": "5a65430e",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "b2_engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "compact_ledger": true,
+    "full_fire_timing": false
+  },
+  "phase_a": {
+    "window_ms": [
+      1000,
+      1350
+    ],
+    "main_worker_threads": 16,
+    "capture_repetitions_per_binary": 2,
+    "no_capture_controls_per_binary": 1,
+    "categories": [
+      "idle_park",
+      "rpc_recv",
+      "kv_mutex",
+      "epoll_or_other",
+      "on_cpu"
+    ],
+    "inherited_G2": "absolute whole-throughput delta versus the matching no-capture control <=0.5%; otherwise the capture magnitude is conditional",
+    "on_cpu_fraction": "1 - classified off-CPU worker-time / (0.350 s * 16)",
+    "on_cpu_stack_diagnostic": {
+      "run_for_each_binary": true,
+      "tool": "profile-bpfcc",
+      "window_ms": [
+        1000,
+        1350
+      ],
+      "throughput_claimed": false,
+      "reason": "Operator selected always-run rather than a materiality threshold."
+    }
+  },
+  "hypotheses": {
+    "H4": {
+      "confirmed": "B2 median steady KV-mutex captive-fraction >= 1.5 * baseline median",
+      "refuted": "B2 median steady KV-mutex captive-fraction < 1.5 * baseline median",
+      "n12_reference_fraction": 0.2104
+    },
+    "H1": {
+      "evidence": "steady SchedulerHandle item census, B2 RPC-recv fraction, and any requeue-related stacks",
+      "b2_rpc_near_zero": "B2 median RPC-recv captive-fraction <=1%",
+      "verdicts": [
+        "SUPPORTED",
+        "UNSUPPORTED"
+      ]
+    },
+    "H2": {
+      "definitional_share": "quantify the fraction of the paired missing/wave delta caused by different counter populations; exactly 0% if populations are identical",
+      "demotion_halving": "separate trigger-count change from eligibility/population change",
+      "verdicts": [
+        "SUPPORTED",
+        "UNSUPPORTED",
+        "PARTIAL"
+      ]
+    }
+  },
+  "phase_b": {
+    "existing_compact_source": "profiling-artifacts/b2-assembly-quorum/arms/compact",
+    "existing_full_trace_source": "profiling-artifacts/b2-assembly-quorum/arms/waterfall",
+    "fresh_sched_trace_pair": true,
+    "fresh_trace_environment": [
+      "PIE_LEDGER_TIMING=1",
+      "PIE_SCHED_TRACE=1",
+      "PIE_KV_CACHE_ROOTS_MAX=0"
+    ],
+    "deliverables": [
+      "post-first-full missing/deferred series and pattern classification",
+      "persistent versus rotating missing/deferred lane identities",
+      "demotion count, timing, and per-lane distribution",
+      "counter-population audit at baseline and B2 commits",
+      "steady SchedulerHandle item census per second"
+    ]
+  },
+  "discipline": {
+    "measurement_only": true,
+    "no_engine_changes": true,
+    "no_fixes": true,
+    "no_tuning": true,
+    "no_design_proposals": true,
+    "stop_on": [
+      "request failure",
+      "output mismatch",
+      "unresolved counter population",
+      "unusable BPF symbolization"
+    ]
+  }
+}
