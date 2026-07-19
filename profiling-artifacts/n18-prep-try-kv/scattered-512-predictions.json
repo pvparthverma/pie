@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N18 scattered dummy KV at c0/512",
+  "binary_sha256": "c9cd7a7f5aef983539818278a92e09105cc3eda540862123d1f09a5411434468",
+  "shape": {
+    "requests": 512,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "max_in_flight": 2,
+    "workers": 16,
+    "max_forward_requests": 512,
+    "warmup": 2
+  },
+  "predictions": {
+    "completion": "512/512 despite noncanonical output",
+    "wave_density": "N5 median width 512 and no missing>=32 burst",
+    "throughput": "N5 steady exceeds the c0/256 scattered result of 46,537 tok/s"
+  },
+  "mapping_capacity": {
+    "processes_including_warmup": 514,
+    "highest_process_slot": 513,
+    "highest_reserved_linear_page_exclusive": 10280,
+    "permutation_modulus": 10403,
+    "device_pool_pages": 10407,
+    "fits": true
+  },
+  "interpretation": "Incorrect-output scalability context only; not a mutex-overhead measurement."
+}
