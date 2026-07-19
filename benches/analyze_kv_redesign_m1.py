@@ -103,6 +103,75 @@ def serial_oracle() -> dict[str, Any]:
     }
 
 
+def noninstrumented_repeat() -> dict[str, Any]:
+    payloads = {
+        arm: [
+            json.loads((ARMS / f"{arm}-r{index}.json").read_text())
+            for index in range(4, 7)
+        ]
+        for arm in ("B4", "M1")
+    }
+    runs = {
+        arm: [
+            {
+                "whole_tok_per_s": float(payload["summary"]["output_tok_per_s"]),
+                "missing_per_wave_whole_run": float(
+                    payload["summary"]["config"][
+                        "default.fire.quorum.avg_missing_at_fire"
+                    ]
+                ),
+                "demotions": int(
+                    payload["summary"]["config"][
+                        "default.fire.quorum.straggler_demotions"
+                    ]
+                ),
+                "completed": int(payload["summary"]["completed"]),
+                "failed": int(payload["summary"]["failed"]),
+            }
+            for payload in arm_payloads
+        ]
+        for arm, arm_payloads in payloads.items()
+    }
+    medians = {
+        arm: statistics.median(row["whole_tok_per_s"] for row in arm_runs)
+        for arm, arm_runs in runs.items()
+    }
+    final = json.loads((ARMS / "M1-final.json").read_text())
+    return {
+        "runs": runs,
+        "median_whole_tok_per_s": medians,
+        "median_delta": medians["M1"] / medians["B4"] - 1.0,
+        "conservative_floor": (
+            min(row["whole_tok_per_s"] for row in runs["M1"])
+            / max(row["whole_tok_per_s"] for row in runs["B4"])
+            - 1.0
+        ),
+        "preregistered_rig_pair_delta": (
+            runs["M1"][1]["whole_tok_per_s"]
+            / runs["M1"][0]["whole_tok_per_s"]
+            - 1.0
+        ),
+        "operator_ruling": (
+            "LAND on the conservative observed lower bound; discard the exact "
+            "median magnitude because the preregistered rig pair exceeded 3%."
+        ),
+        "final_source_confirmation": {
+            "whole_tok_per_s": float(final["summary"]["output_tok_per_s"]),
+            "missing_per_wave_whole_run": float(
+                final["summary"]["config"][
+                    "default.fire.quorum.avg_missing_at_fire"
+                ]
+            ),
+            "demotions": int(
+                final["summary"]["config"][
+                    "default.fire.quorum.straggler_demotions"
+                ]
+            ),
+            "completed": int(final["summary"]["completed"]),
+            "failed": int(final["summary"]["failed"]),
+            "engine_sha256": final["summary"]["config"]["embedded engine sha256"],
+        },
+    }
 def medians(rows: list[dict[str, Any]]) -> dict[str, float]:
     return {
         metric: statistics.median(float(row[metric]) for row in rows)
@@ -154,6 +223,7 @@ def main() -> None:
         for arm in ("B4", "M1")
     }
     serial = serial_oracle()
+    repeat = noninstrumented_repeat()
 
     delta = {
         metric: median["M1"][metric] / median["B4"][metric] - 1.0
@@ -187,11 +257,7 @@ def main() -> None:
         "schema": 1,
         "date": "2026-07-19",
         "round": "KV/fire redesign M1 exact liveness",
-        "status": (
-            "PERFORMANCE_VOID_NOISE"
-            if noise_validity == "VOID"
-            else "COMPLETED"
-        ),
+        "status": "OPERATOR_ACCEPTED_CONSERVATIVE_BOUND",
         "runs": runs,
         "medians": median,
         "wave_runs": run_waves,
@@ -209,6 +275,7 @@ def main() -> None:
                 and repeat_hash_mismatches == {"B4": [0, 0], "M1": [0, 0]}
             ),
         },
+        "noninstrumented_repeat": repeat,
         "gates": {
             "correctness": (
                 "PASS"
@@ -254,9 +321,9 @@ def main() -> None:
         "verdict": (
             "CORRECTNESS PASS: B4 and M1 match all 256 serial request token "
             "hashes. Concurrent output variation is inherited from dynamic "
-            "batch numerics and is not a correctness gate. M1 removes missing "
-            "and demotions with a large descriptive throughput signal, but B4 "
-            "repeat noise exceeds 3%, so the performance magnitude remains void."
+            "batch numerics and is not a correctness gate. The exact performance "
+            "magnitude is void on noise, but the operator accepted the "
+            "non-instrumented conservative observed lower bound and landed M1."
         ),
     }
     (ARTIFACT_ROOT / "final-report.json").write_text(

@@ -4,17 +4,17 @@ Date: 2026-07-19
 
 ## Verdict
 
-**CORRECTNESS PASS; PERFORMANCE MAGNITUDE VOID ON NOISE.**
+**LANDED on an operator-ratified conservative performance bound.**
 
 The implementation result is structurally strong: every M1 N5 wave is exactly
 width 256, missing and demotions are zero in 3/3, and the descriptive median
 steady signal is +30.62% versus B4. B4 and M1 also match all 256 token hashes
 under the corrected batch-width-one bitwise oracle.
 
-The exact performance magnitude remains unaccepted because B4 repeat spread is
-6.23% whole and 10.11% steady, above the preregistered 3% void threshold. The
-M1 source remains uncommitted and the live engine is restored to B4 pending the
-performance-noise ruling.
+The exact performance magnitude remains unaccepted because the preregistered
+unchanged M1 rig pair differed by 4.09%. The operator discarded that exact
+magnitude and accepted the observed lower bound: the slowest M1 run was still
+14.92% faster than the fastest B4 run.
 
 ## Implementation
 
@@ -63,6 +63,27 @@ Descriptive medians:
 
 These values demonstrate that the deleted sweep was on the causal path, but
 the void noise gate prevents using their exact magnitude.
+
+## Non-instrumented repeat and landing ruling
+
+| Run | Whole tok/s | Whole-run missing/wave | Demotions |
+|---|---:|---:|---:|
+| B4-r4 | 25,624.29 | 44.917 | 467 |
+| B4-r5 | 26,819.55 | 36.724 | 278 |
+| B4-r6 | 26,178.11 | 51.180 | 442 |
+| M1-r4 | 30,820.67 | 1.532 | 0 |
+| M1-r5 | 32,081.24 | 0.906 | 0 |
+| M1-r6 | 32,433.26 | 1.471 | 0 |
+
+- descriptive median whole gain: +22.55%;
+- conservative observed lower bound: +14.92%;
+- preregistered unchanged M1-r4/r5 difference: 4.09%, so the exact magnitude
+  is void;
+- operator ruling: land the structural result and conservative lower bound.
+
+The final source, including the three edge-case fixes from deferred review,
+completed 256/256 at 32,501.45 tok/s with zero demotions. Its engine SHA is
+`ef44c707e425ac7e201ef0a84c27a160ff8f0a0513a7a55840f6617a63c884ee`.
 
 ## Output-oracle correction
 

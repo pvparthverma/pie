@@ -3,7 +3,10 @@
 use std::collections::HashSet;
 
 use super::hash::{self, Hash256};
-use super::page_table::{KvPageTable, KvTableError, PhysicalKvPageId, PublishedPage, WorkingSetId};
+use super::page_table::{
+    KvPageBacking, KvPageTable, KvTableError, PhysicalKvPageId, PublishedPage, TriePageLocation,
+    WorkingSetId,
+};
 use super::write::{PageCommit, PreparedTarget};
 use super::{KvStore, KvStoreError};
 use crate::store::pool::Pool;
@@ -40,6 +43,19 @@ fn ids(table: &KvPageTable, ws: WorkingSetId) -> Vec<u32> {
 fn sorted(mut v: Vec<PhysicalKvPageId>) -> Vec<u32> {
     v.sort();
     v.into_iter().map(|p| p.0).collect()
+}
+
+fn sorted_backings(mut v: Vec<KvPageBacking>) -> Vec<u32> {
+    v.sort_by_key(|backing| match backing {
+        KvPageBacking::Resident(page) => page.0,
+        KvPageBacking::Swapped(slot) => slot.0,
+    });
+    v.into_iter()
+        .map(|backing| match backing {
+            KvPageBacking::Resident(page) => page.0,
+            KvPageBacking::Swapped(slot) => slot.0,
+        })
+        .collect()
 }
 
 #[test]
@@ -151,7 +167,7 @@ fn cached_release_bounds_deferred_in_place_owner_chain() {
 }
 
 #[test]
-fn oom_reclaim_sweeps_deferred_cow_backing_without_cache_roots() {
+fn deferred_cow_backing_reclaims_when_its_final_pin_retires() {
     let mut store = KvStore::new(2, h(42));
     let ws = store.create_working_set();
     commit_fresh(&mut store, ws, 1, 1);
@@ -179,9 +195,10 @@ fn oom_reclaim_sweeps_deferred_cow_backing_without_cache_roots() {
         .unwrap();
 
     assert_eq!(store.available_pages(), 0);
-    let epoch = store.current_epoch();
-    assert_eq!(store.drop_unused_cache_leases(epoch), 1);
     store.retire_idle();
+    assert_eq!(store.available_pages(), 1);
+    let epoch = store.current_epoch();
+    assert_eq!(store.drop_unused_cache_leases(epoch), 0);
     assert_eq!(store.available_pages(), 1);
 }
 
@@ -328,7 +345,7 @@ fn private_interior_discard_drains_across_node_boundaries() {
     let mut t = KvPageTable::new();
     let a = two_node_ws(&mut t);
     let freed = t.discard(a, &[3..7]).unwrap();
-    assert_eq!(sorted(freed), vec![3, 4, 5, 6]);
+    assert_eq!(sorted_backings(freed), vec![3, 4, 5, 6]);
     assert_eq!(ids(&t, a), vec![0, 1, 2, 7, 8, 9]);
     assert_eq!(t.mapped_len(a).unwrap(), 6);
     assert_eq!(t.page_len(a).unwrap(), 6);
@@ -438,9 +455,8 @@ fn cache_root_lease_keeps_an_otherwise_unused_path_alive() {
     let freed = t.release_working_set(a);
     assert!(freed.is_empty());
     assert_eq!(t.node_count(), 1);
-    t.release_cache_root(root);
-    let freed = t.collect();
-    assert_eq!(sorted(freed), vec![0, 1, 2, 3, 4]);
+    let freed = t.release_cache_root(root);
+    assert_eq!(sorted_backings(freed), vec![0, 1, 2, 3, 4]);
     assert_eq!(t.node_count(), 0);
 }
 
@@ -458,11 +474,11 @@ fn drop_unused_cache_leases_reclaims_lease_only_prefixes() {
     t.lease_cache_root(orphan_root);
     t.release_working_set(b); // now retained ONLY by the lease
 
-    assert_eq!(t.drop_unused_cache_leases(), 1);
-    let freed = t.collect();
-    assert_eq!(sorted(freed), vec![5, 6, 7]); // orphan lease reclaimed
+    let (dropped, freed) = t.drop_unused_cache_leases();
+    assert_eq!(dropped, 1);
+    assert_eq!(sorted_backings(freed), vec![5, 6, 7]); // orphan lease reclaimed
     assert_eq!(ids(&t, a), vec![0, 1, 2, 3, 4]); // in-use lease kept
-    assert_eq!(t.drop_unused_cache_leases(), 0); // idempotent
+    assert_eq!(t.drop_unused_cache_leases().0, 0); // idempotent
 }
 
 #[test]
@@ -499,8 +515,7 @@ fn pin_blocks_in_place_extension() {
     t.pin(terminal);
     publish(&mut t, a, 3..5); // must not mutate the pinned snapshot's node
     assert_eq!(t.node_count(), 2);
-    t.unpin(terminal);
-    assert!(t.collect().is_empty());
+    assert!(t.unpin(terminal).is_empty());
     assert_eq!(ids(&t, a), vec![0, 1, 2, 3, 4]);
 }
 
@@ -519,6 +534,106 @@ fn owner_compaction_frees_excluded_slots_once_the_selection_is_sole_consumer() {
     assert_eq!(sorted(freed), vec![0, 1]);
     assert_eq!(ids(&t, b), vec![2, 3, 4]); // mapping unchanged
     assert_eq!(t.lookup(b, 0).unwrap(), PhysicalKvPageId(2));
+}
+
+#[test]
+fn liveness_counts_anchor_multiplicity_without_scanning() {
+    let mut t = KvPageTable::new();
+    let a = t.create_working_set();
+    publish(&mut t, a, 0..3);
+    let root = t.terminal(a).unwrap().unwrap();
+    let b = t.fork(a).unwrap();
+    t.lease_cache_root(root);
+    t.lease_cache_root(root);
+    t.pin(root);
+    t.pin(root);
+    t.assert_liveness_consistent();
+
+    assert!(t.release_working_set(a).is_empty());
+    assert!(t.unpin(root).is_empty());
+    assert!(t.release_cache_root(root).is_empty());
+    t.assert_liveness_consistent();
+    assert!(t.release_working_set(b).is_empty());
+    assert!(t.unpin(root).is_empty());
+    let freed = t.release_cache_root(root);
+    assert_eq!(sorted_backings(freed), vec![0, 1, 2]);
+    assert_eq!(t.node_count(), 0);
+    t.assert_liveness_consistent();
+}
+
+#[test]
+fn selection_rewrite_recompacts_its_owner() {
+    let mut t = KvPageTable::new();
+    let a = t.create_working_set();
+    publish(&mut t, a, 0..5);
+    let b = t.fork(a).unwrap();
+    assert!(t.discard(b, &[0..2]).unwrap().is_empty());
+    assert_eq!(sorted(t.release_working_set(a)), vec![0, 1]);
+    let freed = t.discard(b, &[0..1]).unwrap();
+    assert_eq!(sorted_backings(freed), vec![2]);
+    assert_eq!(ids(&t, b), vec![3, 4]);
+    t.assert_liveness_consistent();
+}
+
+#[test]
+fn owner_compaction_retries_after_swap_location_unpins() {
+    let mut t = KvPageTable::new();
+    let a = t.create_working_set();
+    publish(&mut t, a, 0..5);
+    let owner = t.terminal(a).unwrap().unwrap();
+    let b = t.fork(a).unwrap();
+    assert!(t.discard(b, &[0..2]).unwrap().is_empty());
+    let location = TriePageLocation {
+        node: owner,
+        local: 0,
+    };
+    t.pin_swap_locations([location]);
+    assert!(t.release_working_set(a).is_empty());
+    let freed = t.unpin_swap_locations([location]);
+    assert_eq!(sorted_backings(freed), vec![0, 1]);
+    assert_eq!(ids(&t, b), vec![2, 3, 4]);
+    t.assert_liveness_consistent();
+}
+
+#[test]
+fn adoption_rejects_zero_visible_extent_with_hidden_backings() {
+    let mut t = KvPageTable::new();
+    let parent = two_node_ws(&mut t);
+    let target = t.fork(parent).unwrap();
+    assert!(t.discard(target, &[0..3]).unwrap().is_empty());
+    assert!(t.release_working_set(parent).is_empty());
+    assert_eq!(
+        sorted_backings(t.discard(target, &[0..7]).unwrap()),
+        vec![3, 4, 5, 6, 7, 8, 9]
+    );
+    assert_eq!(t.mapped_len(target).unwrap(), 0);
+
+    let source = t.create_working_set();
+    publish(&mut t, source, 10..11);
+    let node = t.terminal(source).unwrap().unwrap();
+    assert!(matches!(
+        t.adopt_path_prefix(target, node, 0),
+        Err(KvTableError::BadRange { .. })
+    ));
+    assert_eq!(sorted(t.release_working_set(target)), vec![0, 1, 2]);
+    t.assert_liveness_consistent();
+}
+
+#[test]
+fn failed_tail_replacement_preserves_mapping_and_backings() {
+    let mut t = KvPageTable::new();
+    let ws = t.create_working_set();
+    publish(&mut t, ws, 0..2);
+    assert_eq!(
+        t.replace_tail(ws, 1, pages(10..12)),
+        Err(KvTableError::PublishExceedsReservation {
+            count: 2,
+            mapped_len: 1,
+            page_len: 2,
+        })
+    );
+    assert_eq!(ids(&t, ws), vec![0, 1]);
+    t.assert_liveness_consistent();
 }
 
 // ----------------------------------------------------------------------
@@ -975,6 +1090,26 @@ fn teardown_during_residency_transactions_reclaims_pinned_orphans() {
     let epoch = store.current_epoch();
     store.release_working_set(ws, epoch);
     store.abort_restore(restore);
+    assert_eq!(store.available_pages(), 4);
+    assert_eq!(store.host_swap_available(), 4);
+}
+
+#[test]
+fn teardown_during_successful_restore_retires_reclaimed_pages() {
+    let mut store = KvStore::new_with_swap(4, 4, h(42));
+    let ws = store.create_working_set();
+    commit_fresh(&mut store, ws, 2, 1);
+    let working_sets = HashSet::from([ws]);
+    let suspend = match store.prepare_suspend(&working_sets).unwrap() {
+        super::KvSuspendPrepare::Prepared(txn) => txn,
+        other => panic!("expected suspend transaction, got {other:?}"),
+    };
+    store.commit_suspend(suspend).unwrap();
+    let granted = store.reserve_device_pages(2).unwrap();
+    let restore = store.prepare_restore(&working_sets, granted).unwrap();
+    let epoch = store.current_epoch();
+    store.release_working_set(ws, epoch);
+    store.commit_restore(restore).unwrap();
     assert_eq!(store.available_pages(), 4);
     assert_eq!(store.host_swap_available(), 4);
 }

@@ -322,7 +322,7 @@ impl KvStore {
             .all(|r| r.start >= new_mapped);
 
         let freed = self.table.discard(ws, ranges)?;
-        self.pool.recycle_after_epoch(freed, epoch);
+        self.recycle_backings(freed, epoch);
         self.invalidate_flat(ws);
         if removed > 0 {
             self.refresh_chain_after_surgery(ws, prefix_intact)?;
@@ -423,12 +423,6 @@ impl KvStore {
             );
             return;
         }
-        // In-place commits may defer owner compaction because their physical
-        // mapping is unchanged. Compact while the WorkingSet terminal is still
-        // the only exact anchor; leasing it first would retain the whole
-        // un-compacted owner chain as a cache root.
-        let freed = self.table.collect_backings();
-        self.recycle_backings(freed, epoch);
         let retain = match (self.table.terminal(ws), self.table.page_hash_at(ws, 0)) {
             (Ok(Some(root)), Ok(Some(_))) if max_roots > 0 => Some(root),
             _ => None,
@@ -438,12 +432,11 @@ impl KvStore {
             self.retained.push_back(root);
             while self.retained.len() > max_roots {
                 if let Some(old) = self.retained.pop_front() {
-                    self.table.release_cache_root(old);
+                    let freed = self.table.release_cache_root(old);
+                    self.recycle_backings(freed, epoch);
                 }
             }
         }
-        // The release's reachability sweep also collects any just-evicted
-        // roots' pages.
         self.release_working_set_now(ws, epoch);
     }
 
@@ -651,9 +644,9 @@ impl KvStore {
         // The fire is done; release the snapshot pin before publishing so a
         // sole-user terminal can extend in place instead of growing a node
         // chain per fire.
-        if let Some(terminal) = prepared.pinned {
-            self.table.unpin(terminal);
-        }
+        let mut freed = prepared
+            .pinned
+            .map_or_else(Vec::new, |terminal| self.table.unpin(terminal));
 
         for (target, commit) in prepared.targets.iter().zip(commits) {
             if let PreparedTarget::InPlace { index, .. } = *target {
@@ -687,7 +680,7 @@ impl KvStore {
         }
         let mapping_changed = prepared.targets.iter().any(changes_mapping);
         match prepared.cow_start {
-            Some(cs) => self.table.replace_tail(ws, cs, pages)?,
+            Some(cs) => freed.extend(self.table.replace_tail(ws, cs, pages)?),
             None if !pages.is_empty() => self.table.publish_appended(ws, pages)?,
             None => {}
         }
@@ -709,9 +702,8 @@ impl KvStore {
 
         if mapping_changed {
             self.invalidate_flat(ws);
-            let freed = self.table.collect_backings();
-            self.recycle_backings(freed, epoch);
         }
+        self.recycle_backings(freed, epoch);
 
         // CAS index: canonical FULL pages (the fire path records their
         // page_hash) become content-addressable at their boundary chain
@@ -739,11 +731,10 @@ impl KvStore {
     pub fn abort(&mut self, prepared: KvPreparedWrite, epoch: u64) {
         let ws = prepared.ws;
         let seq = prepared.seq;
-        if let Some(terminal) = prepared.pinned {
-            self.table.unpin(terminal);
-        }
+        let freed = prepared
+            .pinned
+            .map_or_else(Vec::new, |terminal| self.table.unpin(terminal));
         self.pool.recycle_after_epoch(prepared.allocated, epoch);
-        let freed = self.table.collect_backings();
         self.recycle_backings(freed, epoch);
         self.retire_pending_overlay(ws, seq);
         self.in_flight = self.in_flight.saturating_sub(1);
@@ -1070,8 +1061,7 @@ impl KvStore {
     }
 
     pub fn release_cache_root(&mut self, node: NodeId, epoch: u64) {
-        self.table.release_cache_root(node);
-        let freed = self.table.collect_backings();
+        let freed = self.table.release_cache_root(node);
         self.recycle_backings(freed, epoch);
     }
 
@@ -1082,11 +1072,11 @@ impl KvStore {
     /// intentionally deferred. Returns the number of pages recycled
     /// (allocatable once `epoch` retires).
     pub fn drop_unused_cache_leases(&mut self, epoch: u64) -> usize {
-        if self.table.drop_unused_cache_leases() != 0 {
+        let (dropped, freed) = self.table.drop_unused_cache_leases();
+        if dropped != 0 {
             let table = &self.table;
             self.retained.retain(|n| table.is_cache_root(*n));
         }
-        let freed = self.table.collect_backings();
         let count = freed.len();
         self.recycle_backings(freed, epoch);
         count
@@ -1304,20 +1294,23 @@ impl KvStore {
             })
             .collect();
         if let Err(error) = self.table.replace_backings(&replacements) {
-            self.table.unpin_terminals(&txn.pinned);
-            self.table
-                .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
+            let mut freed = self.table.unpin_terminals(&txn.pinned);
+            freed.extend(
+                self.table
+                    .unpin_swap_locations(txn.pages.iter().map(|page| page.location)),
+            );
             self.host_pool
                 .release_reserved(txn.pages.iter().map(|page| page.host_slot).collect());
-            let freed = self.table.collect_backings();
             let epoch = self.current_epoch();
             self.recycle_backings(freed, epoch);
             self.retire_idle();
             return Err(error.into());
         }
-        self.table.unpin_terminals(&txn.pinned);
-        self.table
-            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
+        let mut freed = self.table.unpin_terminals(&txn.pinned);
+        freed.extend(
+            self.table
+                .unpin_swap_locations(txn.pages.iter().map(|page| page.location)),
+        );
         for ws in txn.working_sets {
             self.invalidate_flat(ws);
         }
@@ -1326,17 +1319,19 @@ impl KvStore {
             txn.pages.into_iter().map(|page| page.gpu_id).collect(),
             self.current_epoch(),
         );
+        self.recycle_backings(freed, self.current_epoch());
         self.retire_idle();
         Ok(count)
     }
 
     pub fn abort_suspend(&mut self, txn: KvSuspendTxn) {
-        self.table.unpin_terminals(&txn.pinned);
-        self.table
-            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
+        let mut freed = self.table.unpin_terminals(&txn.pinned);
+        freed.extend(
+            self.table
+                .unpin_swap_locations(txn.pages.iter().map(|page| page.location)),
+        );
         self.host_pool
             .release_reserved(txn.pages.into_iter().map(|page| page.host_slot).collect());
-        let freed = self.table.collect_backings();
         let epoch = self.current_epoch();
         self.recycle_backings(freed, epoch);
         self.retire_idle();
@@ -1413,36 +1408,42 @@ impl KvStore {
             })
             .collect();
         if let Err(error) = self.table.replace_backings(&replacements) {
-            self.table.unpin_terminals(&txn.pinned);
-            self.table
-                .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
+            let mut freed = self.table.unpin_terminals(&txn.pinned);
+            freed.extend(
+                self.table
+                    .unpin_swap_locations(txn.pages.iter().map(|page| page.location)),
+            );
             self.pool
                 .release_reserved(txn.pages.iter().map(|page| page.gpu_id).collect());
-            let freed = self.table.collect_backings();
             let epoch = self.current_epoch();
             self.recycle_backings(freed, epoch);
             self.retire_idle();
             return Err(error.into());
         }
-        self.table.unpin_terminals(&txn.pinned);
-        self.table
-            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
+        let mut freed = self.table.unpin_terminals(&txn.pinned);
+        freed.extend(
+            self.table
+                .unpin_swap_locations(txn.pages.iter().map(|page| page.location)),
+        );
         for ws in txn.working_sets {
             self.invalidate_flat(ws);
         }
         let count = txn.pages.len();
         self.host_pool
             .release_reserved(txn.pages.into_iter().map(|page| page.host_slot).collect());
+        self.recycle_backings(freed, self.current_epoch());
+        self.retire_idle();
         Ok(count)
     }
 
     pub fn abort_restore(&mut self, txn: KvRestoreTxn) {
-        self.table.unpin_terminals(&txn.pinned);
-        self.table
-            .unpin_swap_locations(txn.pages.iter().map(|page| page.location));
+        let mut freed = self.table.unpin_terminals(&txn.pinned);
+        freed.extend(
+            self.table
+                .unpin_swap_locations(txn.pages.iter().map(|page| page.location)),
+        );
         self.pool
             .release_reserved(txn.pages.into_iter().map(|page| page.gpu_id).collect());
-        let freed = self.table.collect_backings();
         let epoch = self.current_epoch();
         self.recycle_backings(freed, epoch);
         self.retire_idle();

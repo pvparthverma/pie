@@ -2,7 +2,7 @@
   "schema": 1,
   "date": "2026-07-19",
   "round": "KV/fire redesign M1 exact liveness",
-  "status": "PERFORMANCE_VOID_NOISE",
+  "status": "OPERATOR_ACCEPTED_CONSERVATIVE_BOUND",
   "runs": {
     "B4": [
       {
@@ -244,6 +244,72 @@
     },
     "all_256_request_hashes_identical": false
   },
+  "noninstrumented_repeat": {
+    "runs": {
+      "B4": [
+        {
+          "whole_tok_per_s": 25624.292530288196,
+          "missing_per_wave_whole_run": 44.917073170731705,
+          "demotions": 467,
+          "completed": 256,
+          "failed": 0
+        },
+        {
+          "whole_tok_per_s": 26819.548240785767,
+          "missing_per_wave_whole_run": 36.723958333333336,
+          "demotions": 278,
+          "completed": 256,
+          "failed": 0
+        },
+        {
+          "whole_tok_per_s": 26178.10805371591,
+          "missing_per_wave_whole_run": 51.179611650485434,
+          "demotions": 442,
+          "completed": 256,
+          "failed": 0
+        }
+      ],
+      "M1": [
+        {
+          "whole_tok_per_s": 30820.666084151795,
+          "missing_per_wave_whole_run": 1.5319148936170213,
+          "demotions": 0,
+          "completed": 256,
+          "failed": 0
+        },
+        {
+          "whole_tok_per_s": 32081.24142059584,
+          "missing_per_wave_whole_run": 0.9064748201438849,
+          "demotions": 0,
+          "completed": 256,
+          "failed": 0
+        },
+        {
+          "whole_tok_per_s": 32433.26233185656,
+          "missing_per_wave_whole_run": 1.4714285714285715,
+          "demotions": 0,
+          "completed": 256,
+          "failed": 0
+        }
+      ]
+    },
+    "median_whole_tok_per_s": {
+      "B4": 26178.10805371591,
+      "M1": 32081.24142059584
+    },
+    "median_delta": 0.22549885403357095,
+    "conservative_floor": 0.1491866234078223,
+    "preregistered_rig_pair_delta": 0.04090032749461714,
+    "operator_ruling": "LAND on the conservative observed lower bound; discard the exact median magnitude because the preregistered rig pair exceeded 3%.",
+    "final_source_confirmation": {
+      "whole_tok_per_s": 32501.446569464104,
+      "missing_per_wave_whole_run": 1.3857142857142857,
+      "demotions": 0,
+      "completed": 256,
+      "failed": 0,
+      "engine_sha256": "ef44c707e425ac7e201ef0a84c27a160ff8f0a0513a7a55840f6617a63c884ee"
+    }
+  },
   "gates": {
     "correctness": "PASS",
     "noise": "VOID",
@@ -256,5 +322,5 @@
     "B4_engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
     "M1_engine_sha256": "245aee2df32ef4eb4e8f2c32bf0ea87e2e71f2ea6d832fde38a517868d2bcfd9"
   },
-  "verdict": "CORRECTNESS PASS: B4 and M1 match all 256 serial request token hashes. Concurrent output variation is inherited from dynamic batch numerics and is not a correctness gate. M1 removes missing and demotions with a large descriptive throughput signal, but B4 repeat noise exceeds 3%, so the performance magnitude remains void."
+  "verdict": "CORRECTNESS PASS: B4 and M1 match all 256 serial request token hashes. Concurrent output variation is inherited from dynamic batch numerics and is not a correctness gate. The exact performance magnitude is void on noise, but the operator accepted the non-instrumented conservative observed lower bound and landed M1."
 }
