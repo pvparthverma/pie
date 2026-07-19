@@ -1,0 +1,1437 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "Reviewed-final ramp root-cause profile",
+  "status": "COMPLETED",
+  "engine_sha256": "87447fb8571dc012c1a3934f9ea3dcbf9b6b0d4126955247abbb023734efd35a",
+  "perturbation_delta": 0.02006050951534344,
+  "runs": [
+    {
+      "wall_s": 0.957734697003616,
+      "ramp_end_s": 0.146672945,
+      "ramp_deficit_lane_seconds": 29.897247362,
+      "state_total_lane_seconds": 29.897247362000016,
+      "residual_lane_seconds": -1.4210854715202004e-14,
+      "residual_fraction": 4.753231808646131e-16,
+      "states": {
+        "campaign_start_to_client_send": {
+          "lane_seconds": 0.422046426,
+          "fraction_of_ramp_deficit": 0.014116564675329589,
+          "mean_ms": 1.6486188515625,
+          "p50_ms": 1.644929,
+          "p95_ms": 2.7468419999999996,
+          "max_ms": 2.853752
+        },
+        "client_send_to_process_received": {
+          "lane_seconds": 0.7176454299999999,
+          "fraction_of_ramp_deficit": 0.024003729216628203,
+          "mean_ms": 2.8033024609375,
+          "p50_ms": 3.5228845,
+          "p95_ms": 3.941795999999999,
+          "max_ms": 4.0013879999999995
+        },
+        "process_received_to_process_task_started": {
+          "lane_seconds": 0.25292200000000004,
+          "fraction_of_ramp_deficit": 0.008459708579107151,
+          "mean_ms": 0.9879765624999999,
+          "p50_ms": 0.586,
+          "p95_ms": 4.38425,
+          "max_ms": 5.581
+        },
+        "process_task_started_to_prewarm_admitted": {
+          "lane_seconds": 0.27747000000000016,
+          "fraction_of_ramp_deficit": 0.00928078751332372,
+          "mean_ms": 1.0838671874999999,
+          "p50_ms": 0.0,
+          "p95_ms": 5.421499999999999,
+          "max_ms": 6.917000000000001
+        },
+        "prewarm_admitted_to_instantiate_started": {
+          "lane_seconds": 0.003289999999999995,
+          "fraction_of_ramp_deficit": 0.00011004357558955916,
+          "mean_ms": 0.012851562499999981,
+          "p50_ms": 0.007000000000000062,
+          "p95_ms": 0.04974999999999966,
+          "max_ms": 0.16100000000000056
+        },
+        "instantiate_started_to_instantiated": {
+          "lane_seconds": 0.5252499999999999,
+          "fraction_of_ramp_deficit": 0.017568507014716114,
+          "mean_ms": 2.0517578125,
+          "p50_ms": 1.8449999999999998,
+          "p95_ms": 4.88925,
+          "max_ms": 7.71
+        },
+        "instantiated_to_guest_main": {
+          "lane_seconds": 0.003438999999999995,
+          "fraction_of_ramp_deficit": 0.0001150273119916395,
+          "mean_ms": 0.013433593749999981,
+          "p50_ms": 0.009000000000000327,
+          "p95_ms": 0.037000000000000574,
+          "max_ms": 0.09400000000000033
+        },
+        "guest_main_to_execution_admitted": {
+          "lane_seconds": 0.020481000000000006,
+          "fraction_of_ramp_deficit": 0.0006850463439664939,
+          "mean_ms": 0.08000390625000002,
+          "p50_ms": 0.07300000000000015,
+          "p95_ms": 0.14400000000000002,
+          "max_ms": 0.327
+        },
+        "execution_admitted_to_prefill_bind_started": {
+          "lane_seconds": 0.023116000000000005,
+          "fraction_of_ramp_deficit": 0.0007731815481240893,
+          "mean_ms": 0.090296875,
+          "p50_ms": 0.0910000000000008,
+          "p95_ms": 0.12200000000000058,
+          "max_ms": 0.22500000000000037
+        },
+        "prefill_bind_started_to_prefill_bind_finished": {
+          "lane_seconds": 5.524296000000001,
+          "fraction_of_ramp_deficit": 0.1847760743024621,
+          "mean_ms": 21.579281249999998,
+          "p50_ms": 21.346,
+          "p95_ms": 39.267,
+          "max_ms": 41.224999999999994
+        },
+        "prefill_bind_finished_to_prefill_prepare_started": {
+          "lane_seconds": 0.012431999999999985,
+          "fraction_of_ramp_deficit": 0.0004158242345682066,
+          "mean_ms": 0.04856249999999994,
+          "p50_ms": 0.03500000000000031,
+          "p95_ms": 0.08824999999999979,
+          "max_ms": 0.14900000000000027
+        },
+        "prefill_prepare_started_to_prefill_prepare_finished": {
+          "lane_seconds": 0.0020590000000000053,
+          "fraction_of_ramp_deficit": 6.886921645559368e-05,
+          "mean_ms": 0.008042968750000021,
+          "p50_ms": 0.0060000000000060005,
+          "p95_ms": 0.01299999999999934,
+          "max_ms": 0.023999999999999716
+        },
+        "prefill_prepare_finished_to_first_fire_submitted": {
+          "lane_seconds": 0.0011479999999999728,
+          "fraction_of_ramp_deficit": 3.839818382273894e-05,
+          "mean_ms": 0.004484374999999894,
+          "p50_ms": 0.0030000000000030003,
+          "p95_ms": 0.008999999999999026,
+          "max_ms": 0.03400000000000104
+        },
+        "first_fire_submitted_to_first_fire_enqueued": {
+          "lane_seconds": 0.0014100000000000232,
+          "fraction_of_ramp_deficit": 4.7161532395526195e-05,
+          "mean_ms": 0.005507812500000091,
+          "p50_ms": 0.002000000000002,
+          "p95_ms": 0.028250000000000497,
+          "max_ms": 0.03700000000000231
+        },
+        "first_fire_enqueued_to_first_ready": {
+          "lane_seconds": 8.900000000000466e-05,
+          "fraction_of_ramp_deficit": 2.9768626831219733e-06,
+          "mean_ms": 0.0003476562500000182,
+          "p50_ms": 0.0,
+          "p95_ms": 0.001000000000001,
+          "max_ms": 0.0020000000000002655
+        },
+        "first_ready_to_first_wave_dispatch": {
+          "lane_seconds": 19.413401000000015,
+          "fraction_of_ramp_deficit": 0.649337404375054,
+          "mean_ms": 75.83359765625,
+          "p50_ms": 75.71600000000001,
+          "p95_ms": 80.08825,
+          "max_ms": 83.66600000000001
+        },
+        "first_wave_dispatch_to_client_first_token": {
+          "lane_seconds": 2.6967525059999997,
+          "fraction_of_ramp_deficit": 0.09020069551378251,
+          "mean_ms": 10.534189476562497,
+          "p50_ms": 10.909958499999997,
+          "p95_ms": 11.973447000000002,
+          "max_ms": 12.051258999999995
+        }
+      },
+      "binds": {
+        "prefill": {
+          "bind_us": {
+            "p50_us": 21346.0,
+            "p95_us": 39267.0,
+            "max_us": 41225.0
+          },
+          "program_compile_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 210.0
+          },
+          "bind_validate_us": {
+            "p50_us": 7.0,
+            "p95_us": 15.25,
+            "max_us": 24.0
+          },
+          "channel_register_us": {
+            "p50_us": 3.0,
+            "p95_us": 3.0,
+            "max_us": 4.0
+          },
+          "driver_bind_us": {
+            "p50_us": 21332.0,
+            "p95_us": 39251.5,
+            "max_us": 41211.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 3.0,
+            "p95_us": 5.0,
+            "max_us": 7.0
+          },
+          "cohort_span_ms": 54.903
+        },
+        "decode": {
+          "bind_us": {
+            "p50_us": 33573.0,
+            "p95_us": 40578.5,
+            "max_us": 41028.0
+          },
+          "program_compile_us": {
+            "p50_us": 1.0,
+            "p95_us": 2.0,
+            "max_us": 191.0
+          },
+          "bind_validate_us": {
+            "p50_us": 5.0,
+            "p95_us": 11.0,
+            "max_us": 34.0
+          },
+          "channel_register_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 4.0
+          },
+          "driver_bind_us": {
+            "p50_us": 33566.5,
+            "p95_us": 40563.5,
+            "max_us": 41011.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 1.0,
+            "p95_us": 2.0,
+            "max_us": 5.0
+          },
+          "cohort_span_ms": 81.169
+        }
+      },
+      "prepare": {
+        "prefill": {
+          "mean_ms": 0.00804296875,
+          "p50_ms": 0.006,
+          "p95_ms": 0.013,
+          "max_ms": 0.024
+        },
+        "decode": {
+          "mean_ms": 0.0012148437499999998,
+          "p50_ms": 0.001,
+          "p95_ms": 0.003,
+          "max_ms": 0.005
+        },
+        "driver_settle_minus_first_token": {
+          "mean_ms": -0.2768733124999961,
+          "p50_ms": -0.2762839999999947,
+          "p95_ms": -0.07607575000000144,
+          "max_ms": -0.02022100000000082
+        }
+      },
+      "cohort_spans_ms": {
+        "campaign_start": 0.0,
+        "client_send": 2.5092220000000003,
+        "process_received": 6.115,
+        "process_task_started": 11.538,
+        "prewarm_admitted": 12.794,
+        "instantiate_started": 12.793000000000001,
+        "instantiated": 14.271,
+        "guest_main": 14.28,
+        "execution_admitted": 14.273000000000001,
+        "prefill_bind_started": 14.284,
+        "prefill_bind_finished": 54.903,
+        "prefill_prepare_started": 54.887,
+        "prefill_prepare_finished": 54.885,
+        "first_fire_submitted": 54.88700000000001,
+        "first_fire_enqueued": 54.917,
+        "first_ready": 54.916,
+        "first_wave_dispatch": 51.481,
+        "client_first_token": 55.178907
+      },
+      "register_bind_control": {
+        "count_in_ramp": 512,
+        "occupancy_p50_us": 153.5,
+        "occupancy_p95_us": 213.0,
+        "occupancy_total_ms": 82.694
+      },
+      "ramp_wave_summary": {
+        "count": 12,
+        "batch_p50": 36.0,
+        "batch_max": 256,
+        "deferred_total": 2175,
+        "missing_total": 0
+      },
+      "ramp_waves": [
+        {
+          "dispatch_started_us": 192296230028,
+          "batch_size": 27,
+          "tokens": 506,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 234,
+          "driver_submit_us": 1149,
+          "native_inflight_us": 5100
+        },
+        {
+          "dispatch_started_us": 192296230162,
+          "batch_size": 34,
+          "tokens": 501,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 223,
+          "driver_submit_us": 5451,
+          "native_inflight_us": 5335
+        },
+        {
+          "dispatch_started_us": 192296236560,
+          "batch_size": 40,
+          "tokens": 497,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 216,
+          "driver_submit_us": 5615,
+          "native_inflight_us": 5291
+        },
+        {
+          "dispatch_started_us": 192296242308,
+          "batch_size": 37,
+          "tokens": 503,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 211,
+          "driver_submit_us": 5401,
+          "native_inflight_us": 5302
+        },
+        {
+          "dispatch_started_us": 192296247885,
+          "batch_size": 35,
+          "tokens": 504,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 215,
+          "driver_submit_us": 5279,
+          "native_inflight_us": 5360
+        },
+        {
+          "dispatch_started_us": 192296253339,
+          "batch_size": 37,
+          "tokens": 509,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 213,
+          "driver_submit_us": 5305,
+          "native_inflight_us": 5369
+        },
+        {
+          "dispatch_started_us": 192296258834,
+          "batch_size": 40,
+          "tokens": 511,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 212,
+          "driver_submit_us": 5335,
+          "native_inflight_us": 5256
+        },
+        {
+          "dispatch_started_us": 192296264346,
+          "batch_size": 35,
+          "tokens": 508,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 213,
+          "driver_submit_us": 5280,
+          "native_inflight_us": 5368
+        },
+        {
+          "dispatch_started_us": 192296269974,
+          "batch_size": 33,
+          "tokens": 505,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 216,
+          "driver_submit_us": 5111,
+          "native_inflight_us": 5405
+        },
+        {
+          "dispatch_started_us": 192296275296,
+          "batch_size": 35,
+          "tokens": 510,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 219,
+          "driver_submit_us": 5272,
+          "native_inflight_us": 5407
+        },
+        {
+          "dispatch_started_us": 192296281509,
+          "batch_size": 256,
+          "tokens": 313,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 3,
+          "driver_submit_us": 5582,
+          "native_inflight_us": 4022
+        },
+        {
+          "dispatch_started_us": 192296286582,
+          "batch_size": 256,
+          "tokens": 256,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 0,
+          "driver_submit_us": 1563,
+          "native_inflight_us": 6418
+        }
+      ]
+    },
+    {
+      "wall_s": 0.9487987010215875,
+      "ramp_end_s": 0.147990903,
+      "ramp_deficit_lane_seconds": 29.761538534,
+      "state_total_lane_seconds": 29.76153853400001,
+      "residual_lane_seconds": -1.0658141036401503e-14,
+      "residual_fraction": 3.5811794555666173e-16,
+      "states": {
+        "campaign_start_to_client_send": {
+          "lane_seconds": 0.45999500500000007,
+          "fraction_of_ramp_deficit": 0.015456022358336593,
+          "mean_ms": 1.79685548828125,
+          "p50_ms": 1.7965544999999998,
+          "p95_ms": 3.0911282499999997,
+          "max_ms": 3.244854
+        },
+        "client_send_to_process_received": {
+          "lane_seconds": 0.6599410429999999,
+          "fraction_of_ramp_deficit": 0.022174291905173987,
+          "mean_ms": 2.57789469921875,
+          "p50_ms": 1.1211845,
+          "p95_ms": 8.32902175,
+          "max_ms": 8.343026
+        },
+        "process_received_to_process_task_started": {
+          "lane_seconds": 0.09919800000000004,
+          "fraction_of_ramp_deficit": 0.0033330938145779945,
+          "mean_ms": 0.3874921875,
+          "p50_ms": 0.3055000000000002,
+          "p95_ms": 1.0394999999999999,
+          "max_ms": 1.1449999999999998
+        },
+        "process_task_started_to_prewarm_admitted": {
+          "lane_seconds": 0.23682900000000004,
+          "fraction_of_ramp_deficit": 0.007957552319731161,
+          "mean_ms": 0.92511328125,
+          "p50_ms": 0.0004999999999996327,
+          "p95_ms": 3.6882499999999996,
+          "max_ms": 6.479
+        },
+        "prewarm_admitted_to_instantiate_started": {
+          "lane_seconds": 0.002581000000000002,
+          "fraction_of_ramp_deficit": 8.672266714475905e-05,
+          "mean_ms": 0.010082031250000009,
+          "p50_ms": 0.007000000000000062,
+          "p95_ms": 0.02599999999999998,
+          "max_ms": 0.16699999999999962
+        },
+        "instantiate_started_to_instantiated": {
+          "lane_seconds": 0.5469240000000003,
+          "fraction_of_ramp_deficit": 0.0183768725321504,
+          "mean_ms": 2.136421875,
+          "p50_ms": 1.5250000000000001,
+          "p95_ms": 5.105,
+          "max_ms": 7.7989999999999995
+        },
+        "instantiated_to_guest_main": {
+          "lane_seconds": 0.003620999999999998,
+          "fraction_of_ramp_deficit": 0.00012166709714497174,
+          "mean_ms": 0.014144531249999991,
+          "p50_ms": 0.009000000000000327,
+          "p95_ms": 0.03875000000000016,
+          "max_ms": 0.08100000000000035
+        },
+        "guest_main_to_execution_admitted": {
+          "lane_seconds": 0.01933799999999999,
+          "fraction_of_ramp_deficit": 0.0006497647955231881,
+          "mean_ms": 0.07553906249999996,
+          "p50_ms": 0.06700000000000066,
+          "p95_ms": 0.14050000000000032,
+          "max_ms": 0.27400000000000013
+        },
+        "execution_admitted_to_prefill_bind_started": {
+          "lane_seconds": 0.023145000000000013,
+          "fraction_of_ramp_deficit": 0.0007776815695720448,
+          "mean_ms": 0.09041015625000004,
+          "p50_ms": 0.0899999999999998,
+          "p95_ms": 0.12975000000000053,
+          "max_ms": 0.29200000000000015
+        },
+        "prefill_bind_started_to_prefill_bind_finished": {
+          "lane_seconds": 5.499555999999999,
+          "fraction_of_ramp_deficit": 0.18478735545601008,
+          "mean_ms": 21.482640625000002,
+          "p50_ms": 21.3215,
+          "p95_ms": 38.837250000000004,
+          "max_ms": 40.88
+        },
+        "prefill_bind_finished_to_prefill_prepare_started": {
+          "lane_seconds": 0.011193000000000022,
+          "fraction_of_ramp_deficit": 0.0003760894278772914,
+          "mean_ms": 0.04372265625000009,
+          "p50_ms": 0.03699999999999537,
+          "p95_ms": 0.08299999999999974,
+          "max_ms": 0.12000000000000031
+        },
+        "prefill_prepare_started_to_prefill_prepare_finished": {
+          "lane_seconds": 0.0019009999999999704,
+          "fraction_of_ramp_deficit": 6.387438599077266e-05,
+          "mean_ms": 0.007425781249999885,
+          "p50_ms": 0.007000000000000062,
+          "p95_ms": 0.012000000000001593,
+          "max_ms": 0.01899999999999992
+        },
+        "prefill_prepare_finished_to_first_fire_submitted": {
+          "lane_seconds": 0.0010569999999999514,
+          "fraction_of_ramp_deficit": 3.551563702906084e-05,
+          "mean_ms": 0.004128906249999811,
+          "p50_ms": 0.0030000000000030003,
+          "p95_ms": 0.008250000000000444,
+          "max_ms": 0.028000000000000247
+        },
+        "first_fire_submitted_to_first_fire_enqueued": {
+          "lane_seconds": 0.0016869999999999938,
+          "fraction_of_ramp_deficit": 5.668389750996043e-05,
+          "mean_ms": 0.006589843749999976,
+          "p50_ms": 0.002000000000002,
+          "p95_ms": 0.03199999999999731,
+          "max_ms": 0.04300000000000137
+        },
+        "first_fire_enqueued_to_first_ready": {
+          "lane_seconds": 0.00011400000000002446,
+          "fraction_of_ramp_deficit": 3.830447134639537e-06,
+          "mean_ms": 0.00044531250000009553,
+          "p50_ms": 0.0,
+          "p95_ms": 0.001000000000001,
+          "max_ms": 0.0020000000000002655
+        },
+        "first_ready_to_first_wave_dispatch": {
+          "lane_seconds": 19.484830000000013,
+          "fraction_of_ramp_deficit": 0.6546983442317765,
+          "mean_ms": 76.11261718749999,
+          "p50_ms": 76.21549999999999,
+          "p95_ms": 79.82300000000001,
+          "max_ms": 83.79899999999999
+        },
+        "first_wave_dispatch_to_client_first_token": {
+          "lane_seconds": 2.709628485999999,
+          "fraction_of_ramp_deficit": 0.09104463745731697,
+          "mean_ms": 10.5844862734375,
+          "p50_ms": 10.978635,
+          "p95_ms": 11.881501000000009,
+          "max_ms": 11.92048200000001
+        }
+      },
+      "binds": {
+        "prefill": {
+          "bind_us": {
+            "p50_us": 21321.5,
+            "p95_us": 38837.25,
+            "max_us": 40880.0
+          },
+          "program_compile_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 148.0
+          },
+          "bind_validate_us": {
+            "p50_us": 7.0,
+            "p95_us": 9.25,
+            "max_us": 23.0
+          },
+          "channel_register_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 6.0
+          },
+          "driver_bind_us": {
+            "p50_us": 21308.0,
+            "p95_us": 38823.25,
+            "max_us": 40867.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 3.0,
+            "p95_us": 4.0,
+            "max_us": 7.0
+          },
+          "cohort_span_ms": 53.655
+        },
+        "decode": {
+          "bind_us": {
+            "p50_us": 34957.5,
+            "p95_us": 40727.0,
+            "max_us": 40851.0
+          },
+          "program_compile_us": {
+            "p50_us": 1.0,
+            "p95_us": 2.0,
+            "max_us": 5.0
+          },
+          "bind_validate_us": {
+            "p50_us": 5.0,
+            "p95_us": 11.0,
+            "max_us": 23.0
+          },
+          "channel_register_us": {
+            "p50_us": 1.0,
+            "p95_us": 3.0,
+            "max_us": 4.0
+          },
+          "driver_bind_us": {
+            "p50_us": 34948.5,
+            "p95_us": 40713.75,
+            "max_us": 40838.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 4.0
+          },
+          "cohort_span_ms": 80.385
+        }
+      },
+      "prepare": {
+        "prefill": {
+          "mean_ms": 0.007425781249999999,
+          "p50_ms": 0.007,
+          "p95_ms": 0.012,
+          "max_ms": 0.019
+        },
+        "decode": {
+          "mean_ms": 0.00126171875,
+          "p50_ms": 0.001,
+          "p95_ms": 0.003,
+          "max_ms": 0.005
+        },
+        "driver_settle_minus_first_token": {
+          "mean_ms": -0.24808895312499987,
+          "p50_ms": -0.25828550000000366,
+          "p95_ms": -0.0629609999999968,
+          "max_ms": -0.01921200000000456
+        }
+      },
+      "cohort_spans_ms": {
+        "campaign_start": 0.0,
+        "client_send": 2.9061240000000006,
+        "process_received": 11.102,
+        "process_task_started": 11.706,
+        "prewarm_admitted": 11.706,
+        "instantiate_started": 11.705,
+        "instantiated": 13.209,
+        "guest_main": 13.204,
+        "execution_admitted": 13.155,
+        "prefill_bind_started": 13.165,
+        "prefill_bind_finished": 53.655,
+        "prefill_prepare_started": 53.627,
+        "prefill_prepare_finished": 53.623000000000005,
+        "first_fire_submitted": 53.618,
+        "first_fire_enqueued": 53.622,
+        "first_ready": 53.62199999999999,
+        "first_wave_dispatch": 51.176000000000016,
+        "client_first_token": 56.589073000000006
+      },
+      "register_bind_control": {
+        "count_in_ramp": 512,
+        "occupancy_p50_us": 150.5,
+        "occupancy_p95_us": 192.79999999999995,
+        "occupancy_total_ms": 82.672
+      },
+      "ramp_wave_summary": {
+        "count": 12,
+        "batch_p50": 35.5,
+        "batch_max": 256,
+        "deferred_total": 2190,
+        "missing_total": 0
+      },
+      "ramp_waves": [
+        {
+          "dispatch_started_us": 192310017679,
+          "batch_size": 27,
+          "tokens": 506,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 233,
+          "driver_submit_us": 1181,
+          "native_inflight_us": 4988
+        },
+        {
+          "dispatch_started_us": 192310017812,
+          "batch_size": 31,
+          "tokens": 507,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 225,
+          "driver_submit_us": 5396,
+          "native_inflight_us": 5248
+        },
+        {
+          "dispatch_started_us": 192310024123,
+          "batch_size": 37,
+          "tokens": 510,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 219,
+          "driver_submit_us": 5575,
+          "native_inflight_us": 5263
+        },
+        {
+          "dispatch_started_us": 192310029801,
+          "batch_size": 35,
+          "tokens": 506,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 216,
+          "driver_submit_us": 5440,
+          "native_inflight_us": 5300
+        },
+        {
+          "dispatch_started_us": 192310035389,
+          "batch_size": 33,
+          "tokens": 502,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 217,
+          "driver_submit_us": 5341,
+          "native_inflight_us": 5217
+        },
+        {
+          "dispatch_started_us": 192310040878,
+          "batch_size": 37,
+          "tokens": 510,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 216,
+          "driver_submit_us": 5339,
+          "native_inflight_us": 5235
+        },
+        {
+          "dispatch_started_us": 192310046236,
+          "batch_size": 37,
+          "tokens": 511,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 214,
+          "driver_submit_us": 5446,
+          "native_inflight_us": 5288
+        },
+        {
+          "dispatch_started_us": 192310051737,
+          "batch_size": 36,
+          "tokens": 510,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 213,
+          "driver_submit_us": 5396,
+          "native_inflight_us": 5276
+        },
+        {
+          "dispatch_started_us": 192310057231,
+          "batch_size": 32,
+          "tokens": 507,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 219,
+          "driver_submit_us": 5350,
+          "native_inflight_us": 5328
+        },
+        {
+          "dispatch_started_us": 192310062681,
+          "batch_size": 33,
+          "tokens": 508,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 217,
+          "driver_submit_us": 5349,
+          "native_inflight_us": 5320
+        },
+        {
+          "dispatch_started_us": 192310068855,
+          "batch_size": 256,
+          "tokens": 275,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 1,
+          "driver_submit_us": 5609,
+          "native_inflight_us": 4407
+        },
+        {
+          "dispatch_started_us": 192310073949,
+          "batch_size": 256,
+          "tokens": 256,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 0,
+          "driver_submit_us": 1525,
+          "native_inflight_us": 6782
+        }
+      ]
+    },
+    {
+      "wall_s": 0.9651117339963093,
+      "ramp_end_s": 0.15784734,
+      "ramp_deficit_lane_seconds": 32.63925809,
+      "state_total_lane_seconds": 32.63925809,
+      "residual_lane_seconds": 0.0,
+      "residual_fraction": 0.0,
+      "states": {
+        "campaign_start_to_client_send": {
+          "lane_seconds": 0.4883727320000003,
+          "fraction_of_ramp_deficit": 0.014962739981814346,
+          "mean_ms": 1.907705984375,
+          "p50_ms": 2.1115715,
+          "p95_ms": 3.00293475,
+          "max_ms": 3.114224
+        },
+        "client_send_to_process_received": {
+          "lane_seconds": 0.679422036,
+          "fraction_of_ramp_deficit": 0.02081609925466293,
+          "mean_ms": 2.6539923281249997,
+          "p50_ms": 2.4971324999999998,
+          "p95_ms": 3.9049567499999998,
+          "max_ms": 3.9496639999999994
+        },
+        "process_received_to_process_task_started": {
+          "lane_seconds": 0.09919999999999995,
+          "fraction_of_ramp_deficit": 0.003039284769478042,
+          "mean_ms": 0.3875,
+          "p50_ms": 0.24299999999999972,
+          "p95_ms": 1.2412499999999997,
+          "max_ms": 2.4000000000000004
+        },
+        "process_task_started_to_prewarm_admitted": {
+          "lane_seconds": 0.28158000000000005,
+          "fraction_of_ramp_deficit": 0.008627034328524472,
+          "mean_ms": 1.099921875,
+          "p50_ms": 0.5519999999999999,
+          "p95_ms": 3.528000000000001,
+          "max_ms": 4.749
+        },
+        "prewarm_admitted_to_instantiate_started": {
+          "lane_seconds": 0.0025200000000000005,
+          "fraction_of_ramp_deficit": 7.720763728915998e-05,
+          "mean_ms": 0.009843750000000002,
+          "p50_ms": 0.005999999999999929,
+          "p95_ms": 0.028000000000000247,
+          "max_ms": 0.10999999999999996
+        },
+        "instantiate_started_to_instantiated": {
+          "lane_seconds": 0.4903619999999999,
+          "fraction_of_ramp_deficit": 0.01502368707793137,
+          "mean_ms": 1.9154765625,
+          "p50_ms": 1.287,
+          "p95_ms": 5.713,
+          "max_ms": 9.559000000000001
+        },
+        "instantiated_to_guest_main": {
+          "lane_seconds": 0.002362999999999989,
+          "fraction_of_ramp_deficit": 7.239747893423974e-05,
+          "mean_ms": 0.009230468749999957,
+          "p50_ms": 0.007000000000000062,
+          "p95_ms": 0.02424999999999975,
+          "max_ms": 0.049
+        },
+        "guest_main_to_execution_admitted": {
+          "lane_seconds": 0.01814100000000002,
+          "fraction_of_ramp_deficit": 0.0005558030746280367,
+          "mean_ms": 0.07086328125000003,
+          "p50_ms": 0.06099999999999986,
+          "p95_ms": 0.1454999999999998,
+          "max_ms": 0.466
+        },
+        "execution_admitted_to_prefill_bind_started": {
+          "lane_seconds": 0.020911000000000027,
+          "fraction_of_ramp_deficit": 0.0006406701997435024,
+          "mean_ms": 0.08168359375000003,
+          "p50_ms": 0.07250000000000047,
+          "p95_ms": 0.12899999999999978,
+          "max_ms": 0.5830000000000002
+        },
+        "prefill_bind_started_to_prefill_bind_finished": {
+          "lane_seconds": 7.657976999999999,
+          "fraction_of_ramp_deficit": 0.23462472642251161,
+          "mean_ms": 29.91397265625,
+          "p50_ms": 31.593999999999998,
+          "p95_ms": 48.19,
+          "max_ms": 50.009
+        },
+        "prefill_bind_finished_to_prefill_prepare_started": {
+          "lane_seconds": 0.01199900000000002,
+          "fraction_of_ramp_deficit": 0.0003676247777113619,
+          "mean_ms": 0.04687109375000008,
+          "p50_ms": 0.03999999999999924,
+          "p95_ms": 0.07100000000000162,
+          "max_ms": 0.13299999999999987
+        },
+        "prefill_prepare_started_to_prefill_prepare_finished": {
+          "lane_seconds": 0.0020509999999999604,
+          "fraction_of_ramp_deficit": 6.283843812700954e-05,
+          "mean_ms": 0.008011718749999844,
+          "p50_ms": 0.007000000000000062,
+          "p95_ms": 0.011999999999998557,
+          "max_ms": 0.023999999999996247
+        },
+        "prefill_prepare_finished_to_first_fire_submitted": {
+          "lane_seconds": 0.001072000000000046,
+          "fraction_of_ramp_deficit": 3.284388379919962e-05,
+          "mean_ms": 0.00418750000000018,
+          "p50_ms": 0.0030000000000030003,
+          "p95_ms": 0.007000000000000062,
+          "max_ms": 0.014000000000000123
+        },
+        "first_fire_submitted_to_first_fire_enqueued": {
+          "lane_seconds": 0.0013069999999999558,
+          "fraction_of_ramp_deficit": 4.0043802355924074e-05,
+          "mean_ms": 0.005105468749999827,
+          "p50_ms": 0.0029999999999960614,
+          "p95_ms": 0.01925000000000364,
+          "max_ms": 0.07099999999999988
+        },
+        "first_fire_enqueued_to_first_ready": {
+          "lane_seconds": 0.00012400000000000648,
+          "fraction_of_ramp_deficit": 3.7991059618477526e-06,
+          "mean_ms": 0.0004843750000000253,
+          "p50_ms": 0.0,
+          "p95_ms": 0.001000000000001,
+          "max_ms": 0.002000000000002
+        },
+        "first_ready_to_first_wave_dispatch": {
+          "lane_seconds": 20.221858999999995,
+          "fraction_of_ramp_deficit": 0.6195563313430693,
+          "mean_ms": 78.99163671874999,
+          "p50_ms": 78.378,
+          "p95_ms": 87.34475,
+          "max_ms": 94.479
+        },
+        "first_wave_dispatch_to_client_first_token": {
+          "lane_seconds": 2.659997322000002,
+          "fraction_of_ramp_deficit": 0.08149686842345755,
+          "mean_ms": 10.3906145390625,
+          "p50_ms": 10.760249500000006,
+          "p95_ms": 11.826472249999998,
+          "max_ms": 11.865274999999995
+        }
+      },
+      "binds": {
+        "prefill": {
+          "bind_us": {
+            "p50_us": 31594.0,
+            "p95_us": 48190.0,
+            "max_us": 50009.0
+          },
+          "program_compile_us": {
+            "p50_us": 1.0,
+            "p95_us": 3.0,
+            "max_us": 221.0
+          },
+          "bind_validate_us": {
+            "p50_us": 6.0,
+            "p95_us": 9.0,
+            "max_us": 29.0
+          },
+          "channel_register_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 9.0
+          },
+          "driver_bind_us": {
+            "p50_us": 31581.0,
+            "p95_us": 48176.5,
+            "max_us": 49997.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 3.0,
+            "p95_us": 4.0,
+            "max_us": 7.0
+          },
+          "cohort_span_ms": 61.672
+        },
+        "decode": {
+          "bind_us": {
+            "p50_us": 37464.0,
+            "p95_us": 47863.0,
+            "max_us": 49989.0
+          },
+          "program_compile_us": {
+            "p50_us": 1.0,
+            "p95_us": 2.0,
+            "max_us": 3.0
+          },
+          "bind_validate_us": {
+            "p50_us": 6.0,
+            "p95_us": 11.0,
+            "max_us": 22.0
+          },
+          "channel_register_us": {
+            "p50_us": 1.0,
+            "p95_us": 3.0,
+            "max_us": 4.0
+          },
+          "driver_bind_us": {
+            "p50_us": 37456.5,
+            "p95_us": 47848.5,
+            "max_us": 49973.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 2.0,
+            "p95_us": 2.0,
+            "max_us": 3.0
+          },
+          "cohort_span_ms": 89.86800000000001
+        }
+      },
+      "prepare": {
+        "prefill": {
+          "mean_ms": 0.008011718749999999,
+          "p50_ms": 0.007,
+          "p95_ms": 0.012,
+          "max_ms": 0.024
+        },
+        "decode": {
+          "mean_ms": 0.0011328125,
+          "p50_ms": 0.001,
+          "p95_ms": 0.002,
+          "max_ms": 0.004
+        },
+        "driver_settle_minus_first_token": {
+          "mean_ms": -0.20836489062499866,
+          "p50_ms": -0.21567049999999394,
+          "p95_ms": -0.09330324999999584,
+          "max_ms": -0.021637000000004902
+        }
+      },
+      "cohort_spans_ms": {
+        "campaign_start": 0.0,
+        "client_send": 2.764682,
+        "process_received": 6.424,
+        "process_task_started": 7.724000000000001,
+        "prewarm_admitted": 11.469999999999999,
+        "instantiate_started": 11.465000000000002,
+        "instantiated": 12.570000000000002,
+        "guest_main": 12.581,
+        "execution_admitted": 12.561,
+        "prefill_bind_started": 12.568999999999999,
+        "prefill_bind_finished": 61.672,
+        "prefill_prepare_started": 61.654,
+        "prefill_prepare_finished": 61.653000000000006,
+        "first_fire_submitted": 61.65,
+        "first_fire_enqueued": 61.580999999999996,
+        "first_ready": 61.58,
+        "first_wave_dispatch": 51.06099999999999,
+        "client_first_token": 55.156839
+      },
+      "register_bind_control": {
+        "count_in_ramp": 512,
+        "occupancy_p50_us": 154.5,
+        "occupancy_p95_us": 328.45,
+        "occupancy_total_ms": 93.65
+      },
+      "ramp_wave_summary": {
+        "count": 12,
+        "batch_p50": 30.0,
+        "batch_max": 256,
+        "deferred_total": 2251,
+        "missing_total": 0
+      },
+      "ramp_waves": [
+        {
+          "dispatch_started_us": 192312623721,
+          "batch_size": 27,
+          "tokens": 505,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 233,
+          "driver_submit_us": 1124,
+          "native_inflight_us": 5097
+        },
+        {
+          "dispatch_started_us": 192312623851,
+          "batch_size": 30,
+          "tokens": 498,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 226,
+          "driver_submit_us": 5399,
+          "native_inflight_us": 5302
+        },
+        {
+          "dispatch_started_us": 192312630236,
+          "batch_size": 32,
+          "tokens": 512,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 224,
+          "driver_submit_us": 5434,
+          "native_inflight_us": 5342
+        },
+        {
+          "dispatch_started_us": 192312635867,
+          "batch_size": 30,
+          "tokens": 494,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 222,
+          "driver_submit_us": 5342,
+          "native_inflight_us": 5244
+        },
+        {
+          "dispatch_started_us": 192312641348,
+          "batch_size": 30,
+          "tokens": 500,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 224,
+          "driver_submit_us": 5240,
+          "native_inflight_us": 5397
+        },
+        {
+          "dispatch_started_us": 192312646827,
+          "batch_size": 29,
+          "tokens": 499,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 224,
+          "driver_submit_us": 5205,
+          "native_inflight_us": 5373
+        },
+        {
+          "dispatch_started_us": 192312652321,
+          "batch_size": 30,
+          "tokens": 503,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 224,
+          "driver_submit_us": 5196,
+          "native_inflight_us": 5247
+        },
+        {
+          "dispatch_started_us": 192312657803,
+          "batch_size": 30,
+          "tokens": 504,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 224,
+          "driver_submit_us": 5162,
+          "native_inflight_us": 5288
+        },
+        {
+          "dispatch_started_us": 192312663136,
+          "batch_size": 29,
+          "tokens": 501,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 224,
+          "driver_submit_us": 5239,
+          "native_inflight_us": 5324
+        },
+        {
+          "dispatch_started_us": 192312668569,
+          "batch_size": 30,
+          "tokens": 502,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 224,
+          "driver_submit_us": 5270,
+          "native_inflight_us": 5322
+        },
+        {
+          "dispatch_started_us": 192312674782,
+          "batch_size": 256,
+          "tokens": 293,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 2,
+          "driver_submit_us": 5460,
+          "native_inflight_us": 4495
+        },
+        {
+          "dispatch_started_us": 192312679660,
+          "batch_size": 256,
+          "tokens": 256,
+          "active_pipelines": 256,
+          "missing_pipelines": 0,
+          "deferred_pipelines": 0,
+          "driver_submit_us": 1501,
+          "native_inflight_us": 6909
+        }
+      ]
+    }
+  ],
+  "medians": {
+    "ramp_end_ms": 147.990903,
+    "ramp_deficit_lane_seconds": 29.897247362,
+    "residual_fraction": 3.5811794555666173e-16,
+    "states_ranked": [
+      {
+        "state": "first_ready_to_first_wave_dispatch",
+        "lane_seconds": 19.484830000000013,
+        "fraction_of_ramp_deficit": 0.649337404375054,
+        "mean_ms": 76.11261718749999,
+        "p50_ms": 76.21549999999999,
+        "p95_ms": 80.08825,
+        "max_ms": 83.79899999999999
+      },
+      {
+        "state": "prefill_bind_started_to_prefill_bind_finished",
+        "lane_seconds": 5.524296000000001,
+        "fraction_of_ramp_deficit": 0.18478735545601008,
+        "mean_ms": 21.579281249999998,
+        "p50_ms": 21.346,
+        "p95_ms": 39.267,
+        "max_ms": 41.224999999999994
+      },
+      {
+        "state": "first_wave_dispatch_to_client_first_token",
+        "lane_seconds": 2.6967525059999997,
+        "fraction_of_ramp_deficit": 0.09020069551378251,
+        "mean_ms": 10.534189476562497,
+        "p50_ms": 10.909958499999997,
+        "p95_ms": 11.881501000000009,
+        "max_ms": 11.92048200000001
+      },
+      {
+        "state": "client_send_to_process_received",
+        "lane_seconds": 0.679422036,
+        "fraction_of_ramp_deficit": 0.022174291905173987,
+        "mean_ms": 2.6539923281249997,
+        "p50_ms": 2.4971324999999998,
+        "p95_ms": 3.941795999999999,
+        "max_ms": 4.0013879999999995
+      },
+      {
+        "state": "instantiate_started_to_instantiated",
+        "lane_seconds": 0.5252499999999999,
+        "fraction_of_ramp_deficit": 0.017568507014716114,
+        "mean_ms": 2.0517578125,
+        "p50_ms": 1.5250000000000001,
+        "p95_ms": 5.105,
+        "max_ms": 7.7989999999999995
+      },
+      {
+        "state": "campaign_start_to_client_send",
+        "lane_seconds": 0.45999500500000007,
+        "fraction_of_ramp_deficit": 0.014962739981814346,
+        "mean_ms": 1.79685548828125,
+        "p50_ms": 1.7965544999999998,
+        "p95_ms": 3.00293475,
+        "max_ms": 3.114224
+      },
+      {
+        "state": "process_task_started_to_prewarm_admitted",
+        "lane_seconds": 0.27747000000000016,
+        "fraction_of_ramp_deficit": 0.008627034328524472,
+        "mean_ms": 1.0838671874999999,
+        "p50_ms": 0.0004999999999996327,
+        "p95_ms": 3.6882499999999996,
+        "max_ms": 6.479
+      },
+      {
+        "state": "process_received_to_process_task_started",
+        "lane_seconds": 0.09919999999999995,
+        "fraction_of_ramp_deficit": 0.0033330938145779945,
+        "mean_ms": 0.3875,
+        "p50_ms": 0.3055000000000002,
+        "p95_ms": 1.2412499999999997,
+        "max_ms": 2.4000000000000004
+      },
+      {
+        "state": "execution_admitted_to_prefill_bind_started",
+        "lane_seconds": 0.023116000000000005,
+        "fraction_of_ramp_deficit": 0.0007731815481240893,
+        "mean_ms": 0.090296875,
+        "p50_ms": 0.0899999999999998,
+        "p95_ms": 0.12899999999999978,
+        "max_ms": 0.29200000000000015
+      },
+      {
+        "state": "guest_main_to_execution_admitted",
+        "lane_seconds": 0.01933799999999999,
+        "fraction_of_ramp_deficit": 0.0006497647955231881,
+        "mean_ms": 0.07553906249999996,
+        "p50_ms": 0.06700000000000066,
+        "p95_ms": 0.14400000000000002,
+        "max_ms": 0.327
+      },
+      {
+        "state": "prefill_bind_finished_to_prefill_prepare_started",
+        "lane_seconds": 0.01199900000000002,
+        "fraction_of_ramp_deficit": 0.0003760894278772914,
+        "mean_ms": 0.04687109375000008,
+        "p50_ms": 0.03699999999999537,
+        "p95_ms": 0.08299999999999974,
+        "max_ms": 0.13299999999999987
+      },
+      {
+        "state": "instantiated_to_guest_main",
+        "lane_seconds": 0.003438999999999995,
+        "fraction_of_ramp_deficit": 0.0001150273119916395,
+        "mean_ms": 0.013433593749999981,
+        "p50_ms": 0.009000000000000327,
+        "p95_ms": 0.037000000000000574,
+        "max_ms": 0.08100000000000035
+      },
+      {
+        "state": "prewarm_admitted_to_instantiate_started",
+        "lane_seconds": 0.002581000000000002,
+        "fraction_of_ramp_deficit": 8.672266714475905e-05,
+        "mean_ms": 0.010082031250000009,
+        "p50_ms": 0.007000000000000062,
+        "p95_ms": 0.028000000000000247,
+        "max_ms": 0.16100000000000056
+      },
+      {
+        "state": "prefill_prepare_started_to_prefill_prepare_finished",
+        "lane_seconds": 0.0020509999999999604,
+        "fraction_of_ramp_deficit": 6.387438599077266e-05,
+        "mean_ms": 0.008011718749999844,
+        "p50_ms": 0.007000000000000062,
+        "p95_ms": 0.012000000000001593,
+        "max_ms": 0.023999999999996247
+      },
+      {
+        "state": "first_fire_submitted_to_first_fire_enqueued",
+        "lane_seconds": 0.0014100000000000232,
+        "fraction_of_ramp_deficit": 4.7161532395526195e-05,
+        "mean_ms": 0.005507812500000091,
+        "p50_ms": 0.002000000000002,
+        "p95_ms": 0.028250000000000497,
+        "max_ms": 0.04300000000000137
+      },
+      {
+        "state": "prefill_prepare_finished_to_first_fire_submitted",
+        "lane_seconds": 0.001072000000000046,
+        "fraction_of_ramp_deficit": 3.551563702906084e-05,
+        "mean_ms": 0.00418750000000018,
+        "p50_ms": 0.0030000000000030003,
+        "p95_ms": 0.008250000000000444,
+        "max_ms": 0.028000000000000247
+      },
+      {
+        "state": "first_fire_enqueued_to_first_ready",
+        "lane_seconds": 0.00011400000000002446,
+        "fraction_of_ramp_deficit": 3.7991059618477526e-06,
+        "mean_ms": 0.00044531250000009553,
+        "p50_ms": 0.0,
+        "p95_ms": 0.001000000000001,
+        "max_ms": 0.0020000000000002655
+      }
+    ],
+    "binds": {
+      "prefill": {
+        "stages": {
+          "bind_us": {
+            "p50_us": 21346.0,
+            "p95_us": 39267.0,
+            "max_us": 41225.0
+          },
+          "program_compile_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 210.0
+          },
+          "bind_validate_us": {
+            "p50_us": 7.0,
+            "p95_us": 9.25,
+            "max_us": 24.0
+          },
+          "channel_register_us": {
+            "p50_us": 2.0,
+            "p95_us": 3.0,
+            "max_us": 6.0
+          },
+          "driver_bind_us": {
+            "p50_us": 21332.0,
+            "p95_us": 39251.5,
+            "max_us": 41211.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 3.0,
+            "p95_us": 4.0,
+            "max_us": 7.0
+          }
+        },
+        "cohort_span_ms": 54.903
+      },
+      "decode": {
+        "stages": {
+          "bind_us": {
+            "p50_us": 34957.5,
+            "p95_us": 40727.0,
+            "max_us": 41028.0
+          },
+          "program_compile_us": {
+            "p50_us": 1.0,
+            "p95_us": 2.0,
+            "max_us": 5.0
+          },
+          "bind_validate_us": {
+            "p50_us": 5.0,
+            "p95_us": 11.0,
+            "max_us": 23.0
+          },
+          "channel_register_us": {
+            "p50_us": 1.0,
+            "p95_us": 3.0,
+            "max_us": 4.0
+          },
+          "driver_bind_us": {
+            "p50_us": 34948.5,
+            "p95_us": 40713.75,
+            "max_us": 41011.0
+          },
+          "bind_finalize_us": {
+            "p50_us": 2.0,
+            "p95_us": 2.0,
+            "max_us": 4.0
+          }
+        },
+        "cohort_span_ms": 81.169
+      }
+    },
+    "prepare": {
+      "prefill": {
+        "mean_ms": 0.008011718749999999,
+        "p50_ms": 0.007,
+        "p95_ms": 0.012,
+        "max_ms": 0.024
+      },
+      "decode": {
+        "mean_ms": 0.0012148437499999998,
+        "p50_ms": 0.001,
+        "p95_ms": 0.003,
+        "max_ms": 0.005
+      }
+    },
+    "register_bind_control": {
+      "count_in_ramp": 512,
+      "occupancy_p50_us": 153.5,
+      "occupancy_p95_us": 213.0,
+      "occupancy_total_ms": 82.694
+    },
+    "ramp_waves": {
+      "count": 12,
+      "batch_p50": 35.5,
+      "batch_max": 256,
+      "deferred_total": 2190,
+      "missing_total": 0
+    }
+  },
+  "verdict": "RAMP_DOMINATED_BY_FLEET_ASSEMBLY_AND_READY_TO_DISPATCH_NOT_KV_PREP"
+}
