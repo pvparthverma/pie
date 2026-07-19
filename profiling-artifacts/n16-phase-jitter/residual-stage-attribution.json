@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "scope": "analysis of existing artifacts only",
+  "trace_caveat": "U5 full fire timing perturbed whole throughput by -3.40%, so its stage magnitudes are conditional despite exact internal reconciliation.",
+  "classification": {
+    "prior_fire_in_flight": "the prior logical fire had not settled",
+    "guest_after_settle": "the prior fire settled but the successor had not submitted",
+    "submit_to_enqueue": "submitted but not scheduler-enqueued",
+    "prepare_admission": "enqueued but preparation had not started",
+    "prepare_execution": "preparation was executing",
+    "result_publication": "preparation finished but readiness was not published",
+    "policy_ready_missing": "the quorum's named missing record had wave_ready > 0",
+    "composer_deferred": "reported deferred, not missing"
+  },
+  "arms": {
+    "A": {
+      "wave_count": 75,
+      "active_processes": 256,
+      "wave_geometry": {
+        "mean_batch_size": 254.54666666666665,
+        "median_batch_size": 255,
+        "full_width_share": 0.44,
+        "wave_frequency_hz": 160.73013994879858,
+        "effective_period_us": 6221.608469441731,
+        "exact_lane_rate": 40913.32135683351
+      },
+      "all_n5": {
+        "missing": 0,
+        "deferred": 109,
+        "counts": {
+          "composer_deferred": 109
+        },
+        "missing_shares": {}
+      },
+      "burst_missing_ge_32": {
+        "wave_count": 0,
+        "missing": 0,
+        "deferred": 0,
+        "counts": {},
+        "missing_shares": {}
+      },
+      "policy_ready_missing_age_us": null,
+      "composer_deferred_age_us": {
+        "p50": 4933.0,
+        "p90": 6183.6,
+        "p99": 6632.360000000001,
+        "max": 6760.0,
+        "mean": 4729.816513761468
+      },
+      "reconciliation": {
+        "absent_equals_missing_plus_deferred": true,
+        "missing_stage_residual": 0
+      },
+      "wave_csv": "profiling-artifacts/n16-phase-jitter/derived/A-full.n5-missing-stage-attribution.csv"
+    },
+    "U5": {
+      "wave_count": 74,
+      "active_processes": 256,
+      "wave_geometry": {
+        "mean_batch_size": 219.36486486486487,
+        "median_batch_size": 256.0,
+        "full_width_share": 0.7702702702702703,
+        "wave_frequency_hz": 150.05659331730763,
+        "effective_period_us": 6664.152356740591,
+        "exact_lane_rate": 32917.14431513317
+      },
+      "all_n5": {
+        "missing": 1662,
+        "deferred": 1049,
+        "counts": {
+          "composer_deferred": 1049,
+          "prepare_admission": 781,
+          "policy_ready_missing": 331,
+          "submit_to_enqueue": 29,
+          "result_publication": 104,
+          "prior_fire_in_flight": 166,
+          "prepare_execution": 5,
+          "guest_after_settle": 246
+        },
+        "missing_shares": {
+          "prepare_admission": 0.46991576413959085,
+          "policy_ready_missing": 0.19915764139590855,
+          "submit_to_enqueue": 0.017448856799037304,
+          "result_publication": 0.06257521058965103,
+          "prior_fire_in_flight": 0.09987966305655836,
+          "prepare_execution": 0.0030084235860409147,
+          "guest_after_settle": 0.148014440433213
+        }
+      },
+      "burst_missing_ge_32": {
+        "wave_count": 11,
+        "missing": 1619,
+        "deferred": 573,
+        "counts": {
+          "prepare_admission": 780,
+          "policy_ready_missing": 314,
+          "submit_to_enqueue": 22,
+          "composer_deferred": 573,
+          "result_publication": 90,
+          "prior_fire_in_flight": 162,
+          "prepare_execution": 5,
+          "guest_after_settle": 246
+        },
+        "missing_shares": {
+          "prepare_admission": 0.4817788758492897,
+          "policy_ready_missing": 0.19394688079061148,
+          "submit_to_enqueue": 0.013588634959851761,
+          "result_publication": 0.055589870290302656,
+          "prior_fire_in_flight": 0.10006176652254478,
+          "prepare_execution": 0.0030883261272390363,
+          "guest_after_settle": 0.1519456454601606
+        }
+      },
+      "policy_ready_missing_age_us": {
+        "p50": 5976.0,
+        "p90": 16716.0,
+        "p99": 16768.5,
+        "max": 17051.0,
+        "mean": 7879.703927492447
+      },
+      "composer_deferred_age_us": {
+        "p50": 5807.0,
+        "p90": 17791.0,
+        "p99": 20942.52,
+        "max": 23223.0,
+        "mean": 7489.969494756911
+      },
+      "reconciliation": {
+        "absent_equals_missing_plus_deferred": true,
+        "missing_stage_residual": 0
+      },
+      "wave_csv": "profiling-artifacts/n16-phase-jitter/derived/U5-full.n5-missing-stage-attribution.csv"
+    }
+  },
+  "conditional_wave_rate_decomposition": {
+    "A_lane_rate": 40913.32135683351,
+    "U5_lane_rate": 32917.14431513317,
+    "delta": -7996.177041700343,
+    "delta_fraction": -0.19544189463280492,
+    "descriptive_shapley_density_effect": -5467.018626198793,
+    "descriptive_shapley_frequency_effect": -2529.158415501548
+  },
+  "n16b_n10_gap": {
+    "A_steady_tok_per_s": 40819.89599531827,
+    "J0_steady_tok_per_s": 34818.416023450794,
+    "steady_gap_tok_per_s": 6001.479971867477,
+    "J1500_steady_tok_per_s": 36209.799359218545,
+    "J1500_recovered_tok_per_s": 1391.3833357677504,
+    "J1500_fraction_of_steady_gap": 0.23184003650599447,
+    "A_whole_tok_per_s": 28768.177043941192,
+    "J0_whole_tok_per_s": 27575.626347193764,
+    "whole_gap_tok_per_s": 1192.5506967474284,
+    "J1500_whole_tok_per_s": 27786.56248813199,
+    "J1500_fraction_of_whole_gap": 0.17687813315906337
+  },
+  "sources": {
+    "full_timing": "profiling-artifacts/n16-phase-jitter/arms/full",
+    "n10_repeat_report": "profiling-artifacts/n16b-wake-jitter/repeat-report.json"
+  }
+}
