@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "reason": "Refined one-shot isolated the signal: R2 lean deferred commit gained 8.76% steady and removed missing/deferred, while R3 eager lean added -0.23% steady.",
+  "order": [
+    "R3-r2",
+    "R2-r2",
+    "R1-r2",
+    "R0-r2",
+    "R0-r3",
+    "R1-r3",
+    "R2-r3",
+    "R3-r3"
+  ],
+  "primary": [
+    "median R2-R1 delta isolates lean commit metadata/global collection",
+    "median R3-R2 delta isolates deferred executor/second lock after commit is lean",
+    "missing/deferred/demotions",
+    "output identity and GPU wave timing"
+  ]
+}
