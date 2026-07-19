@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "round": "B3 settle-path de-blocking bundle",
+  "written_before_any_b3_measurement_arm": true,
+  "date": "2026-07-18",
+  "provenance": {
+    "source_commit": "97b52d98",
+    "baseline_code_commit": "de54822a",
+    "b2_code_commit": "5a65430e",
+    "b3_implementation_commit": null,
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "b2_engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+    "b3_engine_sha256": null,
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "changes": {
+    "real_await_finalize": "Pop settled pipeline FIFO entries under the Accessor borrow, finalize outside it with real awaits, then re-enter only for ctx-bound completion.",
+    "kv_executor_chunk": "At most 32 queued jobs execute per KvStore mutex acquisition; responses are sent after unlock before the next chunk."
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "prewarm_width": 64,
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "compact_ledger": true,
+    "expected_output_sha256_prefix": "66fdcecbbed100f1"
+  },
+  "gate_protocol": {
+    "comparison": "interleaved runs, compare medians",
+    "accepted": "absolute delta <= 1.5%",
+    "conditional": "1.5% < absolute delta <= 3%",
+    "void": "absolute delta > 3%"
+  },
+  "landing_matrix": {
+    "repetitions_per_arm": 3,
+    "order": [
+      "A-r1",
+      "B-r1",
+      "C-r1",
+      "D-r1",
+      "A-r2",
+      "B-r2",
+      "C-r2",
+      "D-r2",
+      "A-r3",
+      "B-r3",
+      "C-r3",
+      "D-r3"
+    ],
+    "arms": {
+      "A": "preserved pre-B1 baseline, workers16",
+      "B": "preserved B2, workers16",
+      "C": "B3, workers16",
+      "D": "B3, host-derived worker default"
+    }
+  },
+  "predictions": {
+    "P1": "C median whole throughput >= A median whole throughput",
+    "P2": "C median N5 steady throughput >= A median N5 steady throughput - 3%",
+    "P3": "C device first-full <= 220 ms in 3/3 runs",
+    "P4": "C median missing/wave <= A median missing/wave + 0.5 and C median demotions <= 1.5x A median demotions",
+    "P5": "Report D versus C; recommend host-derived as default only if D whole > C whole and battery is no worse, subject to operator confirmation",
+    "P6": "No verdict: report one same-day vLLM run and C/D whole throughput versus 33,273 tok/s"
+  },
+  "embedded_diagnostic": {
+    "run_regardless_of_p_outcomes": true,
+    "arms": [
+      "one extra B run",
+      "one extra C run"
+    ],
+    "sampler_interval_ms": 5,
+    "classification": [
+      "on-CPU",
+      "idle-park",
+      "block_on-drain",
+      "kv-mutex-wait",
+      "other-block"
+    ],
+    "matched_n5_wave_series": true,
+    "report": "mean and burst-window block_on-drain worker counts in B versus C"
+  },
+  "stop_rule": "If P1 or P2 fails, stop after reporting the sampler anatomy; no tuning and no second increment."
+}
