@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV/fire redesign M2 cursor consolidation",
+  "status": "PREREGISTERED",
+  "predecessor": {
+    "commit": "37e30171",
+    "engine_sha256": "ef44c707e425ac7e201ef0a84c27a160ff8f0a0513a7a55840f6617a63c884ee"
+  },
+  "change": [
+    "seed ForwardPass.committed_tokens once from the working-set visible extent at bind",
+    "delete the per-fire visible-token extent lock read",
+    "delete KvLifecycle submitted_cursor and advance_token_bound triple-max",
+    "preserve prefix/offload adoption cursor adjustment"
+  ],
+  "unchanged": [
+    "pending overlay and two-phase commit",
+    "KV prepare/finalize placement",
+    "scheduler preparation worker",
+    "GPU launch geometry"
+  ],
+  "predictions": {
+    "serial_oracle": "256/256 B4-equivalent token hashes against M1 predecessor",
+    "shape": "No new demotions or steady missing",
+    "throughput": "Neutral within the rig-noise band; the removed lock read measured near zero in U5"
+  }
+}
