@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N19 cumulative KvStore ablation",
+  "shape": {
+    "requests": 256,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "max_in_flight": 2,
+    "workers": 16,
+    "max_forward_requests": 256,
+    "warmup": 2
+  },
+  "arms": [
+    {
+      "level": 0,
+      "name": "default",
+      "disabled": []
+    },
+    {
+      "level": 1,
+      "name": "no-commit-metadata",
+      "disabled": [
+        "token-slot hash generation",
+        "page hash generation",
+        "existing page hash reads"
+      ],
+      "preserved": [
+        "real page classification/allocation",
+        "projection",
+        "translation and version",
+        "copy plan",
+        "pending overlay",
+        "deferred finalization",
+        "GPU geometry"
+      ]
+    },
+    {
+      "level": 2,
+      "name": "eager-finalize",
+      "disabled": [
+        "all level-1 metadata",
+        "deferred KvStoreExecutor finalization",
+        "second scheduler-tag mutex acquisition"
+      ],
+      "preserved": [
+        "real page classification/allocation",
+        "projection",
+        "translation and version",
+        "copy plan",
+        "commit work, executed inside preparation",
+        "GPU geometry"
+      ]
+    },
+    {
+      "level": 3,
+      "name": "synthetic-kv",
+      "disabled": [
+        "entire host KvStore preparation and finalization path"
+      ],
+      "preserved": [
+        "translation length",
+        "last-page length",
+        "distinct collision-free scattered pages at c0/256"
+      ],
+      "contaminated": [
+        "translation version",
+        "copy plan",
+        "KV contents",
+        "GPU timing"
+      ]
+    }
+  ],
+  "order": [
+    "L0-r1",
+    "L1-r1",
+    "L2-r1",
+    "L3-r1"
+  ],
+  "predictions": {
+    "L1": "less than 3% steady change",
+    "L2": "at least 8% steady gain and at least half the default missing if deferred finalization is the principal cause",
+    "L3": "large gain and zero missing, treated only as an upper bound"
+  },
+  "metrics": [
+    "whole and N5 steady",
+    "missing/deferred/demotions",
+    "first-full",
+    "N5 wave width and period",
+    "full-width driver-submit and native-inflight timing",
+    "request-0 output SHA"
+  ],
+  "interpretation": "Incremental deltas L1-L0 and L2-L1 preserve the real GPU launch geometry. L3-L2 does not."
+}
