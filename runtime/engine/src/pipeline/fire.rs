@@ -724,19 +724,29 @@ pub async fn submit_pass<C: FireContext>(
         req.rs_slot_ids = rs_slot_ids;
         req.rs_slot_flags = rs_slot_flags;
 
-        // Monotonic containment bound only. It never rolls back or claims
-        // actual token extent; device-carried len remains the append truth.
-        let committed_floor = match crate::store::registry::with_kv_lock(
-            &stores.kv,
-            "host-other",
-            |kv| kv.visible_token_len(ws.id, ws.page_size),
-        ) {
-            Ok(floor) => floor,
-            Err(error) => {
-                abort_rs_transactions(&stores, rstxns);
-                return Ok(Err(format!("pipeline: KV visible token extent: {error}")));
-            }
-        };
+        // Advisory containment bound: discard, abort, and empty-metadata
+        // commits can move it backward; device-carried len remains append truth.
+        // U5 experiment: publication is exact but same-WS mutation ordering is
+        // knowingly incomplete; this path is not production-ratified.
+        let committed_floor = ws.visible_token_bound();
+        #[cfg(debug_assertions)]
+        {
+            let locked = match crate::store::registry::with_kv_lock(
+                &stores.kv,
+                "host-other",
+                |kv| kv.visible_token_len(ws.id, ws.page_size),
+            ) {
+                Ok(locked) => locked,
+                Err(error) => {
+                    abort_rs_transactions(&stores, rstxns);
+                    return Ok(Err(format!("pipeline: KV visible token extent: {error}")));
+                }
+            };
+            assert_eq!(
+                committed_floor, locked,
+                "published visible-token bound diverged from KvStore"
+            );
+        }
         let token_bound_start = match ws.advance_token_bound(
             u64::from(committed_tokens),
             committed_floor,

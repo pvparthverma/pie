@@ -36,6 +36,8 @@ use smallvec::{SmallVec, smallvec};
 use super::hash::{self, Hash256};
 use crate::store::genmap::{GenKey, GenMap};
 use crate::store::pool::PoolId;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Marker for WorkingSet ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,6 +48,47 @@ pub enum NodeMarker {}
 
 pub type WorkingSetId = GenKey<WsMarker>;
 pub type NodeId = GenKey<NodeMarker>;
+
+#[derive(Debug)]
+pub struct VisibleTokenBound {
+    value: AtomicU64,
+    page_size: AtomicU32,
+}
+
+impl VisibleTokenBound {
+    fn new() -> Self {
+        Self {
+            value: AtomicU64::new(0),
+            page_size: AtomicU32::new(0),
+        }
+    }
+
+    pub fn load(&self) -> u64 {
+        self.value.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn bind_page_size(&self, page_size: u32) {
+        let previous = self
+            .page_size
+            .compare_exchange(0, page_size, Ordering::AcqRel, Ordering::Acquire)
+            .unwrap_or_else(|previous| previous);
+        assert!(
+            previous == 0 || previous == page_size,
+            "working-set page size changed from {previous} to {page_size}"
+        );
+    }
+
+    pub(crate) fn page_size(&self) -> Option<u32> {
+        match self.page_size.load(Ordering::Acquire) {
+            0 => None,
+            page_size => Some(page_size),
+        }
+    }
+
+    pub(crate) fn publish(&self, value: u64) {
+        self.value.store(value, Ordering::Release);
+    }
+}
 
 /// A stable pool offset. Never renumbered while live; the kernel address is
 /// `kv_pool_base + id * kv_page_bytes`.
@@ -123,6 +166,7 @@ struct KvTrieNode {
 
 /// Registry entry for one WorkingSet.
 struct WorkingSetEntry {
+    visible_token_bound: Arc<VisibleTokenBound>,
     terminal: Option<NodeId>,
     /// Logical extent including pending (reserved, unpublished) space.
     page_len: u64,
@@ -219,6 +263,7 @@ impl KvPageTable {
 
     pub fn create_working_set(&mut self) -> WorkingSetId {
         self.working_sets.insert(WorkingSetEntry {
+            visible_token_bound: Arc::new(VisibleTokenBound::new()),
             terminal: None,
             page_len: 0,
             mapped_len: 0,
@@ -237,6 +282,7 @@ impl KvPageTable {
             entry.chain_state,
         );
         Ok(self.working_sets.insert(WorkingSetEntry {
+            visible_token_bound: Arc::new(VisibleTokenBound::new()),
             terminal,
             page_len,
             mapped_len,
@@ -270,6 +316,7 @@ impl KvPageTable {
             Some(self.boundary_terminal(&segs, range.end))
         };
         Ok(self.working_sets.insert(WorkingSetEntry {
+            visible_token_bound: Arc::new(VisibleTokenBound::new()),
             terminal: child_terminal,
             page_len: len,
             mapped_len: len,
@@ -277,6 +324,13 @@ impl KvPageTable {
             // inherit on a full-range slice, recompute otherwise.
             chain_state: None,
         }))
+    }
+
+    pub fn visible_token_bound(
+        &self,
+        ws: WorkingSetId,
+    ) -> Result<Arc<VisibleTokenBound>, KvTableError> {
+        Ok(Arc::clone(&self.entry(ws)?.visible_token_bound))
     }
 
     /// Purely logical reservation: extends the index space, allocates nothing.
