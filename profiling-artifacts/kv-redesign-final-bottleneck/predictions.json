@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "Reviewed-final remaining bottleneck",
+  "status": "PREREGISTERED",
+  "engine_sha256": "946ad96e8d026dd2da08000ff15eab602bc296abadfb1d99b7023ef7e5606ab0",
+  "shape": {
+    "requests": 256,
+    "max_tokens": 128,
+    "warmup": 2,
+    "workers": 16
+  },
+  "perturbation_gate": "One report-arrivals control versus report-arrivals plus PIE_FIRE_TIMING; whole throughput within 1.5%.",
+  "predictions": {
+    "laggards": "N5 missing = 0 and demotions = 0 in 3/3.",
+    "ramp": "First-full remains about 150 ms and edge loss dominates whole-versus-steady.",
+    "steady": "Full-width waves remain dense; residual is wave-period/driver/GPU cost rather than scheduler underfill."
+  }
+}
