@@ -1,0 +1,58 @@
+{
+  "schema": 1,
+  "round": "B5.1 exact visible-token publication",
+  "date": "2026-07-19",
+  "verdict": "STOP",
+  "reason": "A live WorkingSetId can be mutated by discard/fork/slice after submit returns but before that submit's deferred preparation or finalization. Exact AtomicU64 publication does not establish the missing same-WS ordering.",
+  "decisive_races": [
+    {
+      "mechanism": "fork after in-place classification",
+      "sequence": [
+        "submit prepares/classifies a target InPlace and returns after queue admission",
+        "fork clones the parent's current terminal into a child",
+        "the older fire commits in place against the now-shared owner"
+      ],
+      "effect": "The child observes a mutation intended for the parent, while publishing only the parent's cell leaves the child's cell stale.",
+      "prepare": "runtime/engine/src/store/kv.rs:545-628",
+      "fork": "runtime/engine/src/store/kv/page_table.rs:231-244",
+      "commit": "runtime/engine/src/store/kv.rs:658-666"
+    },
+    {
+      "mechanism": "discard after bound read",
+      "sequence": [
+        "submit reads the visible extent and queues deferred KV preparation",
+        "discard shrinks mapped_len/page_len on the same ID",
+        "deferred preparation continues from the pre-discard cursor"
+      ],
+      "effect": "The submit-side Acquire load can be exact at its instant yet stale for the later deferred mutation.",
+      "submit": "runtime/engine/src/pipeline/fire.rs:729-744,955-1085",
+      "discard": "runtime/engine/src/store/kv/page_table.rs:1203-1274"
+    }
+  ],
+  "ordering_gap": {
+    "host_operations": "discard/fork/slice accept a Pipeline argument named _on and do not inspect, claim, or drain it.",
+    "host_source": "runtime/engine/src/inferlet/host/kv_working_set.rs:76-152",
+    "finalizer_gate": "The per-pipeline finalizer mutex serializes FIFO pop-through-finalize only; submit does not retain it through deferred preparation.",
+    "scope_rule": "Pipeline scope rejects another pipeline's submit/copy but does not serialize discard/fork/slice."
+  },
+  "non_racing_paths": {
+    "copy_into": "Claims pipeline scope and enters the pipeline FIFO.",
+    "drop_release": "KvFireLease postpones actual release until fires retire.",
+    "suspend_restore": "Freeze/drain ordering is present and only backing residency changes.",
+    "explicit_teardown": "Pipeline and forward teardown drain their FIFO."
+  },
+  "required_precondition": "Before exact publication can replace the locked read, same-WS discard/fork/slice must be ordered with submitted/deferred fires, or deferred preparation must validate a per-WS mutation epoch/gate.",
+  "actions_not_taken": [
+    "No B5.1 predictions were committed.",
+    "No production code was changed.",
+    "No validation build was created.",
+    "No smoke, matrix, or sampler run was started."
+  ],
+  "base": {
+    "branch_tip": "9f5df306",
+    "b4_implementation_commits": [
+      "ae3292d6",
+      "5bc4500b"
+    ]
+  }
+}
