@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N17 preparation delay source profiling",
+  "scope": "measurement only on sound B4; no source changes",
+  "arms": [
+    "control: compact PIE_LEDGER_TIMING",
+    "profile: PIE_FIRE_TIMING + PIE_KV_LOCK_TRACE at 250 us"
+  ],
+  "gate": {
+    "accepted": "absolute whole-throughput delta <= 1.5%",
+    "conditional": "absolute delta > 1.5% and <= 3%",
+    "void_magnitude": "absolute delta > 3%; structural identities and internally reconciled overlap remain conditional"
+  },
+  "questions": [
+    "During enqueue-to-prepare-start delay, what fraction of wall time is the single prepare worker executing another preparation?",
+    "What share of >=500 us preparation intervals overlaps a recorded KV mutex wait or hold?",
+    "Are long preparation services concentrated in rare outliers?",
+    "Do long KV waits/holds overlap missing>=32 burst formation windows?"
+  ],
+  "predictions": {
+    "worker_backlog": "For delays >=10 ms, median prepare-worker busy fraction is >=80%.",
+    "kv_lock": "At least 60% of >=500 us preparation intervals overlap a recorded KV lock wait/hold explaining at least half of their duration.",
+    "service_concentration": "Fewer than 1% of preparations consume at least 50% of total preparation service time.",
+    "burst_overlap": "At least half of missing>=32 burst windows overlap a >=500 us preparation lock wait."
+  },
+  "fixed_shape": {
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "max_in_flight": 2,
+    "workers": 16,
+    "warmup": 2,
+    "max_forward_requests": 256
+  },
+  "outputs": [
+    "full fire timing NDJSON",
+    "KV lock trace CSV and metadata",
+    "per-preparation delay attribution CSV",
+    "per-wave burst overlap CSV",
+    "machine report"
+  ]
+}
