@@ -23,7 +23,7 @@
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use super::page_table::{VisibleTokenBound, WorkingSetId};
+use super::page_table::WorkingSetId;
 use crate::driver::DriverId;
 
 /// Auto-retained prefix-cache root cap (`PIE_KV_CACHE_ROOTS_MAX`, default
@@ -58,7 +58,6 @@ struct KvLifecycle {
     driver: DriverId,
     id: WorkingSetId,
     cache_roots_max: usize,
-    visible_token_bound: Arc<VisibleTokenBound>,
     pipeline_scope: Mutex<Option<crate::store::PipelineScope>>,
     submitted_cursor: Mutex<SubmittedCursor>,
 }
@@ -161,12 +160,6 @@ impl KvWorkingSet {
     /// fallback need not read the environment at drop time.
     pub fn new(model: usize, driver: DriverId, id: WorkingSetId, page_size: u32) -> Self {
         let cache_roots_max = cache_roots_max();
-        let stores = crate::store::registry::get(model, driver as usize);
-        let visible_token_bound =
-            crate::store::registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
-                kv.attach_visible_token_bound(id, page_size)
-            })
-            .expect("new working set has a visible-bound cell");
         KvWorkingSet {
             model,
             driver,
@@ -180,7 +173,6 @@ impl KvWorkingSet {
                 driver,
                 id,
                 cache_roots_max,
-                visible_token_bound,
                 pipeline_scope: Mutex::new(None),
                 submitted_cursor: Mutex::new(SubmittedCursor::default()),
             }),
@@ -209,10 +201,6 @@ impl KvWorkingSet {
 
     pub fn fire_lease(&self) -> Result<KvFireLease, &'static str> {
         KvLifecycle::acquire_fire_lease(&self.lifecycle)
-    }
-
-    pub fn visible_token_bound(&self) -> u64 {
-        self.lifecycle.visible_token_bound.load()
     }
 
     pub fn advance_token_bound(
@@ -433,39 +421,5 @@ mod tests {
         assert_eq!(ws.advance_token_bound(0, 0, 2).unwrap(), 4);
         assert_eq!(ws.advance_token_bound(0, 0, 3).unwrap(), 6);
         assert_eq!(ws.advance_token_bound(0, 0, 1).unwrap(), 9);
-    }
-
-    #[test]
-    fn published_visible_bound_tracks_discard_decrease_exactly() {
-        let model = fresh_model(2);
-        let stores = registry::get(model, 0);
-        let id = stores.kv.lock().unwrap().create_working_set();
-        let ws = KvWorkingSet::new(model, 0, id, 16);
-
-        {
-            let mut kv = stores.kv.lock().unwrap();
-            kv.reserve(id, 1).unwrap();
-            let prepared = kv.prepare_write(id, &[0]).unwrap();
-            let commit = PageCommit {
-                token_hashes: vec![Some([1; 32]); 16],
-                page_hash: None,
-            };
-            kv.track_pending_write(&prepared, std::slice::from_ref(&commit), Some(16));
-            assert_eq!(ws.visible_token_bound(), 16);
-            kv.commit(prepared, &[commit], 1).unwrap();
-            assert_eq!(ws.visible_token_bound(), 16);
-
-            kv.discard(id, &[0..1], 2).unwrap();
-            assert_eq!(ws.visible_token_bound(), 0);
-
-            kv.reserve(id, 1).unwrap();
-            let prepared = kv.prepare_write(id, &[0]).unwrap();
-            let commit = PageCommit {
-                token_hashes: vec![Some([2; 32]); 16],
-                page_hash: None,
-            };
-            kv.track_pending_write(&prepared, std::slice::from_ref(&commit), Some(16));
-            assert_eq!(ws.visible_token_bound(), 16);
-        }
     }
 }

@@ -35,12 +35,11 @@ mod tests;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
-use std::sync::Arc;
 
 use hash::Hash256;
 use page_table::{
     HostKvSlotId, KvPageBacking, KvPageTable, KvTableError, NodeId, PhysicalKvPageId,
-    PublishedPage, TriePageLocation, VisibleTokenBound, WorkingSetId,
+    PublishedPage, TriePageLocation, WorkingSetId,
 };
 use write::{KvPreparedWrite, PageCommit, PreparedTarget};
 
@@ -270,31 +269,6 @@ impl KvStore {
         self.table.create_working_set()
     }
 
-    pub fn attach_visible_token_bound(
-        &self,
-        ws: WorkingSetId,
-        page_size: u32,
-    ) -> Result<Arc<VisibleTokenBound>, KvStoreError> {
-        let bound = self.table.visible_token_bound(ws)?;
-        bound.bind_page_size(page_size);
-        self.publish_visible_len(ws);
-        Ok(bound)
-    }
-
-    fn publish_visible_len(&self, ws: WorkingSetId) {
-        let bound = self
-            .table
-            .visible_token_bound(ws)
-            .expect("visible-bound publication requires a live working set");
-        let Some(page_size) = bound.page_size() else {
-            return;
-        };
-        let value = self
-            .visible_token_len(ws, page_size)
-            .expect("live working set has a visible token length");
-        bound.publish(value);
-    }
-
     pub fn fork(&mut self, ws: WorkingSetId) -> Result<WorkingSetId, KvStoreError> {
         Ok(self.table.fork(ws)?)
     }
@@ -353,7 +327,6 @@ impl KvStore {
         if removed > 0 {
             self.refresh_chain_after_surgery(ws, prefix_intact)?;
         }
-        self.publish_visible_len(ws);
         Ok(())
     }
 
@@ -411,9 +384,6 @@ impl KvStore {
     }
 
     fn release_working_set_now(&mut self, ws: WorkingSetId, epoch: u64) {
-        if let Ok(bound) = self.table.visible_token_bound(ws) {
-            bound.publish(0);
-        }
         let freed = self.table.release_working_set_backings(ws);
         self.recycle_backings(freed, epoch);
         self.flat.remove(&ws);
@@ -910,7 +880,6 @@ impl KvStore {
             "pending KV overlays must be registered in submit order"
         );
         entries.push_back(entry);
-        self.publish_visible_len(prepared.ws);
     }
 
     fn pending_target(&self, ws: WorkingSetId, index: u64) -> Option<PhysicalKvPageId> {
@@ -958,7 +927,6 @@ impl KvStore {
         }
         if entries.is_empty() {
             self.pending.remove(&ws);
-            self.publish_visible_len(ws);
             if let Some(release) = self.deferred_releases.remove(&ws) {
                 let epoch = self.current_epoch();
                 match release.cache_roots_max {
@@ -1147,7 +1115,6 @@ impl KvStore {
         let pages = self.table.adopt_path_prefix(ws, node, local)?;
         self.table.set_chain_state(ws, Some(*key))?;
         self.invalidate_flat(ws);
-        self.publish_visible_len(ws);
         Ok(Some(pages))
     }
 
