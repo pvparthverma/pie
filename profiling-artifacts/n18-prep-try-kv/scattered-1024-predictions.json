@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N18 wrapped scattered dummy KV at c0/1024",
+  "shape": {
+    "requests": 1024,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "max_in_flight": 2,
+    "workers": 16,
+    "max_forward_requests": 1024,
+    "warmup": 2
+  },
+  "mapping": {
+    "physical_page": "((process_slot * 20 + logical_page) * 8191 + 17) mod 10403",
+    "device_pool_pages": 10407,
+    "collision_free": false,
+    "reason": "1026 contexts times up to 11 pages exceeds the physical pool; modulo wrap is required."
+  },
+  "predictions": {
+    "completion": "May fail if the driver/model has a 512-request structural limit; report rather than tune.",
+    "wave_density": "If it completes, N5 missing remains zero and median width reaches the largest supported wave.",
+    "throughput": "Steady is at least the c0/512 scattered value of 49,367 tok/s."
+  },
+  "interpretation": "Incorrect-output, colliding-page scalability diagnostic only."
+}
