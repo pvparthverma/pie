@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "round": "B4 de-lock per-token submit path",
+  "written_before_any_b4_measurement_arm": true,
+  "date": "2026-07-18",
+  "provenance": {
+    "source_commit": "beaca774",
+    "b3_implementation_commit": "10fa306b",
+    "b4_implementation_commit": null,
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "b4_engine_sha256": null,
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "changes": {
+    "reclaim_fast_path": "Publish allocation-waiter, restore-waiter, and park-request counts atomically; idle contended, should_park, and on_blocks_freed take no inner lock.",
+    "scheduler_post": "Cache the scheduler handle at bind and replace the per-send mutex with an atomic active-sender shutdown barrier.",
+    "remaining_global_reads": "Cache Stores at bind, process-own compact timing claims, skip empty RS locking, and atomically bypass disabled encode offload.",
+    "dead_notification": "Remove the unobserved global fire_retired Notify publication."
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "engine_cap": 2,
+    "guest_producer_credits": 3,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "compact_ledger": true,
+    "expected_output_sha256_prefix": "66fdcecbbed100f1"
+  },
+  "gate_protocol": {
+    "comparison": "interleaved runs, compare medians",
+    "accepted": "absolute delta <= 1.5%",
+    "conditional": "1.5% < absolute delta <= 3%",
+    "void": "absolute delta > 3%"
+  },
+  "landing_matrix": {
+    "repetitions_per_arm": 3,
+    "order": [
+      "A-r1",
+      "C4-r1",
+      "A-r2",
+      "C4-r2",
+      "A-r3",
+      "C4-r3"
+    ],
+    "arms": {
+      "A": "preserved pre-B1 baseline, workers16",
+      "C4": "B4, workers16"
+    }
+  },
+  "predictions": {
+    "P1": "C4 median whole throughput >= A median whole throughput",
+    "P2": "C4 median N5 steady throughput >= A median N5 steady throughput - 3%",
+    "P3": "C4 device first-full <= 220 ms in 3/3 runs",
+    "P4": "C4 median missing/wave <= A median missing/wave + 0.5 and C4 deferred/wave <= A median deferred/wave + 2",
+    "P5": "Context only: report C4 whole throughput versus the 33,164-33,273 vLLM gate band"
+  },
+  "embedded_diagnostic": {
+    "run_regardless_of_p_outcomes": true,
+    "arm": "one B4 frame-pointer build run",
+    "sampler_interval_ms": 5,
+    "matched_n5_wave_series": true,
+    "if_primary_fails": "Report >=90% coverage of the new dominant N5 and missing>=32 burst-window other-block stacks; do not fix them."
+  },
+  "stop_rule": "If P1 or P2 fails, stop after the embedded diagnostic; no tuning."
+}
