@@ -1,0 +1,487 @@
+{
+  "schema": 1,
+  "round": "B3-post other-block stack attribution",
+  "existing_captures": {
+    "B": {
+      "thread_names": [
+        "tokio-rt-worker"
+      ],
+      "thread_count": 16,
+      "n5": {
+        "other_block_worker_time_ms": 5.252822999997818,
+        "coverage_share": 0.9027454380243887,
+        "reported_stack_count": 20,
+        "distinct_stack_count": 62,
+        "remainder_share": 0.09725456197561133,
+        "stacks": [
+          {
+            "rank": 1,
+            "worker_time_ms": 1.7036589999996181,
+            "share": 0.32433207819877535,
+            "cumulative_share": 0.32433207819877535,
+            "user_stack_raw": "syscall | _RNvMs5_NtNtCs99wcsbUnc1E_10pie_engine9scheduler6workerNtB5_15SchedulerHandle4send",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "syscall | <pie_engine[6a9dee89fdf3ea00]::scheduler::worker::SchedulerHandle>::send"
+          },
+          {
+            "rank": 2,
+            "worker_time_ms": 0.37594100000018216,
+            "share": 0.07156932567503956,
+            "cumulative_share": 0.39590140387381495,
+            "user_stack_raw": "__lll_lock_wait_private | _RINvMs2_NtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiberNtB6_15BlockingContext4withINtNtB8_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEINtNtCs13ARFDxRLcQ_4core6result6ResultIB2J_TIB2J_uNtNtCs72dgD6uzVEf_5alloc6string6StringEENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorEB4a_ENCINvMs3_B6_INtNtB1f_7context15StoreContextMutB1C_E13with_blockingB2I_NCINvB5l_8block_onB3k_NCNCINvMs_NtNtNtB8_9component4func4hostNtB6U_8HostFunc15func_wrap_asyncB1C_NCINvNtNtNtNtB1I_4host3pie8inferlet7forward22add_to_linker_instanceB1C_INtNtB6Y_8has_data7HasSelfB1C_EEs6_0TINtNtNtB6Y_9resources11host_static8ResourceNtNtNtB1K_8pipeline8instance11ForwardPassEIB9I_NtBas_8PipelineEEB3p_E00E0E0EB1K_ | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime[a09ac3ab9d8745e8]::runtime::fiber::BlockingContext>::with::<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::with_blocking<core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::block_on<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}::{closure#0}>::{closure#0}>::{closure#0}> | [unknown]"
+          },
+          {
+            "rank": 3,
+            "worker_time_ms": 0.3662320000005934,
+            "share": 0.06972098622031345,
+            "cumulative_share": 0.46562239009412837,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvMsn_NtCs72dgD6uzVEf_5alloc4syncINtB5_3ArcNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion23WorkItemCompletionStateE9drop_slowBM_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <alloc[51f302e5d3ae896d]::sync::Arc<pie_engine[6a9dee89fdf3ea00]::driver::completion::WorkItemCompletionState>>::drop_slow"
+          },
+          {
+            "rank": 4,
+            "worker_time_ms": 0.36379699999992,
+            "share": 0.06925742595935007,
+            "cumulative_share": 0.5348798160534785,
+            "user_stack_raw": "__memset_avx2_unaligned_erms",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | irqentry_exit | sysvec_reschedule_ipi | asm_sysvec_reschedule_ipi",
+            "user_stack_demangled": "__memset_avx2_unaligned_erms"
+          },
+          {
+            "rank": 5,
+            "worker_time_ms": 0.2749279999999885,
+            "share": 0.05233909461638108,
+            "cumulative_share": 0.5872189106698595,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvXso_NtCs72dgD6uzVEf_5alloc3vecINtB5_3VecNtNtCsjVNZEFFP5Ud_8pie_ptir6interp5ValueENtNtNtCs13ARFDxRLcQ_4core3ops4drop4Drop4dropBJ_ | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <alloc[51f302e5d3ae896d]::vec::Vec<pie_ptir[e82a1ed7e885a00b]::interp::Value> as core[c52aace61865522]::ops::drop::Drop>::drop | [unknown]"
+          },
+          {
+            "rank": 6,
+            "worker_time_ms": 0.2548489999994672,
+            "share": 0.04851657860917321,
+            "cumulative_share": 0.6357354892790328,
+            "user_stack_raw": "__lll_lock_wait_private | _RNCINvMsc_NtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrentINtNtNtBc_5store7context15StoreContextMutNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxE9wrap_callNCNCINvMs_NtNtBa_4func4hostNtB3a_8HostFunc20func_wrap_concurrentB1K_NCINvNtNtNtNtB1Q_4host3pie8inferlet7forward22add_to_linker_instanceB1K_INtNtBa_8has_data7HasSelfB1K_EEs2_0TINtNtNtBa_9resources11host_static8ResourceNtNtNtB1S_8pipeline7channel7ChannelEETINtNtCs13ARFDxRLcQ_4core6result6ResultINtNtCs72dgD6uzVEf_5alloc3vec3VechENtNtB7O_6string6StringEEE00B76_E0B1S_ | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::wrap_call::<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_concurrent<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#4}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::channel::Channel>,), (core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}::{closure#0}, (core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0} | [unknown]"
+          },
+          {
+            "rank": 7,
+            "worker_time_ms": 0.23710200000022041,
+            "share": 0.04513801435919674,
+            "cumulative_share": 0.6808735036382295,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvYINtNtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component4func4host12StaticHostFnNCINvMs_B5_NtB5_8HostFunc20func_wrap_concurrentNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxNCINvNtNtNtNtB27_4host3pie8inferlet7forward22add_to_linker_instanceB21_INtNtB9_8has_data7HasSelfB21_EEs2_0TINtNtNtB9_9resources11host_static8ResourceNtNtNtB29_8pipeline7channel7ChannelEETINtNtCs13ARFDxRLcQ_4core6result6ResultINtNtCs72dgD6uzVEf_5alloc3vec3VechENtNtB6O_6string6StringEEE0Kb1_EINtB5_6HostFnB21_B4O_B66_E26lower_result_and_exit_callB29_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_concurrent<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#4}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::channel::Channel>,), (core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, true: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::channel::Channel>,), (core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,)>>::lower_result_and_exit_call"
+          },
+          {
+            "rank": 8,
+            "worker_time_ms": 0.1394309999996608,
+            "share": 0.02654401261944648,
+            "cumulative_share": 0.7074175162576759,
+            "user_stack_raw": "__lll_lock_wait_private | _RNSNvYNCNCINvMse_NtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrentNtNtBh_8instance8Instance10first_pollNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxTINtNtCs13ARFDxRLcQ_4core6result6ResultINtNtCs72dgD6uzVEf_5alloc3vec3VechENtNtB3A_6string6StringEEINtNtB2Y_3pin3PinINtNtB3A_5boxed3BoxDNtNtNtB2Y_6future6future6Futurep6OutputIB2U_B2S_NtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtNtB2Y_6marker4SendEL_EENCNvYINtNtNtBh_4func4host12StaticHostFnNCINvMs_B7n_NtB7n_8HostFunc20func_wrap_concurrentB1N_NCINvNtNtNtNtB1T_4host3pie8inferlet7forward22add_to_linker_instanceB1N_INtNtBh_8has_data7HasSelfB1N_EEs2_0TINtNtNtBh_9resources11host_static8ResourceNtNtNtB1V_8pipeline7channel7ChannelEEB2S_E0Kb1_EINtB7n_6HostFnB1N_Bar_B2S_E16call_async_lower0Es_00INtNtNtB2Y_3ops8function6FnOnceTQDNtNtBj_2vm7VMStoreEL_EE9call_once6vtableB1V_.llvm.18318282552279214560",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <<wasmtime[a09ac3ab9d8745e8]::runtime::component::instance::Instance>::first_poll<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,), core[c52aace61865522]::pin::Pin<alloc[51f302e5d3ae896d]::boxed::Box<dyn core[c52aace61865522]::future::future::Future<Output = core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>> + core[c52aace61865522]::marker::Send>>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_concurrent<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#4}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::channel::Channel>,), (core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, true: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::channel::Channel>,), (core[c52aace61865522]::result::Result<alloc[51f302e5d3ae896d]::vec::Vec<u8>, alloc[51f302e5d3ae896d]::string::String>,)>>::call_async_lower::{closure#0}>::{closure#1}::{closure#0} as core[c52aace61865522]::ops::function::FnOnce<(&mut dyn wasmtime[a09ac3ab9d8745e8]::runtime::vm::VMStore,)>>::call_once::{shim:vtable#0}"
+          },
+          {
+            "rank": 9,
+            "worker_time_ms": 0.13533799999964913,
+            "share": 0.02576481255882891,
+            "cumulative_share": 0.7331823288165049,
+            "user_stack_raw": "__lll_lock_wait_private | _RINvNtCs13ARFDxRLcQ_4core3ptr9drop_glueNtNtNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire8geometry11ReqGeometryEBJ_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | core[c52aace61865522]::ptr::drop_glue::<pie_engine[6a9dee89fdf3ea00]::pipeline::fire::geometry::ReqGeometry>"
+          },
+          {
+            "rank": 10,
+            "worker_time_ms": 0.10706800000002659,
+            "share": 0.020382944561442688,
+            "cumulative_share": 0.7535652733779475,
+            "user_stack_raw": "__memset_avx2_unaligned_erms",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | preempt_schedule_irq | raw_irqentry_exit_cond_resched | irqentry_exit | sysvec_reschedule_ipi | asm_sysvec_reschedule_ipi | irqentry_exit | sysvec_apic_timer_interrupt | asm_sysvec_apic_timer_interrupt",
+            "user_stack_demangled": "__memset_avx2_unaligned_erms"
+          },
+          {
+            "rank": 11,
+            "worker_time_ms": 0.09194699999989098,
+            "share": 0.01750430197246874,
+            "cumulative_share": 0.7710695753504163,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvXso_NtCs72dgD6uzVEf_5alloc3vecINtB5_3VecINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtCsjVNZEFFP5Ud_8pie_ptir6interp5ValueNtNtB1l_7pareval11EvalBlockerEENtNtNtBK_3ops4drop4Drop4dropB1l_ | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <alloc[51f302e5d3ae896d]::vec::Vec<core[c52aace61865522]::result::Result<pie_ptir[e82a1ed7e885a00b]::interp::Value, pie_ptir[e82a1ed7e885a00b]::pareval::EvalBlocker>> as core[c52aace61865522]::ops::drop::Drop>::drop | [unknown]"
+          },
+          {
+            "rank": 12,
+            "worker_time_ms": 0.08950299999969502,
+            "share": 0.017039028347182496,
+            "cumulative_share": 0.7881086036975988,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvMs4_NtNtCscjR241bowDG_12futures_util6stream17futures_unorderedINtB5_16FuturesUnorderedINtNtCs13ARFDxRLcQ_4core3pin3PinINtNtCs72dgD6uzVEf_5alloc5boxed3BoxDNtNtNtB1u_6future6future6Futurep6OutputINtNtB1u_6result6ResultuNtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtNtB1u_6marker4SendEL_EEE12release_taskCs99wcsbUnc1E_10pie_engine.llvm.14392703340818370984",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <futures_util[8f80657cfb568cee]::stream::futures_unordered::FuturesUnordered<core[c52aace61865522]::pin::Pin<alloc[51f302e5d3ae896d]::boxed::Box<dyn core[c52aace61865522]::future::future::Future<Output = core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>> + core[c52aace61865522]::marker::Send>>>>::release_task"
+          },
+          {
+            "rank": 13,
+            "worker_time_ms": 0.08691299999992452,
+            "share": 0.01654596014370951,
+            "cumulative_share": 0.8046545638413083,
+            "user_stack_raw": "__lll_lock_wait_private | _RINvMs0_Cs1A2QxS5We3i_23wasmtime_internal_fiberINtB6_7SuspendINtNtCs13ARFDxRLcQ_4core6result6ResultINtNtNtB12_3ptr8non_null7NonNullNtNtNtB12_4task4wake7ContextENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtNtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiber15StoreFiberYieldIBY_uB2y_EE7executeINtNtCs72dgD6uzVEf_5alloc5boxed3BoxNCINvB3B_20make_fiber_uncheckedINtNtB3D_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxENCNCNvMsc_NtNtB3D_9component10concurrentINtNtB5X_7context15StoreContextMutB6l_E13run_on_worker00E0EEB6t_ | [unknown] | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime_internal_fiber[126b5c7d97628506]::Suspend<core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime[a09ac3ab9d8745e8]::runtime::fiber::StoreFiberYield, core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>>>::execute::<alloc[51f302e5d3ae896d]::boxed::Box<wasmtime[a09ac3ab9d8745e8]::runtime::fiber::make_fiber_unchecked<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::run_on_worker::{closure#0}::{closure#0}>::{closure#0}>> | [unknown] | [unknown]"
+          },
+          {
+            "rank": 14,
+            "worker_time_ms": 0.08403599999985545,
+            "share": 0.015998254652762972,
+            "cumulative_share": 0.8206528184940712,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvXs1_NtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrent5abortINtB5_16JoinHandleFutureINtNtCs13ARFDxRLcQ_4core3pin3PinINtNtCs72dgD6uzVEf_5alloc5boxed3BoxDNtNtNtB1D_6future6future6Futurep6OutputINtNtB1D_6result6ResultTIB3i_INtNtNtB9_9resources11host_static8ResourceNtNtNtCshw9tu6mw4Vf_13wasmtime_wasi7sockets3tcp9TcpSocketENtNtNtNtNtNtNtB4w_2p38bindings9generated4wasi7sockets5types9ErrorCodeEENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtNtB1D_6marker4SendEL_EEENtNtNtB1D_3ops4drop4Drop4dropCs99wcsbUnc1E_10pie_engine | [unknown] | _RNvYNCNvMs5_NtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrentINtBa_8AccessorNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxE3new0INtNtNtCs13ARFDxRLcQ_4core3ops8function6FnOnceTQB1m_EE9call_onceB1u_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime[a09ac3ab9d8745e8]::runtime::component::concurrent::abort::JoinHandleFuture<core[c52aace61865522]::pin::Pin<alloc[51f302e5d3ae896d]::boxed::Box<dyn core[c52aace61865522]::future::future::Future<Output = core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<wasmtime_wasi[cc0cc645dee8878f]::sockets::tcp::TcpSocket>, wasmtime_wasi[cc0cc645dee8878f]::p3::bindings::generated::wasi::sockets::types::ErrorCode>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>> + core[c52aace61865522]::marker::Send>>> as core[c52aace61865522]::ops::drop::Drop>::drop | [unknown] | <<wasmtime[a09ac3ab9d8745e8]::runtime::component::concurrent::Accessor<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::new::{closure#0} as core[c52aace61865522]::ops::function::FnOnce<(&mut pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx,)>>::call_once"
+          },
+          {
+            "rank": 15,
+            "worker_time_ms": 0.07796499999983553,
+            "share": 0.014842495168763141,
+            "cumulative_share": 0.8354953136628345,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvMs_NtCsjVNZEFFP5Ud_8pie_ptir2opNtB4_2Op8operands",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <pie_ptir[e82a1ed7e885a00b]::op::Op>::operands"
+          },
+          {
+            "rank": 16,
+            "worker_time_ms": 0.07556300000010197,
+            "share": 0.014385217244162493,
+            "cumulative_share": 0.8498805309069969,
+            "user_stack_raw": "__lll_lock_wait_private | _RNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire11submit_passNtNtNtNtB8_8inferlet7process3ctx10ProcessCtxE0B8_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | pie_engine[6a9dee89fdf3ea00]::pipeline::fire::submit_pass::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#0}"
+          },
+          {
+            "rank": 17,
+            "worker_time_ms": 0.07513299999970968,
+            "share": 0.014303356499874619,
+            "cumulative_share": 0.8641838874068716,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvMs0_NtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime2vm9component9resourcesNtB5_14ResourceTables19validate_scope_exit.llvm.17967753220512045767 | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime[a09ac3ab9d8745e8]::runtime::vm::component::resources::ResourceTables>::validate_scope_exit | [unknown]"
+          },
+          {
+            "rank": 18,
+            "worker_time_ms": 0.07341399999938858,
+            "share": 0.013976103896784468,
+            "cumulative_share": 0.878159991303656,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvNtCsjVNZEFFP5Ud_8pie_ptir7pareval10fold_stage",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | pie_ptir[e82a1ed7e885a00b]::pareval::fold_stage"
+          },
+          {
+            "rank": 19,
+            "worker_time_ms": 0.06601999999998043,
+            "share": 0.012568479844077718,
+            "cumulative_share": 0.8907284711477337,
+            "user_stack_raw": "_RNvNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrent19check_ambient_store | [unknown] | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | irqentry_exit | sysvec_reschedule_ipi | asm_sysvec_reschedule_ipi",
+            "user_stack_demangled": "wasmtime[a09ac3ab9d8745e8]::runtime::component::concurrent::check_ambient_store | [unknown] | [unknown]"
+          },
+          {
+            "rank": 20,
+            "worker_time_ms": 0.063122999999905,
+            "share": 0.012016966876654938,
+            "cumulative_share": 0.9027454380243887,
+            "user_stack_raw": "__lll_lock_wait_private | _RNCNCNvMs_NtNtCs99wcsbUnc1E_10pie_engine8inferlet7processNtB8_7Process3run0s0_0Bc_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <pie_engine[6a9dee89fdf3ea00]::inferlet::process::Process>::run::{closure#0}::{closure#2}"
+          }
+        ],
+        "stack_table": "profiling-artifacts/b3-post-other-block/derived/B-n5-other-block-stacks.csv",
+        "windows_trigger_ms": [
+          [
+            335.0,
+            795.0
+          ]
+        ]
+      },
+      "burst": {
+        "other_block_worker_time_ms": 0.05690999999995938,
+        "coverage_share": 0.9201019153037711,
+        "reported_stack_count": 9,
+        "distinct_stack_count": 13,
+        "remainder_share": 0.07989808469622894,
+        "stacks": [
+          {
+            "rank": 1,
+            "worker_time_ms": 0.021665999999981977,
+            "share": 0.38070637849231137,
+            "cumulative_share": 0.38070637849231137,
+            "user_stack_raw": "syscall | _RNvMs5_NtNtCs99wcsbUnc1E_10pie_engine9scheduler6workerNtB5_15SchedulerHandle4send",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "syscall | <pie_engine[6a9dee89fdf3ea00]::scheduler::worker::SchedulerHandle>::send"
+          },
+          {
+            "rank": 2,
+            "worker_time_ms": 0.010365999999976339,
+            "share": 0.18214725004364324,
+            "cumulative_share": 0.5628536285359547,
+            "user_stack_raw": "__lll_lock_wait_private | _RNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire11finalize_opNtNtNtNtB8_8inferlet7process3ctx10ProcessCtxE0B8_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | pie_engine[6a9dee89fdf3ea00]::pipeline::fire::finalize_op::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#0}"
+          },
+          {
+            "rank": 3,
+            "worker_time_ms": 0.008599000000003798,
+            "share": 0.15109822526814154,
+            "cumulative_share": 0.7139518538040962,
+            "user_stack_raw": "__lll_lock_wait_private | _RINvMs2_NtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiberNtB6_15BlockingContext4withINtNtB8_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEINtNtCs13ARFDxRLcQ_4core6result6ResultIB2J_TIB2J_uNtNtCs72dgD6uzVEf_5alloc6string6StringEENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorEB4a_ENCINvMs3_B6_INtNtB1f_7context15StoreContextMutB1C_E13with_blockingB2I_NCINvB5l_8block_onB3k_NCNCINvMs_NtNtNtB8_9component4func4hostNtB6U_8HostFunc15func_wrap_asyncB1C_NCINvNtNtNtNtB1I_4host3pie8inferlet7forward22add_to_linker_instanceB1C_INtNtB6Y_8has_data7HasSelfB1C_EEs6_0TINtNtNtB6Y_9resources11host_static8ResourceNtNtNtB1K_8pipeline8instance11ForwardPassEIB9I_NtBas_8PipelineEEB3p_E00E0E0EB1K_ | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime[a09ac3ab9d8745e8]::runtime::fiber::BlockingContext>::with::<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::with_blocking<core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::block_on<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}::{closure#0}>::{closure#0}>::{closure#0}> | [unknown]"
+          },
+          {
+            "rank": 4,
+            "worker_time_ms": 0.003551999999956479,
+            "share": 0.06241433842837839,
+            "cumulative_share": 0.7763661922324746,
+            "user_stack_raw": "__lll_lock_wait_private | _RNCNvNtCsjVNZEFFP5Ud_8pie_ptir7pareval10fold_stages_0B5_",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | pie_ptir[e82a1ed7e885a00b]::pareval::fold_stage::{closure#1}"
+          },
+          {
+            "rank": 5,
+            "worker_time_ms": 0.0017939999999612155,
+            "share": 0.03152345809106477,
+            "cumulative_share": 0.8078896503235393,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvMs_NtCsjVNZEFFP5Ud_8pie_ptir2opNtB4_2Op8operands",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <pie_ptir[e82a1ed7e885a00b]::op::Op>::operands"
+          },
+          {
+            "rank": 6,
+            "worker_time_ms": 0.0016929999999888423,
+            "share": 0.029748726058514332,
+            "cumulative_share": 0.8376383763820536,
+            "user_stack_raw": "__lll_lock_wait_private | _RNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire11finalize_opNtNtNtNtB8_8inferlet7process3ctx10ProcessCtxE0B8_ | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | pie_engine[6a9dee89fdf3ea00]::pipeline::fire::finalize_op::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#0} | [unknown]"
+          },
+          {
+            "rank": 7,
+            "worker_time_ms": 0.0015940000000114196,
+            "share": 0.028009137234450136,
+            "cumulative_share": 0.8656475136165038,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvNtCsjVNZEFFP5Ud_8pie_ptir7pareval10fold_stage",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | pie_ptir[e82a1ed7e885a00b]::pareval::fold_stage"
+          },
+          {
+            "rank": 8,
+            "worker_time_ms": 0.001576999999997497,
+            "share": 0.027710419961318268,
+            "cumulative_share": 0.8933579335778221,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvMs0_NtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime2vm9component9resourcesNtB5_14ResourceTables19validate_scope_exit.llvm.17967753220512045767 | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <wasmtime[a09ac3ab9d8745e8]::runtime::vm::component::resources::ResourceTables>::validate_scope_exit | [unknown]"
+          },
+          {
+            "rank": 9,
+            "worker_time_ms": 0.0015220000000226719,
+            "share": 0.02674398172594901,
+            "cumulative_share": 0.9201019153037711,
+            "user_stack_raw": "__lll_lock_wait_private | _RNvXso_NtCs72dgD6uzVEf_5alloc3vecINtB5_3VecNtNtCsjVNZEFFP5Ud_8pie_ptir6interp5ValueENtNtNtCs13ARFDxRLcQ_4core3ops4drop4Drop4dropBJ_ | [unknown]",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "__lll_lock_wait_private | <alloc[51f302e5d3ae896d]::vec::Vec<pie_ptir[e82a1ed7e885a00b]::interp::Value> as core[c52aace61865522]::ops::drop::Drop>::drop | [unknown]"
+          }
+        ],
+        "stack_table": "profiling-artifacts/b3-post-other-block/derived/B-burst-other-block-stacks.csv",
+        "windows_trigger_ms": [
+          [
+            330.0,
+            335.0
+          ],
+          [
+            415.0,
+            455.0
+          ]
+        ]
+      }
+    },
+    "C": {
+      "thread_names": [
+        "tokio-rt-worker"
+      ],
+      "thread_count": 16,
+      "n5": {
+        "other_block_worker_time_ms": 1800.1793869999974,
+        "coverage_share": 0.9961206121731918,
+        "reported_stack_count": 1,
+        "distinct_stack_count": 58,
+        "remainder_share": 0.0038793878268081894,
+        "stacks": [
+          {
+            "rank": 1,
+            "worker_time_ms": 1793.1957929999985,
+            "share": 0.9961206121731918,
+            "cumulative_share": 0.9961206121731918,
+            "user_stack_raw": "syscall | _RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtB9_4mpmc4zero5InnerE4lockCs99wcsbUnc1E_10pie_engine",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "syscall | <std[2b1f05240f54e3e1]::sync::poison::mutex::Mutex<std[2b1f05240f54e3e1]::sync::mpmc::zero::Inner>>::lock"
+          }
+        ],
+        "stack_table": "profiling-artifacts/b3-post-other-block/derived/C-n5-other-block-stacks.csv",
+        "windows_trigger_ms": [
+          [
+            350.0,
+            825.0
+          ]
+        ]
+      },
+      "burst": {
+        "other_block_worker_time_ms": 368.52875700000186,
+        "coverage_share": 0.9994582837941182,
+        "reported_stack_count": 1,
+        "distinct_stack_count": 27,
+        "remainder_share": 0.000541716205881837,
+        "stacks": [
+          {
+            "rank": 1,
+            "worker_time_ms": 368.32911900000147,
+            "share": 0.9994582837941182,
+            "cumulative_share": 0.9994582837941182,
+            "user_stack_raw": "syscall | _RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtB9_4mpmc4zero5InnerE4lockCs99wcsbUnc1E_10pie_engine",
+            "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+            "user_stack_demangled": "syscall | <std[2b1f05240f54e3e1]::sync::poison::mutex::Mutex<std[2b1f05240f54e3e1]::sync::mpmc::zero::Inner>>::lock"
+          }
+        ],
+        "stack_table": "profiling-artifacts/b3-post-other-block/derived/C-burst-other-block-stacks.csv",
+        "windows_trigger_ms": [
+          [
+            520.0,
+            570.0
+          ]
+        ]
+      }
+    }
+  },
+  "deep_capture": {
+    "thread_names": [
+      "tokio-rt-worker"
+    ],
+    "thread_count": 16,
+    "wall_ms": 1210.9937680070288,
+    "trigger_file_offset_ms": 2.7654170989990234,
+    "trigger_detection_uncertainty_ms": 5,
+    "n5_wave_count": 74,
+    "burst_wave_count": 13,
+    "n5": {
+      "parked_worker_time_ms": 6330.862203000001,
+      "other_block_worker_time_ms": 2041.3863339999957,
+      "family_worker_time_ms": {
+        "idle_park": 4289.475869000005,
+        "other_block": 6.760569000000373,
+        "reclaim_orchestrator": 2034.0596619999956,
+        "finalize_path": 0.566102999999714
+      },
+      "finalize_path_share_of_other": 0.00027731301545967695,
+      "reclaim_orchestrator_share_of_other": 0.9964109331595045,
+      "coverage_share": 0.9964078945382026,
+      "reported_stack_count": 1,
+      "stacks": [
+        {
+          "rank": 1,
+          "worker_time_ms": 2034.0534589999957,
+          "share": 0.9964078945382026,
+          "cumulative_share": 0.9964078945382026,
+          "user_stack_raw": "syscall | _RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store7reclaim5InnerE4lockB13_ | _RNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire11submit_passNtNtNtNtB8_8inferlet7process3ctx10ProcessCtxE0B8_ | _RNCNCINvNtNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet4host3pie8inferlet7forward22add_to_linker_instanceNtNtNtBe_7process3ctx10ProcessCtxINtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component8has_data7HasSelfB1D_EEs6_00Bg_ | _RINvMs2_NtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiberNtB6_15BlockingContext4withINtNtB8_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEINtNtCs13ARFDxRLcQ_4core6result6ResultIB2J_TIB2J_uNtNtCs72dgD6uzVEf_5alloc6string6StringEENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorEB4a_ENCINvMs3_B6_INtNtB1f_7context15StoreContextMutB1C_E13with_blockingB2I_NCINvB5l_8block_onB3k_NCNCINvMs_NtNtNtB8_9component4func4hostNtB6U_8HostFunc15func_wrap_asyncB1C_NCINvNtNtNtNtB1I_4host3pie8inferlet7forward22add_to_linker_instanceB1C_INtNtB6Y_8has_data7HasSelfB1C_EEs6_0TINtNtNtB6Y_9resources11host_static8ResourceNtNtNtB1K_8pipeline8instance11ForwardPassEIB9I_NtBas_8PipelineEEB3p_E00E0E0EB1K_ | _RNvYINtNtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component4func4host12StaticHostFnNCINvMs_B5_NtB5_8HostFunc15func_wrap_asyncNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxNCINvNtNtNtNtB22_4host3pie8inferlet7forward22add_to_linker_instanceB1W_INtNtB9_8has_data7HasSelfB1W_EEs6_0TINtNtNtB9_9resources11host_static8ResourceNtNtNtB24_8pipeline8instance11ForwardPassEIB4L_NtB5u_8PipelineEETINtNtCs13ARFDxRLcQ_4core6result6ResultuNtNtCs72dgD6uzVEf_5alloc6string6StringEEE0Kb0_EINtB5_6HostFnB1W_B4J_B6s_E10entrypointB24_ | _RINvMs0_NtNtNtCsdMTrsM2I0jc_8wasmtime7runtime2vm9componentNtB6_17ComponentInstance20enter_host_from_wasmINtNtCs13ARFDxRLcQ_4core6result6ResultuNtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENCNvYINtNtNtNtBa_9component4func4host12StaticHostFnNCINvMs_B3q_NtB3q_8HostFunc15func_wrap_asyncNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxNCINvNtNtNtNtB4V_4host3pie8inferlet7forward22add_to_linker_instanceB4P_INtNtB3u_8has_data7HasSelfB4P_EEs6_0TINtNtNtB3u_9resources11host_static8ResourceNtNtNtB4X_8pipeline8instance11ForwardPassEIB7F_NtB8p_8PipelineEETIB1F_uNtNtCs72dgD6uzVEf_5alloc6string6StringEEE0Kb0_EINtB3q_6HostFnB4P_B7D_B9n_E15cabi_entrypoint0EB4X_ | _RNvYINtNtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component4func4host12StaticHostFnNCINvMs_B5_NtB5_8HostFunc15func_wrap_asyncNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxNCINvNtNtNtNtB22_4host3pie8inferlet7forward22add_to_linker_instanceB1W_INtNtB9_8has_data7HasSelfB1W_EEs6_0TINtNtNtB9_9resources11host_static8ResourceNtNtNtB24_8pipeline8instance11ForwardPassEIB4L_NtB5u_8PipelineEETINtNtCs13ARFDxRLcQ_4core6result6ResultuNtNtCs72dgD6uzVEf_5alloc6string6StringEEE0Kb0_EINtB5_6HostFnB1W_B4J_B6s_E15cabi_entrypointB24_.llvm.13751162470751435775 | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | _RINvMs_NtNtCsdMTrsM2I0jc_8wasmtime7runtime4funcNtB5_4Func18call_unchecked_rawNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEB1l_ | _RINvMse_NtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrentNtNtB8_8instance8Instance13call_callbackNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEB1P_ | _RNCNCINvNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrent12prepare_callNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxINtNtCs72dgD6uzVEf_5alloc3vec3VecNtNtB8_6values3ValENCINvMNtB6_4funcNtNtB8_4func4Func20prepare_call_dynamicB1h_E0NCB3e_s_0Es2_00B1p_ | _RNvNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrent17handle_guest_call | _RNvXst_NtCs72dgD6uzVEf_5alloc5boxedINtB5_3BoxNCINvNtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiber20make_fiber_uncheckedINtNtBO_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxENCNCNvMsc_NtNtBO_9component10concurrentINtNtB1Q_7context15StoreContextMutB2d_E13run_on_worker00E0EINtNtNtCs13ARFDxRLcQ_4core3ops8function6FnOnceTINtNtB50_6result6ResultINtNtNtB50_3ptr8non_null7NonNullNtNtNtB50_4task4wake7ContextENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorEQINtCs1A2QxS5We3i_23wasmtime_internal_fiber7SuspendB5E_NtBM_15StoreFiberYieldIB5F_uB70_EEEE9call_onceB2l_ | _RINvMs0_Cs1A2QxS5We3i_23wasmtime_internal_fiberINtB6_7SuspendINtNtCs13ARFDxRLcQ_4core6result6ResultINtNtNtB12_3ptr8non_null7NonNullNtNtNtB12_4task4wake7ContextENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtNtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiber15StoreFiberYieldIBY_uB2y_EE7executeINtNtCs72dgD6uzVEf_5alloc5boxed3BoxNCINvB3B_20make_fiber_uncheckedINtNtB3D_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxENCNCNvMsc_NtNtB3D_9component10concurrentINtNtB5X_7context15StoreContextMutB6l_E13run_on_worker00E0EEB6t_ | _RINvNtCs1A2QxS5We3i_23wasmtime_internal_fiber4unix11fiber_startNCINvNtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiber20make_fiber_uncheckedINtNtB16_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxENCNCNvMsc_NtNtB16_9component10concurrentINtNtB28_7context15StoreContextMutB2w_E13run_on_worker00E0INtNtCs13ARFDxRLcQ_4core6result6ResultINtNtNtB5h_3ptr8non_null7NonNullNtNtNtB5h_4task4wake7ContextENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtB14_15StoreFiberYieldIB5d_uB6N_EEB2E_.llvm.8576236459808024441 | _RNvNtNtCs1A2QxS5We3i_23wasmtime_internal_fiber11stackswitch6x86_6420wasmtime_fiber_start",
+          "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+          "user_stack_demangled": "syscall | <std[2b1f05240f54e3e1]::sync::poison::mutex::Mutex<pie_engine[6a9dee89fdf3ea00]::store::reclaim::Inner>>::lock | pie_engine[6a9dee89fdf3ea00]::pipeline::fire::submit_pass::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#0} | pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}::{closure#0} | <wasmtime[a09ac3ab9d8745e8]::runtime::fiber::BlockingContext>::with::<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::with_blocking<core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::block_on<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}::{closure#0}>::{closure#0}>::{closure#0}> | <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, false: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>>::entrypoint | <wasmtime[a09ac3ab9d8745e8]::runtime::vm::component::ComponentInstance>::enter_host_from_wasm::<core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, false: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>>::cabi_entrypoint::{closure#0}> | <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, false: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>>::cabi_entrypoint | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | <wasmtime[a09ac3ab9d8745e8]::runtime::func::Func>::call_unchecked_raw::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx> | <wasmtime[a09ac3ab9d8745e8]::runtime::component::instance::Instance>::call_callback::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx> | wasmtime[a09ac3ab9d8745e8]::runtime::component::concurrent::prepare_call::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, alloc[51f302e5d3ae896d]::vec::Vec<wasmtime[a09ac3ab9d8745e8]::runtime::component::values::Val>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::Func>::prepare_call_dynamic<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#0}, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::Func>::prepare_call_dynamic<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#1}>::{closure#4}::{closure#0} | wasmtime[a09ac3ab9d8745e8]::runtime::component::concurrent::handle_guest_call | <alloc[51f302e5d3ae896d]::boxed::Box<wasmtime[a09ac3ab9d8745e8]::runtime::fiber::make_fiber_unchecked<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::run_on_worker::{closure#0}::{closure#0}>::{closure#0}> as core[c52aace61865522]::ops::function::FnOnce<(core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, &mut wasmtime_internal_fiber[126b5c7d97628506]::Suspend<core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime[a09ac3ab9d8745e8]::runtime::fiber::StoreFiberYield, core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>>)>>::call_once | <wasmtime_internal_fiber[126b5c7d97628506]::Suspend<core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime[a09ac3ab9d8745e8]::runtime::fiber::StoreFiberYield, core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>>>::execute::<alloc[51f302e5d3ae896d]::boxed::Box<wasmtime[a09ac3ab9d8745e8]::runtime::fiber::make_fiber_unchecked<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::run_on_worker::{closure#0}::{closure#0}>::{closure#0}>> | wasmtime_internal_fiber[126b5c7d97628506]::unix::fiber_start::<wasmtime[a09ac3ab9d8745e8]::runtime::fiber::make_fiber_unchecked<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::run_on_worker::{closure#0}::{closure#0}>::{closure#0}, core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime[a09ac3ab9d8745e8]::runtime::fiber::StoreFiberYield, core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>> | wasmtime_internal_fiber[126b5c7d97628506]::stackswitch::x86_64::wasmtime_fiber_start",
+          "family": "reclaim_orchestrator"
+        }
+      ],
+      "stack_table": "profiling-artifacts/b3-post-other-block/derived/C-deep-n5-resolved-other-stacks.csv",
+      "finalize_stack_table": "profiling-artifacts/b3-post-other-block/derived/C-deep-n5-finalize-path-stacks.csv",
+      "windows_trigger_ms": [
+        [
+          360.0,
+          845.0
+        ]
+      ]
+    },
+    "burst": {
+      "parked_worker_time_ms": 1376.7275530000013,
+      "other_block_worker_time_ms": 1065.6441600000003,
+      "family_worker_time_ms": {
+        "idle_park": 311.08339300000114,
+        "other_block": 0.4362700000001496,
+        "finalize_path": 0.040003999999839834,
+        "reclaim_orchestrator": 1065.1678860000002
+      },
+      "finalize_path_share_of_other": 3.753973559038678e-05,
+      "reclaim_orchestrator_share_of_other": 0.9995530646928145,
+      "coverage_share": 0.999547243800407,
+      "reported_stack_count": 1,
+      "stacks": [
+        {
+          "rank": 1,
+          "worker_time_ms": 1065.1616829999998,
+          "share": 0.999547243800407,
+          "cumulative_share": 0.999547243800407,
+          "user_stack_raw": "syscall | _RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store7reclaim5InnerE4lockB13_ | _RNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire11submit_passNtNtNtNtB8_8inferlet7process3ctx10ProcessCtxE0B8_ | _RNCNCINvNtNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet4host3pie8inferlet7forward22add_to_linker_instanceNtNtNtBe_7process3ctx10ProcessCtxINtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component8has_data7HasSelfB1D_EEs6_00Bg_ | _RINvMs2_NtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiberNtB6_15BlockingContext4withINtNtB8_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEINtNtCs13ARFDxRLcQ_4core6result6ResultIB2J_TIB2J_uNtNtCs72dgD6uzVEf_5alloc6string6StringEENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorEB4a_ENCINvMs3_B6_INtNtB1f_7context15StoreContextMutB1C_E13with_blockingB2I_NCINvB5l_8block_onB3k_NCNCINvMs_NtNtNtB8_9component4func4hostNtB6U_8HostFunc15func_wrap_asyncB1C_NCINvNtNtNtNtB1I_4host3pie8inferlet7forward22add_to_linker_instanceB1C_INtNtB6Y_8has_data7HasSelfB1C_EEs6_0TINtNtNtB6Y_9resources11host_static8ResourceNtNtNtB1K_8pipeline8instance11ForwardPassEIB9I_NtBas_8PipelineEEB3p_E00E0E0EB1K_ | _RNvYINtNtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component4func4host12StaticHostFnNCINvMs_B5_NtB5_8HostFunc15func_wrap_asyncNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxNCINvNtNtNtNtB22_4host3pie8inferlet7forward22add_to_linker_instanceB1W_INtNtB9_8has_data7HasSelfB1W_EEs6_0TINtNtNtB9_9resources11host_static8ResourceNtNtNtB24_8pipeline8instance11ForwardPassEIB4L_NtB5u_8PipelineEETINtNtCs13ARFDxRLcQ_4core6result6ResultuNtNtCs72dgD6uzVEf_5alloc6string6StringEEE0Kb0_EINtB5_6HostFnB1W_B4J_B6s_E10entrypointB24_ | _RINvMs0_NtNtNtCsdMTrsM2I0jc_8wasmtime7runtime2vm9componentNtB6_17ComponentInstance20enter_host_from_wasmINtNtCs13ARFDxRLcQ_4core6result6ResultuNtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENCNvYINtNtNtNtBa_9component4func4host12StaticHostFnNCINvMs_B3q_NtB3q_8HostFunc15func_wrap_asyncNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxNCINvNtNtNtNtB4V_4host3pie8inferlet7forward22add_to_linker_instanceB4P_INtNtB3u_8has_data7HasSelfB4P_EEs6_0TINtNtNtB3u_9resources11host_static8ResourceNtNtNtB4X_8pipeline8instance11ForwardPassEIB7F_NtB8p_8PipelineEETIB1F_uNtNtCs72dgD6uzVEf_5alloc6string6StringEEE0Kb0_EINtB3q_6HostFnB4P_B7D_B9n_E15cabi_entrypoint0EB4X_ | _RNvYINtNtNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component4func4host12StaticHostFnNCINvMs_B5_NtB5_8HostFunc15func_wrap_asyncNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxNCINvNtNtNtNtB22_4host3pie8inferlet7forward22add_to_linker_instanceB1W_INtNtB9_8has_data7HasSelfB1W_EEs6_0TINtNtNtB9_9resources11host_static8ResourceNtNtNtB24_8pipeline8instance11ForwardPassEIB4L_NtB5u_8PipelineEETINtNtCs13ARFDxRLcQ_4core6result6ResultuNtNtCs72dgD6uzVEf_5alloc6string6StringEEE0Kb0_EINtB5_6HostFnB1W_B4J_B6s_E15cabi_entrypointB24_.llvm.13751162470751435775 | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | _RINvMs_NtNtCsdMTrsM2I0jc_8wasmtime7runtime4funcNtB5_4Func18call_unchecked_rawNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEB1l_ | _RINvMse_NtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrentNtNtB8_8instance8Instance13call_callbackNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxEB1P_ | _RNCNCINvNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrent12prepare_callNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxINtNtCs72dgD6uzVEf_5alloc3vec3VecNtNtB8_6values3ValENCINvMNtB6_4funcNtNtB8_4func4Func20prepare_call_dynamicB1h_E0NCB3e_s_0Es2_00B1p_ | _RNvNtNtNtCsdMTrsM2I0jc_8wasmtime7runtime9component10concurrent17handle_guest_call | _RNvXst_NtCs72dgD6uzVEf_5alloc5boxedINtB5_3BoxNCINvNtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiber20make_fiber_uncheckedINtNtBO_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxENCNCNvMsc_NtNtBO_9component10concurrentINtNtB1Q_7context15StoreContextMutB2d_E13run_on_worker00E0EINtNtNtCs13ARFDxRLcQ_4core3ops8function6FnOnceTINtNtB50_6result6ResultINtNtNtB50_3ptr8non_null7NonNullNtNtNtB50_4task4wake7ContextENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorEQINtCs1A2QxS5We3i_23wasmtime_internal_fiber7SuspendB5E_NtBM_15StoreFiberYieldIB5F_uB70_EEEE9call_onceB2l_ | _RINvMs0_Cs1A2QxS5We3i_23wasmtime_internal_fiberINtB6_7SuspendINtNtCs13ARFDxRLcQ_4core6result6ResultINtNtNtB12_3ptr8non_null7NonNullNtNtNtB12_4task4wake7ContextENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtNtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiber15StoreFiberYieldIBY_uB2y_EE7executeINtNtCs72dgD6uzVEf_5alloc5boxed3BoxNCINvB3B_20make_fiber_uncheckedINtNtB3D_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxENCNCNvMsc_NtNtB3D_9component10concurrentINtNtB5X_7context15StoreContextMutB6l_E13run_on_worker00E0EEB6t_ | _RINvNtCs1A2QxS5We3i_23wasmtime_internal_fiber4unix11fiber_startNCINvNtNtCsdMTrsM2I0jc_8wasmtime7runtime5fiber20make_fiber_uncheckedINtNtB16_5store10StoreInnerNtNtNtNtCs99wcsbUnc1E_10pie_engine8inferlet7process3ctx10ProcessCtxENCNCNvMsc_NtNtB16_9component10concurrentINtNtB28_7context15StoreContextMutB2w_E13run_on_worker00E0INtNtCs13ARFDxRLcQ_4core6result6ResultINtNtNtB5h_3ptr8non_null7NonNullNtNtNtB5h_4task4wake7ContextENtNtNtCsjPVtWLg73sS_22wasmtime_internal_core5error5error5ErrorENtB14_15StoreFiberYieldIB5d_uB6N_EEB2E_.llvm.8576236459808024441 | _RNvNtNtCs1A2QxS5We3i_23wasmtime_internal_fiber11stackswitch6x86_6420wasmtime_fiber_start",
+          "kernel_stack_raw": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe",
+          "user_stack_demangled": "syscall | <std[2b1f05240f54e3e1]::sync::poison::mutex::Mutex<pie_engine[6a9dee89fdf3ea00]::store::reclaim::Inner>>::lock | pie_engine[6a9dee89fdf3ea00]::pipeline::fire::submit_pass::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#0} | pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}::{closure#0} | <wasmtime[a09ac3ab9d8745e8]::runtime::fiber::BlockingContext>::with::<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::with_blocking<core[c52aace61865522]::result::Result<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::block_on<core[c52aace61865522]::result::Result<(core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}::{closure#0}>::{closure#0}>::{closure#0}> | <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, false: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>>::entrypoint | <wasmtime[a09ac3ab9d8745e8]::runtime::vm::component::ComponentInstance>::enter_host_from_wasm::<core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, false: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>>::cabi_entrypoint::{closure#0}> | <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::StaticHostFn<<wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFunc>::func_wrap_async<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, pie_engine[6a9dee89fdf3ea00]::inferlet::host::pie::inferlet::forward::add_to_linker_instance<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, wasmtime[a09ac3ab9d8745e8]::runtime::component::has_data::HasSelf<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::{closure#8}, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>::{closure#0}, false: bool> as wasmtime[a09ac3ab9d8745e8]::runtime::component::func::host::HostFn<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, (wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::instance::ForwardPass>, wasmtime[a09ac3ab9d8745e8]::runtime::component::resources::host_static::Resource<pie_engine[6a9dee89fdf3ea00]::pipeline::Pipeline>), (core[c52aace61865522]::result::Result<(), alloc[51f302e5d3ae896d]::string::String>,)>>::cabi_entrypoint | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | [unknown] | <wasmtime[a09ac3ab9d8745e8]::runtime::func::Func>::call_unchecked_raw::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx> | <wasmtime[a09ac3ab9d8745e8]::runtime::component::instance::Instance>::call_callback::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx> | wasmtime[a09ac3ab9d8745e8]::runtime::component::concurrent::prepare_call::<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx, alloc[51f302e5d3ae896d]::vec::Vec<wasmtime[a09ac3ab9d8745e8]::runtime::component::values::Val>, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::Func>::prepare_call_dynamic<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#0}, <wasmtime[a09ac3ab9d8745e8]::runtime::component::func::Func>::prepare_call_dynamic<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>::{closure#1}>::{closure#4}::{closure#0} | wasmtime[a09ac3ab9d8745e8]::runtime::component::concurrent::handle_guest_call | <alloc[51f302e5d3ae896d]::boxed::Box<wasmtime[a09ac3ab9d8745e8]::runtime::fiber::make_fiber_unchecked<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::run_on_worker::{closure#0}::{closure#0}>::{closure#0}> as core[c52aace61865522]::ops::function::FnOnce<(core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, &mut wasmtime_internal_fiber[126b5c7d97628506]::Suspend<core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime[a09ac3ab9d8745e8]::runtime::fiber::StoreFiberYield, core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>>)>>::call_once | <wasmtime_internal_fiber[126b5c7d97628506]::Suspend<core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime[a09ac3ab9d8745e8]::runtime::fiber::StoreFiberYield, core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>>>::execute::<alloc[51f302e5d3ae896d]::boxed::Box<wasmtime[a09ac3ab9d8745e8]::runtime::fiber::make_fiber_unchecked<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::run_on_worker::{closure#0}::{closure#0}>::{closure#0}>> | wasmtime_internal_fiber[126b5c7d97628506]::unix::fiber_start::<wasmtime[a09ac3ab9d8745e8]::runtime::fiber::make_fiber_unchecked<wasmtime[a09ac3ab9d8745e8]::runtime::store::StoreInner<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>, <wasmtime[a09ac3ab9d8745e8]::runtime::store::context::StoreContextMut<pie_engine[6a9dee89fdf3ea00]::inferlet::process::ctx::ProcessCtx>>::run_on_worker::{closure#0}::{closure#0}>::{closure#0}, core[c52aace61865522]::result::Result<core[c52aace61865522]::ptr::non_null::NonNull<core[c52aace61865522]::task::wake::Context>, wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>, wasmtime[a09ac3ab9d8745e8]::runtime::fiber::StoreFiberYield, core[c52aace61865522]::result::Result<(), wasmtime_internal_core[e70f5e77c4ea7ef4]::error::error::Error>> | wasmtime_internal_fiber[126b5c7d97628506]::stackswitch::x86_64::wasmtime_fiber_start",
+          "family": "reclaim_orchestrator"
+        }
+      ],
+      "stack_table": "profiling-artifacts/b3-post-other-block/derived/C-deep-burst-resolved-other-stacks.csv",
+      "finalize_stack_table": "profiling-artifacts/b3-post-other-block/derived/C-deep-burst-finalize-path-stacks.csv",
+      "windows_trigger_ms": [
+        [
+          530.0,
+          565.0
+        ],
+        [
+          675.0,
+          685.0
+        ],
+        [
+          775.0,
+          830.0
+        ]
+      ]
+    },
+    "gate": {
+      "whole_tok_per_s": 27058.76848063995,
+      "C_matrix_median_tok_per_s": 27177.73479061857,
+      "delta_fraction": -0.004377344576181885,
+      "status": "accepted",
+      "engine_sha256": "aaf918f97cd76133bb4c890fd2f00fef4206a063d7fc516b2682f95891e6cc71",
+      "output_sha256_prefix": "66fdcecbbed100f1"
+    }
+  },
+  "executor_thread_accounting": {
+    "available": false,
+    "captured_thread_names": [
+      "tokio-rt-worker"
+    ],
+    "captured_thread_count": 16,
+    "reason": "The BCC sampler filters to the 16 main tokio-rt-worker TIDs; pie-kv-finalize is not present."
+  },
+  "H6": {
+    "verdict": "UNSUPPORTED",
+    "finalize_path_share_of_C_burst_other": 3.753973559038678e-05,
+    "threshold": 0.6,
+    "dominant_mechanism": "store::reclaim::ContentionOrchestrator.inner mutex",
+    "dominant_share_of_C_burst_other": 0.9995530646928145,
+    "source_seam": [
+      "runtime/engine/src/inferlet/host/forward.rs:768-775",
+      "runtime/engine/src/inferlet/process/preemption.rs:241-250",
+      "runtime/engine/src/store/reclaim.rs:410-412",
+      "runtime/engine/src/store/reclaim.rs:641-645"
+    ]
+  },
+  "artifacts": {
+    "existing_intervals": "profiling-artifacts/b3-settle-deblock/arms/sampler/",
+    "existing_overlays": "profiling-artifacts/b3-settle-deblock/derived/",
+    "deep_capture": "profiling-artifacts/b3-post-other-block/deep-capture/",
+    "stack_tables": "profiling-artifacts/b3-post-other-block/derived/"
+  }
+}
