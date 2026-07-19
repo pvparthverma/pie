@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N20 CUDA driver submit ablation",
+  "base": "N19 refined R2 lean-KV, real GPU geometry, c0/256",
+  "phase0": {
+    "run": "one PIE_FIRE_TIMING full trace",
+    "gate_reference_whole_tok_per_s": 29761.835804967137,
+    "gate": {
+      "accepted": "absolute delta <= 1.5%",
+      "conditional": "absolute delta >1.5% and <=3%",
+      "void_magnitude": "absolute delta >3%"
+    },
+    "stages": [
+      "begin",
+      "descriptor_resolve",
+      "geometry_compose",
+      "wire_finalize",
+      "plan",
+      "h2d_prepare",
+      "forward_enqueue",
+      "settlement_enqueue"
+    ]
+  },
+  "ablation_policy": "After phase0, target only stages with p50 >=100 us. Keep lower stages as measured dead-on-arrival. Cumulative levels and predictions must be committed before behavioral runs.",
+  "fixed_shape": {
+    "requests": 256,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "max_in_flight": 2,
+    "workers": 16,
+    "max_forward_requests": 256
+  }
+}
