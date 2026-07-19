@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import random
+from collections import Counter
 from pathlib import Path
-from statistics import median
+from statistics import mean, median, quantiles, stdev
 
 from analyze_b3 import battery
 
@@ -14,10 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 ARTIFACT_ROOT = ROOT / "profiling-artifacts" / "n16b-wake-jitter"
 COMPACT = ARTIFACT_ROOT / "arms" / "compact"
 GROUPS = {
-    "J0": ("J0-r1", "J0-r2", "J0-r3"),
-    "J500": ("J500-r1", "J500-r2", "J500-r3"),
-    "J1500": ("J1500-r1", "J1500-r2", "J1500-r3"),
-    "A": ("A-r1", "A-r2"),
+    group: tuple(f"{group}-r{i}" for i in range(1, 11))
+    for group in ("J0", "J500", "J1500", "A")
 }
 METRICS = (
     "whole_tok_per_s",
@@ -29,6 +29,35 @@ METRICS = (
 )
 
 
+def summarize(values: list[float]) -> dict[str, float]:
+    quartiles = quantiles(values, n=4, method="inclusive")
+    return {
+        "median": median(values),
+        "mean": mean(values),
+        "sample_stdev": stdev(values),
+        "q1": quartiles[0],
+        "q3": quartiles[2],
+    }
+
+
+def bootstrap_median_delta(
+    baseline: list[float], candidate: list[float], *, seed: int
+) -> dict[str, float]:
+    rng = random.Random(seed)
+    deltas = []
+    for _ in range(100_000):
+        baseline_sample = rng.choices(baseline, k=len(baseline))
+        candidate_sample = rng.choices(candidate, k=len(candidate))
+        deltas.append(
+            median(candidate_sample) / median(baseline_sample) - 1.0
+        )
+    deltas.sort()
+    return {
+        "lower_95": deltas[2_499],
+        "upper_95": deltas[97_499],
+    }
+
+
 def main() -> None:
     runs = {
         name: battery(COMPACT / f"{name}.json", COMPACT / f"{name}.log")
@@ -38,6 +67,13 @@ def main() -> None:
     medians = {
         group: {
             metric: median(runs[name][metric] for name in names)
+            for metric in METRICS
+        }
+        for group, names in GROUPS.items()
+    }
+    distributions = {
+        group: {
+            metric: summarize([runs[name][metric] for name in names])
             for metric in METRICS
         }
         for group, names in GROUPS.items()
@@ -57,24 +93,39 @@ def main() -> None:
         }
         for group in ("J500", "J1500")
     }
+    bootstrap_intervals = {
+        group: {
+            metric: bootstrap_median_delta(
+                [runs[name][metric] for name in GROUPS["J0"]],
+                [runs[name][metric] for name in GROUPS[group]],
+                seed=0x16B + group_index * 10 + metric_index,
+            )
+            for metric_index, metric in enumerate(
+                ("steady_tok_per_s", "missing_per_wave")
+            )
+        }
+        for group_index, group in enumerate(("J500", "J1500"))
+    }
     best = medians["J1500"]
     control = medians["A"]
     report = {
-        "schema": 2,
+        "schema": 3,
         "round": "N16b wake-jitter repeats",
         "date": "2026-07-19",
-        "status": "COMPLETED_OPERATOR_OVERRIDE",
+        "status": "N10_COMPLETED_OPERATOR_OVERRIDE",
         "strict_status": "NON_EQUIVALENT_OUTPUTS",
         "verdict": "PARTIAL_CONDITIONAL",
         "verdict_basis": (
-            "J1500 median steady improved between 3% and 8%; missing did not "
-            "halve. Output divergence makes this conditional, not same-operation "
-            "causal evidence."
+            "At n=10, J1500 median steady improved between 3% and 8%; "
+            "missing did not halve. Output divergence makes this conditional, "
+            "not same-operation causal evidence."
         ),
         "runs": runs,
         "groups": GROUPS,
         "medians": medians,
+        "distributions": distributions,
         "deltas": deltas,
+        "bootstrap_median_delta_intervals": bootstrap_intervals,
         "best_J_vs_A": {
             "best_J": 1500,
             "whole_delta": best["whole_tok_per_s"]
@@ -87,10 +138,19 @@ def main() -> None:
         "bit_identity": {
             name: runs[name]["output_sha256_prefix"] for name in runs
         },
+        "output_sha_distribution": {
+            group: dict(
+                Counter(
+                    runs[name]["output_sha256_prefix"] for name in names
+                )
+            )
+            for group, names in GROUPS.items()
+        },
         "provenance": {
             "original_predictions_commit": "7a5d993d",
             "repeat_predictions_commit": "197c08af",
             "operator_override_commit": "dcacc946",
+            "n10_predictions_commit": "61258e60",
             "instrument_commit": "3828ab5b",
             "instrument_removal_commit": "243b1293",
             "instrumented_engine_sha256": (
@@ -105,6 +165,9 @@ def main() -> None:
         "artifacts": {
             "override": (
                 "profiling-artifacts/n16b-wake-jitter/repeat-override.json"
+            ),
+            "n10_predictions": (
+                "profiling-artifacts/n16b-wake-jitter/n10-predictions.json"
             ),
             "runs": "profiling-artifacts/n16b-wake-jitter/arms/compact",
         },
