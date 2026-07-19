@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "round": "B5 per-working-set visible-token bound",
+  "date": "2026-07-18",
+  "verdict": "STOP",
+  "reason": "KvStore::visible_token_len is not monotonic for one live WorkingSetId, so an AtomicU64 fetch_max cache cannot preserve its semantics.",
+  "same_id_decreases": [
+    {
+      "mechanism": "mapped-page discard",
+      "example": "one full page at page_size=4: 4 -> 0",
+      "entry": "runtime/engine/src/inferlet/host/kv_working_set.rs:76-100",
+      "mutation": "runtime/engine/src/store/kv/page_table.rs:1203-1274"
+    },
+    {
+      "mechanism": "failed or abandoned normal fire",
+      "example": "committed 0 -> pending 1 -> abort 0",
+      "pending_publish": "runtime/engine/src/pipeline/fire/kv.rs:427-448",
+      "abort": "runtime/engine/src/store/kv.rs:737-750",
+      "production_failure_route": "runtime/engine/src/pipeline/fire.rs:1595-1629"
+    },
+    {
+      "mechanism": "explicit or device-geometry commit with empty token metadata",
+      "example": "full last-page prefix can become empty: 4 -> 0",
+      "empty_metadata": "runtime/engine/src/pipeline/fire/kv.rs:474-503",
+      "replacement": "runtime/engine/src/store/kv/page_table.rs:409-444"
+    }
+  ],
+  "definition": {
+    "visible": "Newest pending Some(token_len_after), otherwise committed_token_len.",
+    "visible_source": "runtime/engine/src/store/kv.rs:838-847",
+    "committed_source": "runtime/engine/src/store/kv.rs:983-1004",
+    "committed_formula": "(mapped_pages - 1) * page_size + written_prefix_of_last_page"
+  },
+  "non_decreasing_paths": {
+    "suspend_restore": "Backing residency changes only; hashes and mapped extent are unchanged.",
+    "fork_slice": "They create distinct WorkingSetIds and therefore do not establish same-ID monotonicity.",
+    "release_recreate": "Generation changes prevent a released ID from aliasing a later handle."
+  },
+  "implication": "Exact publication requires downward updates or version/reset semantics; both contradict the requested fetch_max-only monotonic design and are outside B5 scope.",
+  "actions_not_taken": [
+    "No B5 predictions were committed.",
+    "No production code was changed.",
+    "No B5 engine binary was built.",
+    "No smoke, matrix, or sampler run was started."
+  ],
+  "base": {
+    "branch_tip": "cb661ba8",
+    "b4_implementation_commits": [
+      "ae3292d6",
+      "5bc4500b"
+    ]
+  }
+}
