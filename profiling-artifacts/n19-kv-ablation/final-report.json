@@ -1,0 +1,356 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N19 cumulative KvStore ablation",
+  "status": "COMPLETED",
+  "runs": {
+    "0": [
+      {
+        "whole_tok_per_s": 26636.87238854641,
+        "steady_tok_per_s": 32816.48371355037,
+        "missing_per_wave": 28.746666666666666,
+        "deferred_per_wave": 10.693333333333333,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 280,
+        "device_first_full_ms": 191.631092,
+        "n5_wave_count": 75,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 3058
+      },
+      {
+        "whole_tok_per_s": 27127.80113793581,
+        "steady_tok_per_s": 36668.64416204901,
+        "missing_per_wave": 4.597222222222222,
+        "deferred_per_wave": 4.819444444444445,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 183,
+        "device_first_full_ms": 189.923669,
+        "n5_wave_count": 72,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2804
+      },
+      {
+        "whole_tok_per_s": 28362.68818287009,
+        "steady_tok_per_s": 35661.09476117699,
+        "missing_per_wave": 11.285714285714286,
+        "deferred_per_wave": 7.242857142857143,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 175,
+        "device_first_full_ms": 190.457408,
+        "n5_wave_count": 70,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1399
+      }
+    ],
+    "1": [
+      {
+        "whole_tok_per_s": 27332.312666847927,
+        "steady_tok_per_s": 36071.345864191855,
+        "missing_per_wave": 10.652777777777779,
+        "deferred_per_wave": 5.083333333333333,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 167,
+        "device_first_full_ms": 190.656617,
+        "n5_wave_count": 72,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2434
+      },
+      {
+        "whole_tok_per_s": 27746.92972087127,
+        "steady_tok_per_s": 36626.99722522848,
+        "missing_per_wave": 14.424657534246576,
+        "deferred_per_wave": 3.3698630136986303,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 288,
+        "device_first_full_ms": 189.253036,
+        "n5_wave_count": 73,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 3064
+      },
+      {
+        "whole_tok_per_s": 28997.426962841437,
+        "steady_tok_per_s": 36366.249421324734,
+        "missing_per_wave": 8.432835820895523,
+        "deferred_per_wave": 2.2238805970149254,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 166,
+        "device_first_full_ms": 193.533224,
+        "n5_wave_count": 67,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2464
+      }
+    ],
+    "2": [
+      {
+        "whole_tok_per_s": 30926.558250335376,
+        "steady_tok_per_s": 37931.468996611904,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.8253968253968254,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 185.69684,
+        "n5_wave_count": 63,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 4644
+      },
+      {
+        "whole_tok_per_s": 29899.08766829921,
+        "steady_tok_per_s": 37663.56174402528,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 1.9846153846153847,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 190.559975,
+        "n5_wave_count": 65,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 4251
+      },
+      {
+        "whole_tok_per_s": 30844.537829008583,
+        "steady_tok_per_s": 38503.90075364978,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.34375,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 188.707447,
+        "n5_wave_count": 64,
+        "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 4484
+      }
+    ]
+  },
+  "medians": {
+    "0": {
+      "whole_tok_per_s": 27127.80113793581,
+      "steady_tok_per_s": 35661.09476117699,
+      "missing_per_wave": 11.285714285714286,
+      "deferred_per_wave": 7.242857142857143,
+      "demotions": 183,
+      "device_first_full_ms": 190.457408
+    },
+    "1": {
+      "whole_tok_per_s": 27746.92972087127,
+      "steady_tok_per_s": 36366.249421324734,
+      "missing_per_wave": 10.652777777777779,
+      "deferred_per_wave": 3.3698630136986303,
+      "demotions": 167,
+      "device_first_full_ms": 190.656617
+    },
+    "2": {
+      "whole_tok_per_s": 30844.537829008583,
+      "steady_tok_per_s": 37931.468996611904,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 0.8253968253968254,
+      "demotions": 0,
+      "device_first_full_ms": 188.707447
+    }
+  },
+  "wave_runs": {
+    "0": [
+      {
+        "wave_count": 75,
+        "mean_width": 215.30666666666667,
+        "full_width_share": 0.6266666666666667,
+        "period_us_mean": 6556.2972972972975,
+        "full_driver_submit_us_mean": 1752.9574468085107,
+        "full_native_inflight_us_mean": 10989.255319148937
+      },
+      {
+        "wave_count": 72,
+        "mean_width": 246.06944444444446,
+        "full_width_share": 0.8472222222222222,
+        "period_us_mean": 6706.4647887323945,
+        "full_driver_submit_us_mean": 1809.8524590163934,
+        "full_native_inflight_us_mean": 10931.327868852459
+      },
+      {
+        "wave_count": 70,
+        "mean_width": 235.42857142857142,
+        "full_width_share": 0.7857142857142857,
+        "period_us_mean": 6579.507246376812,
+        "full_driver_submit_us_mean": 1923.8727272727272,
+        "full_native_inflight_us_mean": 11186.0
+      }
+    ],
+    "1": [
+      {
+        "wave_count": 72,
+        "mean_width": 240.25,
+        "full_width_share": 0.875,
+        "period_us_mean": 6727.774647887324,
+        "full_driver_submit_us_mean": 1872.4761904761904,
+        "full_native_inflight_us_mean": 11051.587301587302
+      },
+      {
+        "wave_count": 73,
+        "mean_width": 237.013698630137,
+        "full_width_share": 0.8082191780821918,
+        "period_us_mean": 6469.208333333333,
+        "full_driver_submit_us_mean": 1722.5254237288136,
+        "full_native_inflight_us_mean": 11226.0
+      },
+      {
+        "wave_count": 67,
+        "mean_width": 245.34328358208955,
+        "full_width_share": 0.8208955223880597,
+        "period_us_mean": 6738.515151515152,
+        "full_driver_submit_us_mean": 1756.6363636363637,
+        "full_native_inflight_us_mean": 11244.654545454545
+      }
+    ],
+    "2": [
+      {
+        "wave_count": 63,
+        "mean_width": 255.17460317460316,
+        "full_width_share": 0.6190476190476191,
+        "period_us_mean": 6693.967741935484,
+        "full_driver_submit_us_mean": 1683.7179487179487,
+        "full_native_inflight_us_mean": 11721.692307692309
+      },
+      {
+        "wave_count": 65,
+        "mean_width": 254.01538461538462,
+        "full_width_share": 0.38461538461538464,
+        "period_us_mean": 6752.75,
+        "full_driver_submit_us_mean": 1686.72,
+        "full_native_inflight_us_mean": 11816.68
+      },
+      {
+        "wave_count": 64,
+        "mean_width": 255.65625,
+        "full_width_share": 0.796875,
+        "period_us_mean": 6647.412698412699,
+        "full_driver_submit_us_mean": 1661.0588235294117,
+        "full_native_inflight_us_mean": 10972.137254901962
+      }
+    ]
+  },
+  "wave_medians": {
+    "0": {
+      "wave_count": 72,
+      "mean_width": 235.42857142857142,
+      "full_width_share": 0.7857142857142857,
+      "period_us_mean": 6579.507246376812,
+      "full_driver_submit_us_mean": 1809.8524590163934,
+      "full_native_inflight_us_mean": 10989.255319148937
+    },
+    "1": {
+      "wave_count": 72,
+      "mean_width": 240.25,
+      "full_width_share": 0.8208955223880597,
+      "period_us_mean": 6727.774647887324,
+      "full_driver_submit_us_mean": 1756.6363636363637,
+      "full_native_inflight_us_mean": 11226.0
+    },
+    "2": {
+      "wave_count": 64,
+      "mean_width": 255.17460317460316,
+      "full_width_share": 0.6190476190476191,
+      "period_us_mean": 6693.967741935484,
+      "full_driver_submit_us_mean": 1683.7179487179487,
+      "full_native_inflight_us_mean": 11721.692307692309
+    }
+  },
+  "incremental_deltas": {
+    "L1-L0": {
+      "whole": 0.02282266003747946,
+      "steady": 0.019773780498612892,
+      "missing": -0.0560829817158931,
+      "deferred": -0.5347329172408203
+    },
+    "L2-L1": {
+      "whole": 0.11163786910114548,
+      "steady": 0.04304044547330599,
+      "missing": -1.0,
+      "deferred": -0.755065169699316
+    }
+  },
+  "L2_vs_L0": {
+    "whole": 0.13700840227242916,
+    "steady": 0.06366529829327039,
+    "missing": -1.0,
+    "deferred": -0.886039886039886
+  },
+  "L3_context": {
+    "battery": {
+      "whole_tok_per_s": 34081.10857788345,
+      "steady_tok_per_s": 47923.95875541458,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 0.013888888888888888,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 0,
+      "device_first_full_ms": 186.178673,
+      "n5_wave_count": 72,
+      "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "9987098e7d0ee422",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1616
+    },
+    "wave_metrics": {
+      "wave_count": 72,
+      "mean_width": 255.98611111111111,
+      "full_width_share": 0.9861111111111112,
+      "period_us_mean": 5329.619718309859,
+      "full_driver_submit_us_mean": 1763.1408450704225,
+      "full_native_inflight_us_mean": 8303.084507042253
+    },
+    "vs_L2_r1": {
+      "whole": 0.10200133820302715,
+      "steady": 0.26343534862030293
+    },
+    "gpu_contaminated": true
+  },
+  "verdicts": {
+    "L1_commit_metadata": "SMALL",
+    "L2_deferred_finalize": "SUPPORTED",
+    "L3_total_path": "UPPER_BOUND_GPU_CONTAMINATED"
+  },
+  "provenance": {
+    "predictions_commit": "3828329f",
+    "implementation_commit": "5e05fc0b",
+    "repeat_predictions_commit": "b3a4e8f4",
+    "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14"
+  },
+  "artifacts": {
+    "runs": "profiling-artifacts/n19-kv-ablation/arms/compact",
+    "binary": "profiling-artifacts/n19-kv-ablation/binaries/diag"
+  }
+}
