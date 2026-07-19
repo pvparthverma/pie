@@ -1,0 +1,130 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N16d preparation-epoch double-buffer diagnostic",
+  "status": "COMPLETED_STOPPED",
+  "verdict": "REFUTED_PROXY",
+  "verdict_basis": "Scheduler-pass epochs reduced steady by 6.20% and created missing/deferred work. Their median size was only 3, so they did not approximate one prepared wave.",
+  "runs": {
+    "default-r1": {
+      "whole_tok_per_s": 26736.248777152123,
+      "steady_tok_per_s": 37002.22418346706,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 0.5070422535211268,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 217,
+      "device_first_full_ms": 185.739026,
+      "n5_wave_count": 71,
+      "engine_sha256": "0610ce87ca7481d2cb44028f35f946f2ad30594366787e3ba8f0415b1462cefd",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1884
+    },
+    "epoch-r1": {
+      "whole_tok_per_s": 26907.487872717473,
+      "steady_tok_per_s": 34708.0152484157,
+      "missing_per_wave": 9.80281690140845,
+      "deferred_per_wave": 8.070422535211268,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 8,
+      "device_first_full_ms": 185.52896,
+      "n5_wave_count": 71,
+      "engine_sha256": "0610ce87ca7481d2cb44028f35f946f2ad30594366787e3ba8f0415b1462cefd",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 3621
+    }
+  },
+  "deltas": {
+    "whole": 0.006404753972505173,
+    "steady": -0.06200191976774283,
+    "deferred": 14.916666666666668
+  },
+  "epoch_sizes": {
+    "count": 2271,
+    "total_preparations": 33024,
+    "min": 1,
+    "p50": 3.0,
+    "p90": 43.0,
+    "p99": 135.20000000000073,
+    "max": 256,
+    "mean": 14.541611624834875,
+    "most_common": [
+      [
+        1,
+        927
+      ],
+      [
+        2,
+        205
+      ],
+      [
+        3,
+        91
+      ],
+      [
+        4,
+        69
+      ],
+      [
+        8,
+        56
+      ],
+      [
+        5,
+        54
+      ],
+      [
+        6,
+        52
+      ],
+      [
+        7,
+        51
+      ],
+      [
+        9,
+        45
+      ],
+      [
+        16,
+        32
+      ],
+      [
+        10,
+        30
+      ],
+      [
+        11,
+        30
+      ],
+      [
+        18,
+        26
+      ],
+      [
+        19,
+        22
+      ],
+      [
+        21,
+        22
+      ]
+    ]
+  },
+  "interpretation": "Batching by scheduler dispatch pass is not wave double-buffering. It fragments the preparation stream into small publication epochs and delays credits without a complete ReadyWavePlan.",
+  "provenance": {
+    "predictions_commit": "c2a10d28",
+    "instrument_commit": "46c41ff5",
+    "diagnostic_engine_sha256": "0610ce87ca7481d2cb44028f35f946f2ad30594366787e3ba8f0415b1462cefd"
+  },
+  "artifacts": {
+    "predictions": "profiling-artifacts/n16d-prep-epoch/predictions.json",
+    "runs": "profiling-artifacts/n16d-prep-epoch/arms/compact",
+    "binary": "profiling-artifacts/n16d-prep-epoch/binaries/diag"
+  }
+}

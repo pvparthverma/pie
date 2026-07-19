@@ -107,15 +107,6 @@ fn max_fire_retries() -> u32 {
     })
 }
 
-fn diag_prep_epoch() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("PIE_DIAG_PREP_EPOCH")
-            .ok()
-            .is_some_and(|value| value == "1")
-    })
-}
-
 pub(crate) struct PendingRequest {
     pub(crate) logical_fire_id: u64,
     pub(crate) request: crate::driver::LaunchPlan,
@@ -1491,84 +1482,42 @@ enum QueuedItem {
     },
 }
 
-enum PreparationWork {
-    Single(PendingRequest),
-    Epoch(Vec<PendingRequest>),
-}
-
-#[cfg(test)]
-impl PreparationWork {
-    fn into_requests(self) -> Vec<PendingRequest> {
-        match self {
-            Self::Single(request) => vec![request],
-            Self::Epoch(requests) => requests,
-        }
-    }
-}
-
-fn run_preparation(
-    mut request: PendingRequest,
-    stats: &Arc<SchedulerStats>,
-) -> (
-    PendingRequest,
-    std::result::Result<super::PreparedLaunch, LaunchPreparationError>,
-) {
-    if let Some(timing) = request.timing.as_mut() {
-        timing.prepare_started_us = Some(super::fire_timing_now_us());
-    }
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::probe_fire!(
-            stats.fire.pre_dispatch.fire_prepare_us,
-            request
-                .preparation
-                .as_mut()
-                .expect("prepare job carries a preparation")(&mut request.request)
-        )
-    }))
-    .unwrap_or_else(|_| {
-        Err(LaunchPreparationError::Failed(
-            "dispatch preparation panicked".to_string(),
-        ))
-    });
-    if let Some(timing) = request.timing.as_mut() {
-        timing.prepared_us = Some(super::fire_timing_now_us());
-    }
-    (request, result)
-}
-
 fn spawn_preparation_worker(
-    rx: crossbeam::channel::Receiver<PreparationWork>,
+    rx: crossbeam::channel::Receiver<PendingRequest>,
     tx: crossbeam::channel::Sender<SchedulerItem>,
     stats: Arc<SchedulerStats>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     std::thread::Builder::new()
         .name("pie-prepare".to_string())
         .spawn(move || {
-            while let Ok(work) = rx.recv() {
-                match work {
-                    PreparationWork::Single(request) => {
-                        let (request, result) = run_preparation(request, &stats);
-                        if tx
-                            .send(SchedulerItem::PreparationFinished { request, result })
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                    PreparationWork::Epoch(requests) => {
-                        let results: Vec<_> = requests
-                            .into_iter()
-                            .map(|request| run_preparation(request, &stats))
-                            .collect();
-                        for (request, result) in results {
-                            if tx
-                                .send(SchedulerItem::PreparationFinished { request, result })
-                                .is_err()
-                            {
-                                return;
-                            }
-                        }
-                    }
+            while let Ok(mut request) = rx.recv() {
+                if let Some(timing) = request.timing.as_mut() {
+                    timing.prepare_started_us = Some(super::fire_timing_now_us());
+                }
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::probe_fire!(
+                        stats.fire.pre_dispatch.fire_prepare_us,
+                        request
+                            .preparation
+                            .as_mut()
+                            .expect("prepare job carries a preparation")(
+                            &mut request.request
+                        )
+                    )
+                }))
+                .unwrap_or_else(|_| {
+                    Err(LaunchPreparationError::Failed(
+                        "dispatch preparation panicked".to_string(),
+                    ))
+                });
+                if let Some(timing) = request.timing.as_mut() {
+                    timing.prepared_us = Some(super::fire_timing_now_us());
+                }
+                if tx
+                    .send(SchedulerItem::PreparationFinished { request, result })
+                    .is_err()
+                {
+                    break;
                 }
             }
         })
@@ -3396,7 +3345,7 @@ impl BatchScheduler {
         frozen_pipelines: &HashSet<ProcessId>,
         in_flight_launches: &mut VecDeque<PendingLaunchBatch>,
         in_flight_control: &mut Option<PendingControl>,
-        preparation_tx: &crossbeam::channel::Sender<PreparationWork>,
+        preparation_tx: &crossbeam::channel::Sender<PendingRequest>,
         active_preparations: &mut HashSet<PreparationLane>,
         page_size: u32,
         limits: SchedulerLimits,
@@ -3406,9 +3355,6 @@ impl BatchScheduler {
     ) -> (bool, Option<Duration>) {
         let mut progress = false;
         let mut wait_hint = None;
-        let epoch_mode = diag_prep_epoch();
-        let epoch_already_in_flight = epoch_mode && !active_preparations.is_empty();
-        let mut preparation_epoch = Vec::new();
         // Busy-close rotations this pass: bounded so a queue of nothing but
         // busy closes breaks out instead of spinning.
         let mut close_rotations = 0usize;
@@ -3418,9 +3364,6 @@ impl BatchScheduler {
             };
             match item {
                 QueuedItem::Prepare(_) => {
-                    if epoch_already_in_flight && preparation_epoch.is_empty() {
-                        break;
-                    }
                     let lane = match pending.front() {
                         Some(QueuedItem::Prepare(request)) => request.preparation_lane(),
                         _ => unreachable!(),
@@ -3508,12 +3451,7 @@ impl BatchScheduler {
                         progress = true;
                         continue;
                     }
-                    if epoch_mode {
-                        preparation_epoch.push(request);
-                    } else if preparation_tx
-                        .send(PreparationWork::Single(request))
-                        .is_err()
-                    {
+                    if preparation_tx.send(request).is_err() {
                         panic!("preparation worker stopped");
                     }
                     let inserted = active_preparations.insert(lane);
@@ -3828,22 +3766,6 @@ impl BatchScheduler {
                     // burst.
                     break;
                 }
-            }
-        }
-        if !preparation_epoch.is_empty() {
-            if super::ledger_timing_enabled() {
-                super::fire_timing_write(&serde_json::json!({
-                    "schema": 1,
-                    "source": "scheduler",
-                    "event": "preparation_epoch",
-                    "size": preparation_epoch.len(),
-                }));
-            }
-            if preparation_tx
-                .send(PreparationWork::Epoch(preparation_epoch))
-                .is_err()
-            {
-                panic!("preparation worker stopped");
             }
         }
         (progress, wait_hint)
@@ -5161,7 +5083,7 @@ mod tests {
 
     fn dispatch_test_preparations(
         pending: &mut VecDeque<QueuedItem>,
-        preparation_tx: &crossbeam::channel::Sender<PreparationWork>,
+        preparation_tx: &crossbeam::channel::Sender<PendingRequest>,
         active_preparations: &mut HashSet<PreparationLane>,
     ) -> bool {
         let limits = SchedulerLimits {
@@ -6323,7 +6245,6 @@ mod tests {
         assert_eq!(
             preparation_rx
                 .try_iter()
-                .flat_map(PreparationWork::into_requests)
                 .map(|request| request.preparation_lane())
                 .collect::<Vec<_>>(),
             expected
@@ -6348,12 +6269,7 @@ mod tests {
             &preparation_tx,
             &mut active_preparations,
         ));
-        let first = preparation_rx
-            .try_recv()
-            .expect("first preparation queued")
-            .into_requests()
-            .pop()
-            .expect("single preparation");
+        let first = preparation_rx.try_recv().expect("first preparation queued");
         assert_eq!(first.logical_fire_id, first_fire);
         assert!(preparation_rx.try_recv().is_err());
         assert_eq!(active_preparations, HashSet::from([lane]));
@@ -6401,9 +6317,6 @@ mod tests {
             preparation_rx
                 .try_recv()
                 .expect("second preparation queued after first finished")
-                .into_requests()
-                .pop()
-                .expect("single preparation")
                 .logical_fire_id,
             second_fire
         );
