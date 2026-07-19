@@ -51,6 +51,42 @@ use crate::store::rs::working_set::RsWorkingSet;
 use lease::DevGeo;
 use pie_ptir::container::HostRole;
 
+fn diag_prep_try_kv() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PIE_DIAG_PREP_TRY_KV")
+            .ok()
+            .is_some_and(|value| value == "1")
+    })
+}
+
+fn with_dispatch_prep_kv<T>(
+    store: &Mutex<crate::store::kv::KvStore>,
+    operation: impl FnOnce(&mut crate::store::kv::KvStore) -> T,
+) -> Result<T, crate::scheduler::LaunchPreparationError> {
+    if !diag_prep_try_kv() {
+        return Ok(crate::store::registry::with_kv_lock(
+            store,
+            "host-other",
+            operation,
+        ));
+    }
+    let mut guard = match store.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) => {
+            return Err(crate::scheduler::LaunchPreparationError::Retry(
+                "diagnostic: KV store busy".to_string(),
+            ));
+        }
+        Err(std::sync::TryLockError::Poisoned(_)) => {
+            return Err(crate::scheduler::LaunchPreparationError::Failed(
+                "diagnostic: KV store mutex poisoned".to_string(),
+            ));
+        }
+    };
+    Ok(operation(&mut guard))
+}
+
 /// A pass's in-flight fires, submit order. The queue mutex is never held across
 /// an await; the async finalizer gate serializes pop-through-finalize instead.
 pub struct PendingFireQueue {
@@ -1007,9 +1043,8 @@ pub async fn submit_pass<C: FireContext>(
                 && let Some(orchestrator) = crate::store::reclaim::contention()
                 && orchestrator.allocation_requires_grant()
             {
-                let requested = crate::store::registry::with_kv_lock(
+                let requested = with_dispatch_prep_kv(
                     &stores.kv,
-                    "host-other",
                     |kv_store| {
                         kv::required_pages(
                             kv_store,
@@ -1024,7 +1059,7 @@ pub async fn submit_pass<C: FireContext>(
                             ))
                         })
                     },
-                )?;
+                )??;
                 if requested > 0 && !acquire_started.swap(true, Ordering::AcqRel) {
                     let reclaimable =
                         reclaimable_probe(model, driver, pid, process_working_sets.clone());
@@ -1053,9 +1088,8 @@ pub async fn submit_pass<C: FireContext>(
                     ));
                 }
             }
-            let prepared = crate::store::registry::with_kv_lock(
+            let prepared = with_dispatch_prep_kv(
                 &stores.kv,
-                "host-other",
                 |kv_store| {
                 match grant {
                     Some(granted) => kv::prepare_granted(
@@ -1076,7 +1110,7 @@ pub async fn submit_pass<C: FireContext>(
                         hash_tokens.as_deref(),
                     ),
                 }
-            });
+            })?;
             match prepared {
                 Ok((projection, (copy_src, copy_dst), translation, txn)) => {
                     let translation_version = txn.mapping_version();
@@ -1092,16 +1126,15 @@ pub async fn submit_pass<C: FireContext>(
                     })
                 }
                 Err(kv::KvError::OutOfPages { requested, .. }) => {
-                    let reclaimed = crate::store::registry::with_kv_lock(
+                    let reclaimed = with_dispatch_prep_kv(
                         &stores.kv,
-                        "host-other",
                         |kv_store| {
                             let epoch = kv_store.current_epoch();
                             let reclaimed = kv_store.drop_unused_cache_leases(epoch);
                             kv_store.retire_idle();
                             reclaimed
                         },
-                    );
+                    )?;
                     if reclaimed == 0
                         && let Some(orchestrator) = crate::store::reclaim::contention()
                     {
