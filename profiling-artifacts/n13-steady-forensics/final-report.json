@@ -1,0 +1,1226 @@
+{
+  "accounting_audit": {
+    "H2": "UNSUPPORTED",
+    "b2": {
+      "deferred_lines": "5a65430e runtime/engine/src/scheduler/worker.rs:3164-3281",
+      "deferred_population": "Unchanged from baseline.",
+      "demotion_lines": "5a65430e runtime/engine/src/scheduler/quorum.rs:687-727",
+      "demotion_population": "Same post-assembly eligibility; pending-bind waves hold before reaching demotion.",
+      "missing_lines": "5a65430e runtime/engine/src/scheduler/quorum.rs:609-669",
+      "missing_population": "Same emitted-wave population; pending-bind IDs are additionally missing but cannot emit a wave until pending binds clear."
+    },
+    "baseline": {
+      "deferred_lines": "de54822a runtime/engine/src/scheduler/worker.rs:2900-3017",
+      "deferred_population": "Unique process IDs with queued launches excluded by ordering/grouping or beyond the composed candidate.",
+      "demotion_lines": "de54822a runtime/engine/src/scheduler/quorum.rs:635-675",
+      "demotion_population": "Missing pipelines not submitted, after grace/activity tests.",
+      "missing_lines": "de54822a runtime/engine/src/scheduler/quorum.rs:570-585",
+      "missing_population": "Active, non-demoted, below-depth pipelines absent from the candidate and not composer-deferred."
+    },
+    "demotion_halving": {
+      "b2_actual_demotions": 326,
+      "b2_trigger_events": 37,
+      "baseline_actual_demotions": 511,
+      "baseline_trigger_events": 70,
+      "mechanism": "fewer and later trigger events, not a different N5 eligibility population"
+    },
+    "missing_delta_definitional_share": 0.0,
+    "n5_population_check": {
+      "b2_first_ready_before_n5": 256,
+      "baseline_first_ready_before_n5": 256,
+      "pending_bind_controls_in_n5": 0,
+      "processes_per_arm": 256
+    }
+  },
+  "artifacts": {
+    "derived": "profiling-artifacts/n13-steady-forensics/derived",
+    "phase_a": "profiling-artifacts/n13-steady-forensics/phase-a",
+    "predictions": "profiling-artifacts/n13-steady-forensics/predictions.json",
+    "sched_trace": "profiling-artifacts/n13-steady-forensics/phase-b/sched-trace"
+  },
+  "lane_identity_and_demotions": {
+    "b2": {
+      "deferred": {
+        "coefficient_of_variation": 0.26573871365320684,
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/b2.n5-deferred-inferred.csv",
+        "exact_count_match_fraction": 0.3108108108108108,
+        "identity_status": "unresolved",
+        "per_lane_max": 20,
+        "per_lane_p50": 8.0,
+        "reason": "Trace records deferred counts but not identities; ready-backlog inference does not reconcile every wave.",
+        "top_10_share": 0.07229477611940298,
+        "total_occurrences": 2144,
+        "unique_lanes": 256
+      },
+      "demotions": {
+        "actual_demotions": {
+          "coefficient_of_variation": 0.335577774998217,
+          "per_lane_max": 3,
+          "per_lane_p50": 2.0,
+          "top_10_share": 0.0736196319018405,
+          "total_occurrences": 326,
+          "unique_lanes": 206
+        },
+        "event_time_ms": {
+          "max": 1163.7721390075683,
+          "min": 246.47713900756835,
+          "p50": 942.1351390075683
+        },
+        "n5_actual_demotions": 0,
+        "n5_trigger_events": 11,
+        "trigger_events": 37
+      },
+      "first_ready_before_n5": 256,
+      "measured_processes": 256,
+      "missing": {
+        "coefficient_of_variation": 0.23008855713568366,
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/b2.n5-missing-lanes.csv",
+        "identity": "rotating fleet-wide",
+        "per_lane_max": 10,
+        "per_lane_p50": 7.0,
+        "recorded_total": 1666,
+        "top_10_share": 0.055222088835534214,
+        "total_occurrences": 1666,
+        "unique_lanes": 256
+      }
+    },
+    "baseline": {
+      "deferred": {
+        "coefficient_of_variation": 0.29920654474131686,
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/baseline.n5-deferred-inferred.csv",
+        "exact_count_match_fraction": 0.35064935064935066,
+        "identity_status": "unresolved",
+        "per_lane_max": 15,
+        "per_lane_p50": 8.0,
+        "reason": "Trace records deferred counts but not identities; ready-backlog inference does not reconcile every wave.",
+        "top_10_share": 0.06732673267326733,
+        "total_occurrences": 2020,
+        "unique_lanes": 256
+      },
+      "demotions": {
+        "actual_demotions": {
+          "coefficient_of_variation": 0.374692784724732,
+          "per_lane_max": 4,
+          "per_lane_p50": 2,
+          "top_10_share": 0.07632093933463796,
+          "total_occurrences": 511,
+          "unique_lanes": 253
+        },
+        "event_time_ms": {
+          "max": 1137.349807006836,
+          "min": 10.227807006835938,
+          "p50": 244.20180700683593
+        },
+        "n5_actual_demotions": 7,
+        "n5_trigger_events": 9,
+        "trigger_events": 70
+      },
+      "first_ready_before_n5": 256,
+      "measured_processes": 256,
+      "missing": {
+        "coefficient_of_variation": 0.30826910098023785,
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/baseline.n5-missing-lanes.csv",
+        "identity": "rotating fleet-wide",
+        "per_lane_max": 6,
+        "per_lane_p50": 4.0,
+        "recorded_total": 1021,
+        "top_10_share": 0.058765915768854066,
+        "total_occurrences": 1021,
+        "unique_lanes": 256
+      }
+    }
+  },
+  "limitations": [
+    "Three of four off-CPU captures failed the inherited +/-0.5% throughput gate, so H4 magnitude is conditional.",
+    "Deferred lane identities are not present in compact/full/scheduler trace schemas; ready-backlog inference did not reconcile every wave.",
+    "profile-bpfcc failed to compile on this kernel and perf produced zero samples; exact /proc CPU ticks show B2 did not increase on-CPU fraction."
+  ],
+  "phase_a": {
+    "H4": {
+      "gate_status": "conditional",
+      "threshold_ratio": 1.5,
+      "verdict": "CONFIRMED"
+    },
+    "captures": [
+      {
+        "arm": "baseline",
+        "battery": {
+          "close_failures": 0,
+          "deferred_per_wave": 1.0833333333333333,
+          "demotions": 299,
+          "depth_capped_per_wave": 0.0,
+          "device_first_full_ms": 284.273189,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+          "missing_per_wave": 0.0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "steady_tok_per_s": 40623.68944402621,
+          "whole_tok_per_s": 29010.72367226438
+        },
+        "gate_status": "accepted",
+        "offcpu": {
+          "categories": {
+            "idle_park": {
+              "captive_fraction": 0.07358017857142857,
+              "us": 412049
+            },
+            "kv_mutex": {
+              "captive_fraction": 0.028685357142857144,
+              "us": 160638
+            },
+            "other_block": {
+              "captive_fraction": 0.013957857142857143,
+              "us": 78164
+            },
+            "rpc_recv": {
+              "captive_fraction": 0.0807975,
+              "us": 452466
+            }
+          },
+          "examples": {
+            "idle_park": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall"
+              ],
+              "tid": 756243,
+              "us": 61419
+            },
+            "kv_mutex": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ],
+              "tid": 756235,
+              "us": 9469
+            },
+            "other_block": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ],
+              "tid": 756233,
+              "us": 48422
+            },
+            "rpc_recv": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_"
+              ],
+              "tid": 756239,
+              "us": 31717
+            }
+          },
+          "main_worker_threads": 16,
+          "rpc_plus_kv_captive_fraction": 0.10948285714285715
+        },
+        "raw": "profiling-artifacts/n13-steady-forensics/phase-a/baseline-offcpu-r1.offcpu.txt",
+        "repetition": 1,
+        "rpc_stack_families_us": {
+          "drain_settled_block_on": 47115,
+          "scheduler_crossbeam": 405260
+        },
+        "whole_delta_fraction": -0.004096924535162749
+      },
+      {
+        "arm": "baseline",
+        "battery": {
+          "close_failures": 0,
+          "deferred_per_wave": 3.5205479452054793,
+          "demotions": 300,
+          "depth_capped_per_wave": 0.0,
+          "device_first_full_ms": 275.769296,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+          "missing_per_wave": 11.10958904109589,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "steady_tok_per_s": 39620.623918596626,
+          "whole_tok_per_s": 29473.06707297558
+        },
+        "gate_status": "conditional",
+        "offcpu": {
+          "categories": {
+            "idle_park": {
+              "captive_fraction": 0.03754,
+              "us": 210224
+            },
+            "kv_mutex": {
+              "captive_fraction": 0.07273857142857143,
+              "us": 407336
+            },
+            "other_block": {
+              "captive_fraction": 0.03248821428571429,
+              "us": 181934
+            },
+            "rpc_recv": {
+              "captive_fraction": 0.09674214285714286,
+              "us": 541756
+            }
+          },
+          "examples": {
+            "idle_park": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall"
+              ],
+              "tid": 756932,
+              "us": 18244
+            },
+            "kv_mutex": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ],
+              "tid": 756947,
+              "us": 26889
+            },
+            "other_block": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ],
+              "tid": 756944,
+              "us": 157121
+            },
+            "rpc_recv": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNCNvMs_NtNtCsjOOnGFEicqc_17crossbeam_channel7flavors5arrayINtB6_7ChannelINtNtCs13ARFDxRLcQ_4core6result6ResultNtNtNtCs99wcsbUnc1E_10pie_engine6driver10completion20SubmissionCompletionNtCsj2AH1aHaXs5_6anyhow5ErrorEE4recvs_0B1R_"
+              ],
+              "tid": 756943,
+              "us": 43017
+            }
+          },
+          "main_worker_threads": 16,
+          "rpc_plus_kv_captive_fraction": 0.1694807142857143
+        },
+        "raw": "profiling-artifacts/n13-steady-forensics/phase-a/baseline-offcpu-r2.offcpu.txt",
+        "repetition": 2,
+        "rpc_stack_families_us": {
+          "drain_settled_block_on": 53193,
+          "scheduler_crossbeam": 488447
+        },
+        "whole_delta_fraction": 0.011774765529892983
+      },
+      {
+        "arm": "b2",
+        "battery": {
+          "close_failures": 0,
+          "deferred_per_wave": 3.8529411764705883,
+          "demotions": 151,
+          "depth_capped_per_wave": 0.0,
+          "device_first_full_ms": 190.714362,
+          "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+          "missing_per_wave": 8.338235294117647,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "steady_tok_per_s": 36095.34686603088,
+          "whole_tok_per_s": 28536.63854529465
+        },
+        "gate_status": "conditional",
+        "offcpu": {
+          "categories": {
+            "idle_park": {
+              "captive_fraction": 0.05078660714285714,
+              "us": 284405
+            },
+            "kv_mutex": {
+              "captive_fraction": 0.17311857142857143,
+              "us": 969464
+            },
+            "other_block": {
+              "captive_fraction": 0.005096607142857143,
+              "us": 28541
+            },
+            "rpc_recv": {
+              "captive_fraction": 0.07449714285714286,
+              "us": 417184
+            }
+          },
+          "examples": {
+            "idle_park": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall"
+              ],
+              "tid": 756622,
+              "us": 24787
+            },
+            "kv_mutex": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ],
+              "tid": 756618,
+              "us": 51126
+            },
+            "other_block": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ],
+              "tid": 756623,
+              "us": 16131
+            },
+            "rpc_recv": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNCINvNtCs25PEC7Mxk45_16futures_executor10local_pool12run_executorINtNtCs13ARFDxRLcQ_4core6result6ResultbNtCsj2AH1aHaXs5_6anyhow5ErrorENCINvB4_8block_onNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire13drain_settledNtNtNtNtB2z_8inferlet7process3ctx10ProcessCtxE0E0E0B2z_.llvm.14434623392614056120",
+                "[unknown]",
+                "[unknown]"
+              ],
+              "tid": 756617,
+              "us": 29600
+            }
+          },
+          "main_worker_threads": 16,
+          "rpc_plus_kv_captive_fraction": 0.24761571428571427
+        },
+        "raw": "profiling-artifacts/n13-steady-forensics/phase-a/b2-offcpu-r1.offcpu.txt",
+        "repetition": 1,
+        "rpc_stack_families_us": {
+          "drain_settled_block_on": 417072
+        },
+        "whole_delta_fraction": 0.013784176139771676
+      },
+      {
+        "arm": "b2",
+        "battery": {
+          "close_failures": 0,
+          "deferred_per_wave": 2.2083333333333335,
+          "demotions": 159,
+          "depth_capped_per_wave": 0.0,
+          "device_first_full_ms": 190.42461,
+          "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+          "missing_per_wave": 20.569444444444443,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "steady_tok_per_s": 36293.69436408418,
+          "whole_tok_per_s": 28329.484919540504
+        },
+        "gate_status": "conditional",
+        "offcpu": {
+          "categories": {
+            "idle_park": {
+              "captive_fraction": 0.06516607142857143,
+              "us": 364930
+            },
+            "kv_mutex": {
+              "captive_fraction": 0.22095178571428573,
+              "us": 1237330
+            },
+            "other_block": {
+              "captive_fraction": 0.006952142857142857,
+              "us": 38932
+            },
+            "rpc_recv": {
+              "captive_fraction": 0.06143875,
+              "us": 344057
+            }
+          },
+          "examples": {
+            "idle_park": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall"
+              ],
+              "tid": 757225,
+              "us": 29286
+            },
+            "kv_mutex": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNvMs5_NtNtNtCs3Hx2NU1n1SL_3std4sync6poison5mutexINtB5_5MutexNtNtNtCs99wcsbUnc1E_10pie_engine5store2kv7KvStoreE4lockB13_"
+              ],
+              "tid": 757232,
+              "us": 68210
+            },
+            "other_block": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "schedule_hrtimeout_range_clock",
+                "schedule_hrtimeout_range",
+                "ep_poll",
+                "do_epoll_wait",
+                "__x64_sys_epoll_wait",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "__syscall_cancel_arch",
+                "epoll_wait",
+                "_RNvMNtCsfrEXsYRd36x_3mio4pollNtB2_4Poll4poll"
+              ],
+              "tid": 757224,
+              "us": 21712
+            },
+            "rpc_recv": {
+              "frames": [
+                "finish_task_switch.isra.0",
+                "schedule",
+                "futex_do_wait",
+                "__futex_wait",
+                "futex_wait",
+                "do_futex",
+                "__x64_sys_futex",
+                "x64_sys_call",
+                "do_syscall_64",
+                "entry_SYSCALL_64_after_hwframe",
+                "--",
+                "syscall",
+                "_RNCINvNtCs25PEC7Mxk45_16futures_executor10local_pool12run_executorINtNtCs13ARFDxRLcQ_4core6result6ResultbNtCsj2AH1aHaXs5_6anyhow5ErrorENCINvB4_8block_onNCINvNtNtCs99wcsbUnc1E_10pie_engine8pipeline4fire13drain_settledNtNtNtNtB2z_8inferlet7process3ctx10ProcessCtxE0E0E0B2z_.llvm.14434623392614056120",
+                "[unknown]",
+                "[unknown]"
+              ],
+              "tid": 757225,
+              "us": 27862
+            }
+          },
+          "main_worker_threads": 16,
+          "rpc_plus_kv_captive_fraction": 0.28239053571428574
+        },
+        "raw": "profiling-artifacts/n13-steady-forensics/phase-a/b2-offcpu-r2.offcpu.txt",
+        "repetition": 2,
+        "rpc_stack_families_us": {
+          "drain_settled_block_on": 343970,
+          "scheduler_crossbeam": 1
+        },
+        "whole_delta_fraction": 0.0064248977340057856
+      }
+    ],
+    "controls": {
+      "b2": {
+        "close_failures": 0,
+        "deferred_per_wave": 8.08695652173913,
+        "demotions": 268,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 188.260969,
+        "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+        "missing_per_wave": 14.0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 34588.76650971054,
+        "whole_tok_per_s": 28148.632832241277
+      },
+      "baseline": {
+        "close_failures": 0,
+        "deferred_per_wave": 1.2916666666666667,
+        "demotions": 342,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 291.75745,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "missing_per_wave": 0.0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 40757.469582670696,
+        "whole_tok_per_s": 29130.06735994227
+      }
+    },
+    "cpu_ticks": {
+      "b2": {
+        "delta_ticks": 15,
+        "duration_s": 0.350164146,
+        "end_ticks": {
+          "761126": 16,
+          "761127": 17,
+          "761128": 19,
+          "761129": 18,
+          "761130": 19,
+          "761131": 17,
+          "761132": 18,
+          "761133": 20,
+          "761134": 18,
+          "761135": 18,
+          "761136": 18,
+          "761137": 18,
+          "761138": 16,
+          "761139": 19,
+          "761140": 17,
+          "761141": 18
+        },
+        "on_cpu_core_seconds": 0.15,
+        "on_cpu_fraction": 0.026773157980600332,
+        "start_ticks": {
+          "761126": 16,
+          "761127": 16,
+          "761128": 17,
+          "761129": 17,
+          "761130": 18,
+          "761131": 17,
+          "761132": 17,
+          "761133": 18,
+          "761134": 17,
+          "761135": 17,
+          "761136": 18,
+          "761137": 17,
+          "761138": 15,
+          "761139": 18,
+          "761140": 16,
+          "761141": 17
+        },
+        "ticks_per_second": 100,
+        "tids": [
+          761126,
+          761127,
+          761128,
+          761129,
+          761130,
+          761131,
+          761132,
+          761133,
+          761134,
+          761135,
+          761136,
+          761137,
+          761138,
+          761139,
+          761140,
+          761141
+        ]
+      },
+      "baseline": {
+        "delta_ticks": 16,
+        "duration_s": 0.350153996,
+        "end_ticks": {
+          "760600": 18,
+          "760601": 16,
+          "760602": 18,
+          "760603": 16,
+          "760604": 18,
+          "760605": 17,
+          "760606": 18,
+          "760607": 17,
+          "760608": 17,
+          "760609": 15,
+          "760610": 18,
+          "760611": 17,
+          "760612": 19,
+          "760613": 18,
+          "760614": 18,
+          "760615": 15
+        },
+        "on_cpu_core_seconds": 0.16,
+        "on_cpu_fraction": 0.028558862998096412,
+        "start_ticks": {
+          "760600": 17,
+          "760601": 15,
+          "760602": 17,
+          "760603": 15,
+          "760604": 17,
+          "760605": 16,
+          "760606": 17,
+          "760607": 16,
+          "760608": 16,
+          "760609": 15,
+          "760610": 17,
+          "760611": 16,
+          "760612": 17,
+          "760613": 17,
+          "760614": 16,
+          "760615": 15
+        },
+        "ticks_per_second": 100,
+        "tids": [
+          760600,
+          760601,
+          760602,
+          760603,
+          760604,
+          760605,
+          760606,
+          760607,
+          760608,
+          760609,
+          760610,
+          760611,
+          760612,
+          760613,
+          760614,
+          760615
+        ]
+      }
+    },
+    "diagnostic_runs": {
+      "b2": {
+        "cpu-ticks": {
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 2.4225352112676055,
+            "demotions": 148,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 188.417801,
+            "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+            "missing_per_wave": 10.830985915492958,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 36141.55677653268,
+            "whole_tok_per_s": 27488.80711317641
+          },
+          "gate_status": "diagnostic",
+          "whole_delta_fraction": -0.02344077323389948
+        },
+        "profile": {
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 11.780821917808218,
+            "demotions": 178,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 189.052763,
+            "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+            "missing_per_wave": 27.602739726027398,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 33608.05867818136,
+            "whole_tok_per_s": 27901.415423527917
+          },
+          "gate_status": "diagnostic",
+          "raw": "profiling-artifacts/n13-steady-forensics/phase-a/b2-profile.profile.txt",
+          "sample_lines": 0,
+          "whole_delta_fraction": -0.008782572503137631
+        },
+        "timeline": {
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 10.51388888888889,
+            "demotions": 241,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 192.246335,
+            "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+            "missing_per_wave": 25.09722222222222,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 33012.85685916035,
+            "whole_tok_per_s": 27291.461206205393
+          },
+          "gate_status": "diagnostic",
+          "whole_delta_fraction": -0.03045162552456493
+        }
+      },
+      "baseline": {
+        "cpu-ticks": {
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 0.581081081081081,
+            "demotions": 500,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 295.478447,
+            "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+            "missing_per_wave": 0.0,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 40070.81750892578,
+            "whole_tok_per_s": 27787.74769869277
+          },
+          "gate_status": "diagnostic",
+          "whole_delta_fraction": -0.0460802113727814
+        },
+        "profile": {
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 5.243243243243243,
+            "demotions": 371,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 248.792204,
+            "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+            "missing_per_wave": 7.324324324324325,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 39671.926880559564,
+            "whole_tok_per_s": 28865.764405954833
+          },
+          "gate_status": "diagnostic",
+          "raw": "profiling-artifacts/n13-steady-forensics/phase-a/baseline-profile.profile.txt",
+          "sample_lines": 0,
+          "whole_delta_fraction": -0.009073200920602376
+        },
+        "timeline": {
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 1.0833333333333333,
+            "demotions": 401,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 268.607971,
+            "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+            "missing_per_wave": 0.0,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 41565.191346396634,
+            "whole_tok_per_s": 29683.081399994004
+          },
+          "gate_status": "diagnostic",
+          "whole_delta_fraction": 0.01898430351081859
+        }
+      }
+    },
+    "kv_ratio_b2_over_baseline": 3.885378556060665,
+    "median_fractions": {
+      "b2_drain_settled_block_on_fraction": 0.06795017857142857,
+      "b2_idle_park_fraction": 0.05797633928571429,
+      "b2_kv_mutex_fraction": 0.19703517857142858,
+      "b2_other_block_fraction": 0.006024375,
+      "b2_rpc_recv_fraction": 0.06796794642857143,
+      "b2_scheduler_crossbeam_fraction": 8.928571428571429e-08,
+      "baseline_drain_settled_block_on_fraction": 0.008956071428571428,
+      "baseline_idle_park_fraction": 0.05556008928571428,
+      "baseline_kv_mutex_fraction": 0.050711964285714284,
+      "baseline_other_block_fraction": 0.023223035714285717,
+      "baseline_rpc_recv_fraction": 0.08876982142857143,
+      "baseline_scheduler_crossbeam_fraction": 0.07979526785714286
+    },
+    "on_cpu_fraction_delta_points": -0.17857050174960795
+  },
+  "provenance": {
+    "b2_code_commit": "5a65430e",
+    "b2_engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+    "baseline_code_commit": "de54822a",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "predictions_commit": "8861bd53"
+  },
+  "round": "N13 B2 steady-state regression forensics",
+  "rpc_census": {
+    "b2": {
+      "freeze_resume_events": 0,
+      "item_counts": {},
+      "items_per_second": {},
+      "note": "The benchmark has no preemption activity; full timing saw no lane controls in N5.",
+      "scheduler_handle_items_per_second": 0.0,
+      "window_s": 0.4791770964050293
+    },
+    "baseline": {
+      "freeze_resume_events": 0,
+      "item_counts": {},
+      "items_per_second": {},
+      "note": "The benchmark has no preemption activity; full timing saw no lane controls in N5.",
+      "scheduler_handle_items_per_second": 0.0,
+      "window_s": 0.47513072999572753
+    },
+    "fresh_sched_trace": {
+      "b2": {
+        "battery": {
+          "close_failures": 0,
+          "deferred_per_wave": 2.8115942028985508,
+          "demotions": 127,
+          "depth_capped_per_wave": 0.0,
+          "device_first_full_ms": 190.513786,
+          "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+          "missing_per_wave": 13.246376811594203,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "steady_tok_per_s": 35439.37521638581,
+          "whole_tok_per_s": 28056.956924149075
+        },
+        "gate_status": "diagnostic",
+        "trace": "profiling-artifacts/n13-steady-forensics/phase-b/sched-trace/b2.sched-trace.log"
+      },
+      "baseline": {
+        "battery": {
+          "close_failures": 0,
+          "deferred_per_wave": 9.777777777777779,
+          "demotions": 445,
+          "depth_capped_per_wave": 0.0,
+          "device_first_full_ms": 265.205442,
+          "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+          "missing_per_wave": 22.97530864197531,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "steady_tok_per_s": 37377.37161095303,
+          "whole_tok_per_s": 27099.938332729478
+        },
+        "gate_status": "diagnostic",
+        "trace": "profiling-artifacts/n13-steady-forensics/phase-b/sched-trace/baseline.sched-trace.log"
+      }
+    }
+  },
+  "schema": 1,
+  "status": "complete-with-deferred-identity-unresolved",
+  "verdicts": {
+    "H1": {
+      "broad_near_zero_passed": false,
+      "broad_rpc_classifier_fraction": 0.06796794642857143,
+      "observed_non_scheduler_stack": "futures_executor::block_on(pipeline::fire::drain_settled)",
+      "scheduler_crossbeam_fraction": 8.928571428571429e-08,
+      "scheduler_surface_near_zero_passed": true,
+      "steady_scheduler_handle_items_per_second": 0.0,
+      "verdict": "UNSUPPORTED"
+    },
+    "H2": {
+      "demotion_halving": {
+        "b2_actual_demotions": 326,
+        "b2_trigger_events": 37,
+        "baseline_actual_demotions": 511,
+        "baseline_trigger_events": 70,
+        "mechanism": "fewer and later trigger events, not a different N5 eligibility population"
+      },
+      "missing_delta_definitional_share": 0.0,
+      "verdict": "UNSUPPORTED"
+    },
+    "H4": {
+      "gate_status": "conditional",
+      "kv_ratio_b2_over_baseline": 3.885378556060665,
+      "verdict": "CONFIRMED"
+    },
+    "per_wave_pattern": {
+      "b2": "bursty with a degrading tendency in two of three runs",
+      "baseline": "bursty",
+      "basis": "Both arms have high CV and mostly-zero waves; B2 has positive missing/deferred slopes in runs 2 and 3."
+    }
+  },
+  "wave_series": {
+    "b2": [
+      {
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/b2-r1.n5-wave-series.csv",
+        "deferred": {
+          "coefficient_of_variation": 3.1643797102272235,
+          "max": 149.0,
+          "mean": 8.394366197183098,
+          "slope_per_wave": 0.004191817572099259,
+          "stdev": 26.562962074583453,
+          "third_means": [
+            1.434782608695652,
+            23.458333333333332,
+            0.0
+          ],
+          "waves": 71,
+          "zero_fraction": 0.6197183098591549
+        },
+        "missing": {
+          "coefficient_of_variation": 3.65191246349135,
+          "max": 250.0,
+          "mean": 15.32394366197183,
+          "slope_per_wave": -0.30875251509054324,
+          "stdev": 55.961700848994205,
+          "third_means": [
+            10.173913043478262,
+            35.583333333333336,
+            0.0
+          ],
+          "waves": 71,
+          "zero_fraction": 0.8732394366197183
+        },
+        "name": "b2-r1"
+      },
+      {
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/b2-r2.n5-wave-series.csv",
+        "deferred": {
+          "coefficient_of_variation": 2.4652573376463356,
+          "max": 157.0,
+          "mean": 13.16,
+          "slope_per_wave": 0.26344238975817924,
+          "stdev": 32.44278656342578,
+          "third_means": [
+            0.28,
+            23.76,
+            15.44
+          ],
+          "waves": 75,
+          "zero_fraction": 0.6533333333333333
+        },
+        "missing": {
+          "coefficient_of_variation": 2.246762885659125,
+          "max": 183.0,
+          "mean": 21.106666666666666,
+          "slope_per_wave": 0.5456899004267425,
+          "stdev": 47.42167530664526,
+          "third_means": [
+            0.0,
+            31.28,
+            32.04
+          ],
+          "waves": 75,
+          "zero_fraction": 0.7733333333333333
+        },
+        "name": "b2-r2"
+      },
+      {
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/b2-r3.n5-wave-series.csv",
+        "deferred": {
+          "coefficient_of_variation": 3.0208691739475655,
+          "max": 147.0,
+          "mean": 8.10958904109589,
+          "slope_per_wave": 0.2853572750833025,
+          "stdev": 24.498007547629573,
+          "third_means": [
+            4.041666666666667,
+            2.3333333333333335,
+            17.56
+          ],
+          "waves": 73,
+          "zero_fraction": 0.726027397260274
+        },
+        "missing": {
+          "coefficient_of_variation": 2.3484672542040634,
+          "max": 252.0,
+          "mean": 24.958904109589042,
+          "slope_per_wave": 0.15728742441071208,
+          "stdev": 58.61516900218909,
+          "third_means": [
+            25.958333333333332,
+            12.0,
+            36.44
+          ],
+          "waves": 73,
+          "zero_fraction": 0.8082191780821918
+        },
+        "name": "b2-r3"
+      }
+    ],
+    "baseline": [
+      {
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/baseline-r1.n5-wave-series.csv",
+        "deferred": {
+          "coefficient_of_variation": 1.2581532941399751,
+          "max": 9.0,
+          "mean": 1.7702702702702702,
+          "slope_per_wave": -0.01677897075157349,
+          "stdev": 2.2272713720586044,
+          "third_means": [
+            2.3333333333333335,
+            1.76,
+            1.24
+          ],
+          "waves": 74,
+          "zero_fraction": 0.47297297297297297
+        },
+        "missing": {
+          "coefficient_of_variation": 8.544003745317532,
+          "max": 95.0,
+          "mean": 1.2837837837837838,
+          "slope_per_wave": -0.04361347649018882,
+          "stdev": 10.96865345682656,
+          "third_means": [
+            3.9583333333333335,
+            0.0,
+            0.0
+          ],
+          "waves": 74,
+          "zero_fraction": 0.9864864864864865
+        },
+        "name": "baseline-r1"
+      },
+      {
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/baseline-r2.n5-wave-series.csv",
+        "deferred": {
+          "coefficient_of_variation": 3.647931499578466,
+          "max": 117.0,
+          "mean": 5.287671232876712,
+          "slope_per_wave": -0.16367394792052326,
+          "stdev": 19.28906244982586,
+          "third_means": [
+            13.208333333333334,
+            1.2916666666666667,
+            1.52
+          ],
+          "waves": 73,
+          "zero_fraction": 0.5068493150684932
+        },
+        "missing": {
+          "coefficient_of_variation": 3.745419617695893,
+          "max": 150.0,
+          "mean": 7.657534246575342,
+          "slope_per_wave": -0.3245402937183759,
+          "stdev": 28.680678990301427,
+          "third_means": [
+            22.333333333333332,
+            0.0,
+            0.92
+          ],
+          "waves": 73,
+          "zero_fraction": 0.9178082191780822
+        },
+        "name": "baseline-r2"
+      },
+      {
+        "csv": "profiling-artifacts/n13-steady-forensics/derived/baseline-r3.n5-wave-series.csv",
+        "deferred": {
+          "coefficient_of_variation": 1.2923931100810668,
+          "max": 8.0,
+          "mean": 1.4507042253521127,
+          "slope_per_wave": -0.02971160295103957,
+          "stdev": 1.874880145610562,
+          "third_means": [
+            2.1739130434782608,
+            1.625,
+            0.5833333333333334
+          ],
+          "waves": 71,
+          "zero_fraction": 0.4788732394366197
+        },
+        "missing": {
+          "coefficient_of_variation": 8.366600265340756,
+          "max": 214.0,
+          "mean": 3.0140845070422535,
+          "slope_per_wave": -0.0932930918846412,
+          "stdev": 25.21764023637918,
+          "third_means": [
+            9.304347826086957,
+            0.0,
+            0.0
+          ],
+          "waves": 71,
+          "zero_fraction": 0.9859154929577465
+        },
+        "name": "baseline-r3"
+      }
+    ],
+    "classification": {
+      "b2": "bursty with a degrading tendency in two of three runs",
+      "baseline": "bursty",
+      "basis": "Both arms have high CV and mostly-zero waves; B2 has positive missing/deferred slopes in runs 2 and 3."
+    }
+  }
+}
