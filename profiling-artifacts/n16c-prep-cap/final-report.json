@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N16c bounded preparation pumping",
+  "status": "COMPLETED_ONE_SHOT",
+  "verdict": "PARTIAL",
+  "verdict_basis": "cap32 raised steady by at least 8% but reduced missing by 47.14%, narrowly missing the preregistered 50% requirement.",
+  "runs": {
+    "unlimited-r1": {
+      "whole_tok_per_s": 27098.32595225739,
+      "steady_tok_per_s": 33628.94973292684,
+      "missing_per_wave": 19.028169014084508,
+      "deferred_per_wave": 7.112676056338028,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 180,
+      "device_first_full_ms": 192.912677,
+      "n5_wave_count": 71,
+      "engine_sha256": "26dadfdba4592cb35758d735711de122f0b36ca3a8c6429c828f007cbff93546",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2508
+    },
+    "cap32-r1": {
+      "whole_tok_per_s": 28422.701792882875,
+      "steady_tok_per_s": 36636.470549831865,
+      "missing_per_wave": 10.057971014492754,
+      "deferred_per_wave": 1.0869565217391304,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 145,
+      "device_first_full_ms": 189.488776,
+      "n5_wave_count": 69,
+      "engine_sha256": "26dadfdba4592cb35758d735711de122f0b36ca3a8c6429c828f007cbff93546",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2534
+    },
+    "cap8-r1": {
+      "whole_tok_per_s": 27221.987049574833,
+      "steady_tok_per_s": 34274.63167412822,
+      "missing_per_wave": 22.732394366197184,
+      "deferred_per_wave": 0.8309859154929577,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 130,
+      "device_first_full_ms": 186.565513,
+      "n5_wave_count": 71,
+      "engine_sha256": "26dadfdba4592cb35758d735711de122f0b36ca3a8c6429c828f007cbff93546",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2653
+    },
+    "cap1-r1": {
+      "whole_tok_per_s": 25690.750589818854,
+      "steady_tok_per_s": 34445.89621471226,
+      "missing_per_wave": 24.592105263157894,
+      "deferred_per_wave": 0.17105263157894737,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 93,
+      "device_first_full_ms": 184.600805,
+      "n5_wave_count": 76,
+      "engine_sha256": "26dadfdba4592cb35758d735711de122f0b36ca3a8c6429c828f007cbff93546",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 3521
+    }
+  },
+  "deltas": {
+    "cap32-r1": {
+      "whole_vs_unlimited": 0.048872976248009126,
+      "steady_vs_unlimited": 0.08943249315812851,
+      "missing_vs_unlimited": -0.4714167712590781,
+      "deferred_vs_unlimited": -0.8471803702109342
+    },
+    "cap8-r1": {
+      "whole_vs_unlimited": 0.00456342201858928,
+      "steady_vs_unlimited": 0.019200181579538844,
+      "missing_vs_unlimited": 0.19467061435973343,
+      "deferred_vs_unlimited": -0.8831683168316832
+    },
+    "cap1-r1": {
+      "whole_vs_unlimited": -0.05194325896435237,
+      "steady_vs_unlimited": 0.02429295259808617,
+      "missing_vs_unlimited": 0.29240523588764655,
+      "deferred_vs_unlimited": -0.975951016154247
+    }
+  },
+  "conditional_repeat_triggered": false,
+  "interpretation": "Moderate preparation backpressure is a material contributor, but tighter caps regress missing and/or whole throughput.",
+  "provenance": {
+    "predictions_commit": "84a11a6b",
+    "instrument_commit": "c49c3153",
+    "diagnostic_engine_sha256": "26dadfdba4592cb35758d735711de122f0b36ca3a8c6429c828f007cbff93546"
+  },
+  "artifacts": {
+    "predictions": "profiling-artifacts/n16c-prep-cap/predictions.json",
+    "runs": "profiling-artifacts/n16c-prep-cap/arms/compact",
+    "binary": "profiling-artifacts/n16c-prep-cap/binaries/diag"
+  }
+}

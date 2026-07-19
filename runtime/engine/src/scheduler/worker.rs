@@ -107,19 +107,6 @@ fn max_fire_retries() -> u32 {
     })
 }
 
-fn diag_max_active_preparations() -> Option<usize> {
-    static CAP: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| {
-        let raw = std::env::var_os("PIE_DIAG_MAX_ACTIVE_PREPARATIONS")?;
-        Some(
-            raw.to_str()
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|&value| value > 0)
-                .expect("PIE_DIAG_MAX_ACTIVE_PREPARATIONS must be a positive integer"),
-        )
-    })
-}
-
 pub(crate) struct PendingRequest {
     pub(crate) logical_fire_id: u64,
     pub(crate) request: crate::driver::LaunchPlan,
@@ -3377,14 +3364,6 @@ impl BatchScheduler {
             };
             match item {
                 QueuedItem::Prepare(_) => {
-                    if diag_max_active_preparations()
-                        .is_some_and(|cap| active_preparations.len() >= cap)
-                    {
-                        // Diagnostic backpressure: return to the outer loop so
-                        // completed preparations are published before another
-                        // fleet-sized cohort is admitted.
-                        break;
-                    }
                     let lane = match pending.front() {
                         Some(QueuedItem::Prepare(request)) => request.preparation_lane(),
                         _ => unreachable!(),
