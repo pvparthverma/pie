@@ -1,0 +1,153 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N17 preparation delay source profiling",
+  "status": "COMPLETED_VOID_MAGNITUDE",
+  "gate": {
+    "control_whole_tok_per_s": 28332.866516985403,
+    "profile_whole_tok_per_s": 27344.002874131365,
+    "delta": -0.03490164478279034,
+    "status": "void_magnitude",
+    "output_identity": {
+      "control": "66fdcecbbed100f1",
+      "profile": "0839ba59cffdd058"
+    }
+  },
+  "battery": {
+    "control": {
+      "whole_tok_per_s": 28332.866516985403,
+      "steady_tok_per_s": 36492.57297819119,
+      "missing_per_wave": 11.887323943661972,
+      "deferred_per_wave": 4.605633802816901,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 207,
+      "device_first_full_ms": 191.062116,
+      "n5_wave_count": 71,
+      "engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2198
+    },
+    "profile": {
+      "whole_tok_per_s": 27344.002874131365,
+      "steady_tok_per_s": 31044.472257228765,
+      "missing_per_wave": 36.31944444444444,
+      "deferred_per_wave": 12.875,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 180,
+      "device_first_full_ms": 195.406698,
+      "n5_wave_count": 72,
+      "engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "0839ba59cffdd058",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1380
+    }
+  },
+  "stage_metrics": {
+    "submit_to_enqueue_us": {
+      "p50": 322.0,
+      "p90": 1401.0,
+      "p99": 3149.2000000000007,
+      "max": 6074.0,
+      "mean": 544.3207445736174
+    },
+    "enqueue_to_prepare_start_us": {
+      "p50": 315.0,
+      "p90": 3887.0,
+      "p99": 15719.400000000005,
+      "max": 25781.0,
+      "mean": 1329.300584638129
+    },
+    "prepare_us": {
+      "p50": 2.0,
+      "p90": 3.0,
+      "p99": 55.400000000001455,
+      "max": 6749.0,
+      "mean": 8.741684026611114
+    },
+    "prepared_to_ready_us": {
+      "p50": 2.0,
+      "p90": 598.0,
+      "p99": 5392.0,
+      "max": 6906.0,
+      "mean": 305.1397755527182
+    }
+  },
+  "worker_backlog": {
+    "delay_ge_10ms_count": 636,
+    "busy_fraction": {
+      "p50": 0.4340320050671991,
+      "p90": 0.9940717490503961,
+      "p99": 0.9946694922849356,
+      "max": 0.9950292581639716,
+      "mean": 0.5317307858744632
+    },
+    "busy_fraction_buckets": {
+      "below_25pct": 116,
+      "25_to_50pct": 243,
+      "50_to_95pct": 110,
+      "at_least_95pct": 167
+    },
+    "previous_same_process_ready_after_enqueue": 525,
+    "previous_ready_to_start_us": {
+      "p50": 2546.0,
+      "p90": 22053.0,
+      "p99": 27221.449999999997,
+      "max": 29316.0,
+      "mean": 6111.987421383647
+    }
+  },
+  "service_concentration": {
+    "preparation_count": 14881,
+    "total_preparation_us": 130085.0,
+    "ge_500us_count": 45,
+    "ge_500us_count_share": 0.0030239903232309657,
+    "ge_500us_service_us": 75018.0,
+    "ge_500us_service_share": 0.576684475535227
+  },
+  "long_preparation_lock_attribution": {
+    "matched": 45,
+    "total": 45,
+    "duration_us": 75018.0,
+    "kv_wait_us": 74462.87700000001,
+    "kv_hold_us": 476.298,
+    "lock_start_delta_us": {
+      "p50": 0.27398681640625,
+      "p90": 0.654791259765625,
+      "p99": 1.2644787597656255,
+      "max": 1.389007568359375,
+      "mean": 0.33677775065104165
+    },
+    "holder_counts": {
+      "scheduler": 35,
+      "host-other": 10
+    }
+  },
+  "burst_overlap": {
+    "burst_count": 18,
+    "with_long_prep_wait": 12,
+    "fraction": 0.6666666666666666
+  },
+  "predictions": {
+    "worker_backlog": "REFUTED",
+    "kv_lock": "SUPPORTED",
+    "service_concentration": "SUPPORTED",
+    "burst_overlap": "SUPPORTED"
+  },
+  "caveats": [
+    "The profile throughput perturbation exceeded 3%.",
+    "Request-0 output diverged.",
+    "KV trace records have no thread ID; preparation locks are matched by a wait start within 1.4 us of preparation start and completion within the same interval.",
+    "Dominant holder is the recorded hold with maximum overlap; one wait may span multiple holders."
+  ],
+  "artifacts": {
+    "preparation_csv": "profiling-artifacts/n17-prep-delay/derived/preparation-delay-attribution.csv",
+    "burst_csv": "profiling-artifacts/n17-prep-delay/derived/burst-lock-overlap.csv",
+    "fire_timing": "profiling-artifacts/n17-prep-delay/arms/profile/profile.fire-timing.ndjson",
+    "kv_lock": "profiling-artifacts/n17-prep-delay/arms/profile/kv-lock.csv"
+  }
+}

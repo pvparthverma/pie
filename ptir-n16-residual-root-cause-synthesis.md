@@ -215,7 +215,7 @@ split completion/wake phase -> next cohort is more irregular
 
 | Rank | Mechanism | Confidence | Measured reach |
 |---:|---|---|---|
-| 1 | Fleet-burst queueing before the single preparation worker | Medium-high; trace conditional, N16c supportive | 46.99% of diagnostic missing; cap32 steady +8.94%, missing -47.14% |
+| 1 | Episodic KV mutex waits stall the single prepare worker, then same-lane runahead amplifies the queue | High structural identity, conditional magnitude | N17: 45/45 >=500 us preps are 99.26% KV wait; 35/45 dominant overlapping holders are scheduler/finalizer; 12/18 bursts overlap |
 | 2 | Policy-ready work still named missing | Medium; subtype unresolved | 19.92% of diagnostic missing; ready-age p99 16.77 ms |
 | 3 | Guest/settlement phase collapse feeding the queue | Medium-low | 24.79% of diagnostic missing states; J1500 net recovery 23.18% but output-divergent |
 | 4 | Scheduler result-drain quantization | Medium-low | 6.26% of diagnostic missing; prepared→ready p99 8.76 ms vs A 77 us |
@@ -228,11 +228,11 @@ split completion/wake phase -> next cohort is more irregular
 | Hypothesis | Disposition | Evidence |
 |---|---|---|
 | Remaining submit mutex is the root | Refuted | U5 removed the final known mutex; steady remained 11.26% below paired A |
-| Reclaim/KV mutex identity explains throughput share | Refuted as root | Blocked mass migrated after each lock removal; B4/U5 did not recover |
-| Serialized finalize path | Refuted | 0.00375% of accepted burst other-block time |
+| Submit-side reclaim/KV mutex convoy is the root | Refuted | Blocked mass migrated after each submit-lock removal; B4/U5 did not recover |
+| Direct channel-read finalize wait | Refuted | 0.00375% of accepted burst other-block time |
 | Preparation computation saturation | Refuted | 29 us p99; 0.30% of missing caught executing; worker parked 88% |
 | Scheduler CPU saturation | Refuted as continuous load | Scheduler parked 65.6%; failure is episodic |
-| KV finalizer saturation | Refuted | Finalizer parked 71.7%; only 2.6 ms commit-lock wait in the capture |
+| Continuous KV finalizer saturation | Refuted; episodic indirect holds remain | Finalizer is usually parked, but N17 links scheduler-tag holds to 35/45 long prepare waits |
 | Too few Tokio workers | Refuted | 16→32 workers reduced steady and approximately doubled missing |
 | Steady SchedulerHandle RPC/oneshot overhead | Refuted for this shape | N13 found zero scheduler control items in N5 |
 | Persistent bad lane subset | Refuted | Missing rotates over all 256 lanes; top-10 share only 5.52% |
@@ -313,4 +313,5 @@ missing.
   `ptir-n14-kv-holder-report.md`,
   `ptir-n16-phase-jitter-report.md`,
   `ptir-n16b-repeat-report.md`,
-  `ptir-n16c-prep-cap-report.md`.
+  `ptir-n16c-prep-cap-report.md`,
+  `ptir-n17-prep-delay-report.md`.
