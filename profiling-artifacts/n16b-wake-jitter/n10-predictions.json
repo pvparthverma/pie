@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "objective": "Extend J0, J500, J1500, and A to ten runs per arm.",
+  "operator_instruction": "Run ten repetitions to establish the trend despite accepted output divergence.",
+  "interpretation": "This remains conditional non-equivalent-output evidence.",
+  "primary_statistics": [
+    "median whole tok/s",
+    "median N5 steady tok/s",
+    "median missing/wave",
+    "median deferred/wave"
+  ],
+  "secondary_statistics": [
+    "mean",
+    "sample standard deviation",
+    "interquartile range",
+    "output SHA distribution"
+  ],
+  "prediction": {
+    "J500": "high variance with no robust improvement over J0",
+    "J1500": "positive steady trend around the n=3 result (+4.69%) with lower missing/wave",
+    "A": "remains materially above every jitter arm in steady throughput"
+  },
+  "verdict_rules": {
+    "confirmed": "A nonzero-J median raises steady by at least 8% and halves missing/wave versus J0.",
+    "refuted": "No nonzero-J median raises steady by at least 3% versus J0.",
+    "partial": "Anything between confirmed and refuted."
+  },
+  "remaining_order": [
+    "A-r3",
+    "J0-r4", "J500-r4", "J1500-r4", "A-r4",
+    "A-r5", "J1500-r5", "J500-r5", "J0-r5",
+    "J500-r6", "J0-r6", "A-r6", "J1500-r6",
+    "J1500-r7", "A-r7", "J0-r7", "J500-r7",
+    "J0-r8", "J500-r8", "J1500-r8", "A-r8",
+    "A-r9", "J1500-r9", "J500-r9", "J0-r9",
+    "J500-r10", "J0-r10", "A-r10", "J1500-r10"
+  ]
+}
