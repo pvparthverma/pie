@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "round": "B5.2 pipeline-ordered WS mutations plus exact bound",
+  "date": "2026-07-19",
+  "verdict": "STOP",
+  "reason": "The proposed pipeline-FIFO mutation ordering cannot establish a total order for every same-WS mutation. Several production paths bypass or outlive that permit, and the optimistic submitted cursor is independently non-decreasing across discard.",
+  "ordering_holes": [
+    {
+      "mechanism": "copy_into translates before predecessor drain",
+      "evidence": "runtime/engine/src/pipeline/fire.rs:1275-1280,1340-1350",
+      "additional_risk": "PendingMove holds no KvFireLease, so release can recycle pages during the move."
+    },
+    {
+      "mechanism": "multi-pass deferred preparation is not ordered solely by WorkingSetId",
+      "evidence": "runtime/engine/src/pipeline/fire.rs:1175-1183; runtime/engine/src/scheduler/worker.rs:259-264",
+      "effect": "Two passes sharing one WS can prepare independently because instance_id participates in the preparation lane."
+    },
+    {
+      "mechanism": "detached offload adoption outlives caller cancellation",
+      "evidence": "runtime/engine/src/pipeline/offload.rs:1215-1237,1475-1478",
+      "effect": "Dropping the caller's pipeline permit does not prevent a detached task from later adopting into the home WS."
+    },
+    {
+      "mechanism": "preemption releases pipeline guards before suspend/restore mutation completes",
+      "evidence": "runtime/engine/src/inferlet/process/preemption.rs:208-230,445-480",
+      "effect": "Backing/state mutation is not covered by the proposed FIFO effect point."
+    },
+    {
+      "mechanism": "reserve and drop have no pipeline ingress",
+      "evidence": "interface/inferlet/working-set.wit:42-45, resource drop; runtime/engine/src/store/kv/working_set.rs:53-63",
+      "effect": "The lifecycle remembers only a PipelineScope ID, not the queue/permit needed to join the order."
+    },
+    {
+      "mechanism": "Tokio mutex acquisition is not guest-call creation order",
+      "effect": "Admission/preemption awaits occur before lock acquisition, so a later operation can reach the fair mutex first."
+    }
+  ],
+  "independent_cursor_hole": {
+    "mechanism": "SubmittedCursor.next_token only advances",
+    "evidence": "runtime/engine/src/store/kv/working_set.rs:206-224",
+    "effect": "A page discard can reduce exact visible length while advance_token_bound continues to max against a stale high cursor."
+  },
+  "nested_lock_hazards": [
+    "drain_settled and drain_rs_predecessors reacquire the finalizer permit.",
+    "forward drop, pipeline close/drop, and preemption already hold the finalizer permit.",
+    "device-geometry allocation can honor preemption while a broad permit would be held.",
+    "Holding finalizer ownership through allocation/offload can block the finalization needed to free pages."
+  ],
+  "required_architecture": "A separate per-WS ingress sequencer with tickets allocated before awaits, mutation epoch validation, remembered owning pipeline queue, WorkingSetId-keyed preparation ordering, and cancellation-safe ownership across offload/copy/preemption.",
+  "actions_not_taken": [
+    "No B5.2 predictions were committed.",
+    "No production code was changed.",
+    "No tests or validation build were added.",
+    "No smoke, matrix, or sampler run was started."
+  ],
+  "base": {
+    "branch_tip": "f478881a",
+    "production_base": "5bc4500b"
+  }
+}
