@@ -58,7 +58,7 @@ The earlier M4 experiment removed the worker round-trip between controls but
 did not improve first-full. This profile explains why: the remaining cost is
 the actual serialized driver bind service and its queue.
 
-## Root cause 2: prefill composition capacity
+## Root cause 2: resolved-row composition capacity
 
 Once processes are submitted, their first fires are not missing. They are
 deliberately deferred across capacity-limited prefill waves:
@@ -68,10 +68,19 @@ deliberately deferred across capacity-limited prefill waves:
 - 2,190 cumulative deferred pipeline decisions;
 - zero missing.
 
-The first ten fleet waves carry about 494--512 forward tokens each; the maximum
-observed is 511. The effective 512-token forward capacity splits the 256
-prefills into multiple waves. Early-ready lanes consequently wait a median
-76.22ms for their first dispatch.
+The CUDA memory plan for this run is `N=2048, R=512`:
+
+- `N=2048`: maximum forward tokens;
+- `R=512`: maximum resolved forward requests/rows.
+
+The scheduler's wave token budget is also 2048, so the forward-token cap is not
+binding. Instead, SDK `attn_working_set` lowers each prompt token into its own
+single-token lane. A 34-token prompt therefore consumes about 34 of the 512
+resolved rows. The first ten fleet waves consequently carry 494--511 tokens
+and hit the **R=512 row cap** first.
+
+That row cap splits the 256 prefills into multiple waves. Early-ready lanes
+consequently wait a median 76.22ms for their first dispatch.
 
 This is the dominant 64.9% ledger line.
 
@@ -90,16 +99,16 @@ KV preparation is effectively gone from the ramp account.
 
 ## Remaining targets
 
-1. **Prefill composition:** raise or avoid the effective 512-forward-token
-   limit so 256 prefills need fewer waves.
+1. **Prefill composition:** raise `max_forward_requests` above 512 or avoid the
+   one-token-per-row prefill lowering so 256 prefills need fewer waves.
 2. **Bind fleet assembly:** reduce the 512 serialized driver binds, which
    requires a real driver-side batch/reuse design; removing scheduler
    round-trips alone is already refuted.
 3. Dispatch-to-token is the next smaller fixed cost at 9.0%.
 
 Both leading fixes add machinery. Under the simplicity rule, the simplest
-intentional tradeoff is to attack only the 512-token prefill cap first; a
-batched bind ABI should not be introduced silently.
+intentional tradeoff is to attack the resolved-row inflation first; a batched
+bind ABI should not be introduced silently.
 
 Machine report:
 `profiling-artifacts/kv-redesign-ramp-profile/final-report.json`.
