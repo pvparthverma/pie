@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "round": "N16b token-safe jitter repeats",
+  "date": "2026-07-19",
+  "status": "VOID_STOPPED",
+  "reason": "J500-r2 changed the first-output SHA to 1f2094dd9085b409.",
+  "runs_completed": {
+    "J0-r2": {
+      "whole_tok_per_s": 26727.140960158802,
+      "steady_tok_per_s": 34667.06188309313,
+      "missing_per_wave": 18.534246575342465,
+      "deferred_per_wave": 2.6575342465753424,
+      "demotions": 455,
+      "first_full_ms": 193.247936,
+      "output_sha256_prefix": "66fdcecbbed100f1"
+    },
+    "J500-r2": {
+      "whole_tok_per_s": 26722.971999181726,
+      "steady_tok_per_s": 31811.410562003086,
+      "missing_per_wave": 45.0,
+      "deferred_per_wave": 10.435897435897436,
+      "demotions": 154,
+      "first_full_ms": 189.067157,
+      "output_sha256_prefix": "1f2094dd9085b409"
+    }
+  },
+  "runs_not_started": [
+    "J1500-r2",
+    "A-r1",
+    "J0-r3",
+    "J500-r3",
+    "J1500-r3",
+    "A-r2"
+  ],
+  "conclusion": "The wake-delay instrument is not token-preserving even at J=500, so its earlier performance improvement cannot establish cadence causality.",
+  "provenance": {
+    "repeat_predictions_commit": "197c08af",
+    "instrumented_engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+    "instrument_source_removed": true
+  },
+  "artifacts": {
+    "predictions": "profiling-artifacts/n16b-wake-jitter/repeat-predictions.json",
+    "runs": "profiling-artifacts/n16b-wake-jitter/arms/compact"
+  }
+}
