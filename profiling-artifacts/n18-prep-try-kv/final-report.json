@@ -1,0 +1,333 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N18 nonblocking preparation KV diagnostic",
+  "status": "COMPLETED",
+  "verdict": "REFUTED",
+  "verdict_basis": "Eliminating prepare-worker KV mutex waits raised N5 steady by only 2.17%, below the preregistered 3% floor, and reduced missing by only 4.59%.",
+  "runs": {
+    "default-r1": {
+      "whole_tok_per_s": 27568.42727536544,
+      "steady_tok_per_s": 33913.67503265323,
+      "missing_per_wave": 19.929577464788732,
+      "deferred_per_wave": 8.732394366197184,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 175,
+      "device_first_full_ms": 190.854912,
+      "n5_wave_count": 71,
+      "engine_sha256": "166429d06ae234b77c74749b0bfbc01822dd4a179039c9356bc08f2b816bb39a",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 3270
+    },
+    "try-kv-r2": {
+      "whole_tok_per_s": 27675.32636793458,
+      "steady_tok_per_s": 34649.055915665165,
+      "missing_per_wave": 19.014084507042252,
+      "deferred_per_wave": 4.112676056338028,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 357,
+      "device_first_full_ms": 190.175809,
+      "n5_wave_count": 71,
+      "engine_sha256": "166429d06ae234b77c74749b0bfbc01822dd4a179039c9356bc08f2b816bb39a",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1743
+    }
+  },
+  "deltas": {
+    "whole": 0.0038775912568891346,
+    "steady": 0.02168390427471767,
+    "missing": -0.04593639575971742,
+    "deferred": -0.5290322580645161
+  },
+  "initial_try_arm": {
+    "completed": 254,
+    "failed": 2,
+    "whole_tok_per_s": 28466.013015963596,
+    "failures": [
+      {
+        "ok": false,
+        "latency_s": 0.6712212649872527,
+        "output_tokens": 0,
+        "prompt_tokens": null,
+        "error": "decode submit: pipeline: pipeline failed: pipeline: forward failed: dispatch preparation exceeded retry limit: diagnostic: KV store busy",
+        "ttft_s": null,
+        "intertoken_us": null,
+        "client_send_s": null,
+        "token_arrival_s": null,
+        "token_arrival_monotonic_ns": null,
+        "client_return_s": null,
+        "process_id": null,
+        "prologue_us": null
+      },
+      {
+        "ok": false,
+        "latency_s": 0.6496454339940101,
+        "output_tokens": 0,
+        "prompt_tokens": null,
+        "error": "decode submit: pipeline: pipeline failed: pipeline: forward failed: dispatch preparation exceeded retry limit: diagnostic: KV store busy",
+        "ttft_s": null,
+        "intertoken_us": null,
+        "client_send_s": null,
+        "token_arrival_s": null,
+        "token_arrival_monotonic_ns": null,
+        "client_return_s": null,
+        "process_id": null,
+        "prologue_us": null
+      }
+    ],
+    "reason": "default preparation retry limit of 1024"
+  },
+  "actual_lockless_arm": {
+    "default": {
+      "whole_tok_per_s": 27382.71156040121,
+      "steady_tok_per_s": 32713.766504236035,
+      "missing_per_wave": 16.897058823529413,
+      "deferred_per_wave": 8.823529411764707,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 113,
+      "device_first_full_ms": 190.52788,
+      "n5_wave_count": 68,
+      "engine_sha256": "85f03a63e1b49bf25ff5f2a6f6b2ecfcd78f43dc7cc04bfb6b2642b98bcce252",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2761
+    },
+    "exit_code": 139,
+    "measured_start_seen": true,
+    "measured_end_seen": false,
+    "committed_fire_records_before_crash": 212,
+    "result": "NO_THROUGHPUT_RESULT_SIGSEGV",
+    "override_commit": "94a33e02",
+    "instrument_commit": "77658a80",
+    "engine_sha256": "85f03a63e1b49bf25ff5f2a6f6b2ecfcd78f43dc7cc04bfb6b2642b98bcce252"
+  },
+  "dummy_kv_upper_bound": {
+    "runs": {
+      "default": [
+        {
+          "whole_tok_per_s": 27836.89330174377,
+          "steady_tok_per_s": 37512.43945226289,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.014492753623188406,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 225,
+          "device_first_full_ms": 192.209938,
+          "n5_wave_count": 69,
+          "engine_sha256": "1990d9626e5f72225115fb6bd8407e83dd58e7475191d02c970546c414654add",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 1595
+        },
+        {
+          "whole_tok_per_s": 27100.079508626906,
+          "steady_tok_per_s": 36682.862140049634,
+          "missing_per_wave": 2.2142857142857144,
+          "deferred_per_wave": 0.32857142857142857,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 370,
+          "device_first_full_ms": 192.497322,
+          "n5_wave_count": 70,
+          "engine_sha256": "1990d9626e5f72225115fb6bd8407e83dd58e7475191d02c970546c414654add",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 2786
+        },
+        {
+          "whole_tok_per_s": 26673.42549709136,
+          "steady_tok_per_s": 35490.763906041975,
+          "missing_per_wave": 9.916666666666666,
+          "deferred_per_wave": 3.861111111111111,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 266,
+          "device_first_full_ms": 190.704397,
+          "n5_wave_count": 72,
+          "engine_sha256": "1990d9626e5f72225115fb6bd8407e83dd58e7475191d02c970546c414654add",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 1614
+        }
+      ],
+      "kv": [
+        {
+          "whole_tok_per_s": 37364.44189539045,
+          "steady_tok_per_s": 59108.864036630315,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.012345679012345678,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 190.986586,
+          "n5_wave_count": 81,
+          "engine_sha256": "1990d9626e5f72225115fb6bd8407e83dd58e7475191d02c970546c414654add",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "372d4fe24f292c1c",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 2044
+        },
+        {
+          "whole_tok_per_s": 37295.26591505959,
+          "steady_tok_per_s": 59002.27615468411,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.0,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 195.536911,
+          "n5_wave_count": 81,
+          "engine_sha256": "1990d9626e5f72225115fb6bd8407e83dd58e7475191d02c970546c414654add",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "4a65669ae3346b9f",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 2249
+        },
+        {
+          "whole_tok_per_s": 38543.93360312434,
+          "steady_tok_per_s": 58719.27384850973,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.0,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 192.668742,
+          "n5_wave_count": 78,
+          "engine_sha256": "1990d9626e5f72225115fb6bd8407e83dd58e7475191d02c970546c414654add",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "c4849a9e5b2548db",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 3318
+        }
+      ]
+    },
+    "medians": {
+      "default": {
+        "whole_tok_per_s": 27100.079508626906,
+        "steady_tok_per_s": 36682.862140049634,
+        "missing_per_wave": 2.2142857142857144,
+        "deferred_per_wave": 0.32857142857142857,
+        "demotions": 266,
+        "device_first_full_ms": 192.209938
+      },
+      "kv": {
+        "whole_tok_per_s": 37364.44189539045,
+        "steady_tok_per_s": 59002.27615468411,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 192.668742
+      }
+    },
+    "deltas": {
+      "whole": 0.37875764842298865,
+      "steady": 0.6084425454432185
+    },
+    "output_shas": [
+      "372d4fe24f292c1c",
+      "4a65669ae3346b9f",
+      "c4849a9e5b2548db"
+    ],
+    "interpretation": "Upper bound on the complete host KV path. Every logical page maps to physical page 0, so GPU cache locality and model semantics are also changed; this is not mutex-only overhead.",
+    "override_commit": "2b702d2e",
+    "instrument_commit": "5d28be4f",
+    "repeat_commit": "f1874f73",
+    "engine_sha256": "1990d9626e5f72225115fb6bd8407e83dd58e7475191d02c970546c414654add"
+  },
+  "scattered_kv_check": {
+    "runs": {
+      "default": {
+        "whole_tok_per_s": 28113.627364525026,
+        "steady_tok_per_s": 37863.91173293764,
+        "missing_per_wave": 2.5428571428571427,
+        "deferred_per_wave": 1.2714285714285714,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 172,
+        "device_first_full_ms": 191.107618,
+        "n5_wave_count": 70,
+        "engine_sha256": "c9cd7a7f5aef983539818278a92e09105cc3eda540862123d1f09a5411434468",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2468
+      },
+      "kv": {
+        "whole_tok_per_s": 32639.64794640963,
+        "steady_tok_per_s": 46536.99804859186,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.0,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 190.736434,
+        "n5_wave_count": 73,
+        "engine_sha256": "c9cd7a7f5aef983539818278a92e09105cc3eda540862123d1f09a5411434468",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "9987098e7d0ee422",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2545
+      }
+    },
+    "deltas": {
+      "whole": 0.16099027433207458,
+      "steady": 0.22905943730345069
+    },
+    "full_width_wave_metrics": {
+      "default": {
+        "wave_count": 62,
+        "driver_submit_us_mean": 1914.9193548387098,
+        "native_inflight_us_mean": 11283.564516129032
+      },
+      "kv": {
+        "wave_count": 73,
+        "driver_submit_us_mean": 1694.027397260274,
+        "native_inflight_us_mean": 8862.630136986301
+      }
+    },
+    "full_width_wave_deltas": {
+      "driver_submit": -0.1153531385122174,
+      "native_inflight": -0.21455404235799613
+    },
+    "verdict": "GPU_SIDE_NOT_MATCHED",
+    "reason": "Page counts and last-page lengths match and physical IDs are collision-free and scattered, but full-width driver-submit and native-inflight time are materially lower. Translation version, copy plans, and incorrect KV contents still change the GPU-visible path.",
+    "override_commit": "a9008ba3",
+    "instrument_commit": "d9da745e",
+    "engine_sha256": "c9cd7a7f5aef983539818278a92e09105cc3eda540862123d1f09a5411434468"
+  },
+  "completed_try_arm": {
+    "PIE_FIRE_RETRY_MAX": 1000000,
+    "wait_behavior": "try_lock once; immediate Retry on contention"
+  },
+  "interpretation": "Millisecond KV waits explain individual preparation tails but parking the worker is not the primary throughput bottleneck. Nonblocking retries move deferred work without restoring dense waves. Mutual exclusion and the underlying finalizer work remain.",
+  "provenance": {
+    "predictions_commit": "3608e5ff",
+    "instrument_commit": "08a1c6e8",
+    "retry_override_commit": "f6c71e2f",
+    "ub_override_commit": "94a33e02",
+    "ub_instrument_commit": "77658a80",
+    "dummy_override_commit": "2b702d2e",
+    "dummy_instrument_commit": "5d28be4f",
+    "dummy_repeat_commit": "f1874f73",
+    "striped_override_commit": "a9008ba3",
+    "striped_instrument_commit": "d9da745e",
+    "diagnostic_engine_sha256": "166429d06ae234b77c74749b0bfbc01822dd4a179039c9356bc08f2b816bb39a"
+  },
+  "artifacts": {
+    "predictions": "profiling-artifacts/n18-prep-try-kv/predictions.json",
+    "retry_override": "profiling-artifacts/n18-prep-try-kv/retry-override.json",
+    "runs": "profiling-artifacts/n18-prep-try-kv/arms/compact",
+    "binary": "profiling-artifacts/n18-prep-try-kv/binaries/diag"
+  }
+}
