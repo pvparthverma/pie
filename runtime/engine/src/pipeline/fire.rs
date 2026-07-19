@@ -51,10 +51,10 @@ use crate::store::rs::working_set::RsWorkingSet;
 use lease::DevGeo;
 use pie_ptir::container::HostRole;
 
-fn diag_prep_dummy_kv() -> bool {
+fn diag_prep_striped_kv() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| {
-        std::env::var("PIE_DIAG_PREP_DUMMY_KV")
+        std::env::var("PIE_DIAG_PREP_STRIPED_KV")
             .ok()
             .is_some_and(|value| value == "1")
     })
@@ -962,9 +962,27 @@ pub async fn submit_pass<C: FireContext>(
         let acquire_owner = AcquireOwner::new();
         let runtime = tokio::runtime::Handle::current();
         let preparation: crate::scheduler::LaunchPreparation = Box::new(move |request| {
-            if diag_prep_dummy_kv() {
-                let page_count = next_committed.div_ceil(page_size).max(1) as usize;
-                request.kv_translation = vec![0; page_count];
+            if diag_prep_striped_kv() {
+                const PAGES_PER_PROCESS: u64 = 20;
+                const KV_POOL_PERMUTATION_MODULUS: u64 = 10_403;
+                const KV_POOL_PERMUTATION_MULTIPLIER: u64 = 8_191;
+                let page_count = u64::from(next_committed.div_ceil(page_size).max(1));
+                let process_slot = instance_id.saturating_sub(1) / 2;
+                let linear_start = process_slot * PAGES_PER_PROCESS;
+                if page_count > PAGES_PER_PROCESS
+                    || linear_start + page_count > KV_POOL_PERMUTATION_MODULUS
+                {
+                    return Err(crate::scheduler::LaunchPreparationError::Failed(
+                        "diagnostic: striped KV geometry exceeds reserved range".to_string(),
+                    ));
+                }
+                request.kv_translation = (0..page_count)
+                    .map(|logical_page| {
+                        ((linear_start + logical_page) * KV_POOL_PERMUTATION_MULTIPLIER + 17)
+                            .rem_euclid(KV_POOL_PERMUTATION_MODULUS)
+                            as u32
+                    })
+                    .collect();
                 deferred_new_tokens.take();
                 deferred_hash_tokens.take();
                 return Ok(crate::scheduler::PreparedLaunch {
