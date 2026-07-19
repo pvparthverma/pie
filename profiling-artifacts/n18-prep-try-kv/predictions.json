@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N18 nonblocking preparation KV diagnostic",
+  "base": "sound B4 source behavior",
+  "instrument": {
+    "env": "PIE_DIAG_PREP_TRY_KV",
+    "default": false,
+    "on": "Every stores.kv acquisition inside dispatch preparation uses try_lock. Contention returns LaunchPreparationError::Retry immediately; the prepare worker never waits on the KV mutex."
+  },
+  "operator_override": "Correctness and output identity are not stop gates; gibberish is acceptable for this bottleneck test.",
+  "initial_order": [
+    "default-r1",
+    "try-kv-r1"
+  ],
+  "conditional_repeat": "If try-kv raises N5 steady by at least 8% and halves missing/wave, repeat both arms twice more for n=3 medians.",
+  "readings": {
+    "supported": "N5 steady rises at least 8% and missing/wave halves.",
+    "refuted": "N5 steady rises less than 3%.",
+    "partial": "Anything between supported and refuted."
+  },
+  "prediction": {
+    "steady": "at least 8% above default",
+    "missing": "at most half of default",
+    "mechanism": "Removing millisecond KV waits from the only preparation worker prevents same-lane runahead amplification."
+  },
+  "fixed_shape": {
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "max_in_flight": 2,
+    "workers": 16,
+    "warmup": 2,
+    "max_forward_requests": 256
+  },
+  "constraints": [
+    "PIE_LEDGER_TIMING only",
+    "no waiting or sleeping on try-lock failure",
+    "no quorum policy change",
+    "delete diagnostic after decision",
+    "restore B4 binary and guest2"
+  ]
+}
