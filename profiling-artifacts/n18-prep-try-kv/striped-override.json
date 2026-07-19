@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "reason": "Page-0 dummy aliases all requests and changes GPU cache locality. Re-run with collision-free scattered physical page IDs while preserving page counts and last-page lengths.",
+  "env": "PIE_DIAG_PREP_STRIPED_KV",
+  "mapping": {
+    "process_slot": "(instance_id - 1) / 2",
+    "pages_per_process": 20,
+    "linear_page": "process_slot * 20 + logical_page",
+    "physical_page": "(linear_page * 8191 + 17) mod 10403",
+    "property": "8191 is coprime to 10403, so all used linear pages map without collisions; IDs remain below the measured 10407-page device pool."
+  },
+  "invariants": [
+    "same translation length",
+    "same kv_last_page_len",
+    "same token and page-reference counts",
+    "same max-token budget",
+    "distinct scattered GPU pages across measured processes"
+  ],
+  "arms": [
+    "striped-default-r1",
+    "striped-kv-r1"
+  ],
+  "report": "Compare battery plus N5 batch width, wave period, driver-submit time, and native-inflight time. If the signal remains large with matched geometry and scattered pages, it is not a page-0 locality artifact."
+}
