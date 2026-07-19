@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "Restore native contiguous prefill",
+  "status": "COMPLETED",
+  "engine_sha256": "87447fb8571dc012c1a3934f9ea3dcbf9b6b0d4126955247abbb023734efd35a",
+  "guest_sha256": "4e0785f8e0869ac163c905ab066e680e113349a7776e74ce00875eb965e7e311",
+  "serial": {
+    "completed": 256,
+    "failed": 0,
+    "hash_changes_vs_parallel_decode_lowering": 234,
+    "sample_output_coherent": true
+  },
+  "whole_runs_tok_per_s": [
+    35049.8051975832,
+    35134.78203838342,
+    35101.84098912292
+  ],
+  "whole_median_tok_per_s": 35101.84098912292,
+  "predecessor_median_tok_per_s": 33618.92335811264,
+  "whole_gain": 0.04410961098349486,
+  "profile": {
+    "perturbation_delta": -0.012273304584119349,
+    "first_full_ms_before": 146.365085,
+    "first_full_ms_after": 139.785516,
+    "steady_tok_per_s_before": 41114.41048975137,
+    "steady_tok_per_s_after": 40988.78927919195,
+    "missing_per_n5_wave": 0.0,
+    "demotions": 0
+  },
+  "wire_verdict": "Ordinary seeded [0,N] prefill now consumes one resolved request lane and routes to the native prefill path. Device/loop-carried and author-owned rewind/skip geometry retains per-token lanes.",
+  "chunking": "Automatic long-prompt chunking is not implemented in this increment."
+}

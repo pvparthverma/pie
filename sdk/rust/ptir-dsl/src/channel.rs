@@ -14,7 +14,7 @@ use pie_ptir::types::{DType, Shape};
 
 use crate::context::{self, ChannelRef, ChannelState};
 use crate::error::Span;
-use crate::value::{reshape_id_to, AsTensor, ConstData, IntoConst, IntoShape, Tensor};
+use crate::value::{AsTensor, ConstData, IntoConst, IntoShape, Tensor, reshape_id_to};
 
 static NEXT_GID: AtomicU64 = AtomicU64::new(1);
 
@@ -73,6 +73,10 @@ impl Channel {
     /// (F9) stores only the gid; every op resolves through here.
     pub fn by_gid(gid: u64) -> Option<Channel> {
         context::channel_state_by_gid(gid).map(|state| Channel { state })
+    }
+
+    pub fn is_seeded(&self) -> bool {
+        self.state.borrow().seeded
     }
 
     fn build(shape: Shape, dtype: DType, capacity: u32, seed: Option<ConstData>) -> Channel {
@@ -223,10 +227,14 @@ enum TakenInner {
 
 impl Taken {
     fn in_program(t: Tensor) -> Taken {
-        Taken { inner: TakenInner::InProgram(t) }
+        Taken {
+            inner: TakenInner::InProgram(t),
+        }
     }
     fn host(chan: ChannelRef, consume: bool) -> Taken {
-        Taken { inner: TakenInner::Host { chan, consume } }
+        Taken {
+            inner: TakenInner::Host { chan, consume },
+        }
     }
     /// The in-program `Tensor` (panics if this is a host take — a frontend bug).
     pub fn tensor(self) -> Tensor {

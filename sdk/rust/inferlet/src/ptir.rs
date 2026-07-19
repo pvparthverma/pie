@@ -104,7 +104,6 @@ fn claim_port(port: Port, ch: &Channel) -> DslChannel {
     dsl
 }
 
-
 /// A GPU-resident bounded queue (overview §1). Owns the `ptir-dsl` trace
 /// declaration and the WIT `channel` resource. In a stage closure `take`/`read`/
 /// `put` record IR ops; on the host `put` stages a value (seed / host-writer
@@ -600,6 +599,8 @@ struct ForwardInner {
     stages: Vec<(Stage, StageClosure)>,
     auto_geometry: Option<AutoGeometry>,
     pending_geometry: Option<PendingGeometry>,
+    embed_lanes: Option<u32>,
+    embed_seeded: bool,
     working_sets: Vec<Rc<KvWorkingSet>>,
     rs_working_sets: Vec<Rc<crate::working_set::RsWorkingSet>>,
     bound: Option<Rc<wit::ForwardPass>>,
@@ -620,6 +621,7 @@ struct AutoGeometry {
     tokens: DslChannel,
     len: DslChannel,
     owned_cursor: bool,
+    per_token_lanes: bool,
     positions: DslChannel,
     pages: DslChannel,
     page_indptr: DslChannel,
@@ -663,22 +665,40 @@ impl AutoGeometry {
         let base = broadcast(&base_len, [self.token_count]);
         let positions = add(&base, &rank);
         let write_len = add(&positions, &valid_u32);
-        let page_counts = div(add(&write_len, self.page_size - 1), self.page_size);
-        let cumulative_pages = cast(cumsum(cast(&page_counts, DType::F32)), DType::U32);
-        let page_indptr = scatter_set(
-            Tensor::constant(vec![0u32; self.token_count as usize + 1]),
-            add(iota(self.token_count), 1u32),
-            cumulative_pages,
-        );
-        let pages = broadcast(
-            reshape(iota(self.page_count), [1, self.page_count]),
-            [self.token_count, self.page_count],
-        );
+        let committed = cast(reduce_sum(&valid_f32), DType::U32);
+        let final_len = add(&base_len, reshape(&committed, [1]));
+        let (page_indptr, pages, kv_len) = if self.per_token_lanes {
+            let page_counts = div(add(&write_len, self.page_size - 1), self.page_size);
+            let cumulative_pages = cast(cumsum(cast(&page_counts, DType::F32)), DType::U32);
+            (
+                scatter_set(
+                    Tensor::constant(vec![0u32; self.token_count as usize + 1]),
+                    add(iota(self.token_count), 1u32),
+                    cumulative_pages,
+                ),
+                broadcast(
+                    reshape(iota(self.page_count), [1, self.page_count]),
+                    [self.token_count, self.page_count],
+                ),
+                write_len,
+            )
+        } else {
+            let page_count = div(add(&final_len, self.page_size - 1), self.page_size);
+            (
+                scatter_set(
+                    Tensor::constant(vec![0u32; 2]),
+                    add(iota(1), 1u32),
+                    &page_count,
+                ),
+                reshape(iota(self.page_count), [1, self.page_count]),
+                final_len.clone(),
+            )
+        };
 
         self.positions.put(positions);
         self.pages.put(pages);
         self.page_indptr.put(page_indptr);
-        self.kv_len.put(&write_len);
+        self.kv_len.put(&kv_len);
         self.w_slot.put(div(add(&base, &rank), self.page_size));
         self.w_off.put(rem(add(base, rank), self.page_size));
         if self.owned_cursor {
@@ -687,8 +707,7 @@ impl AutoGeometry {
             // different advance — e.g. speculative decoding rewinding over
             // rejected drafts — own the cursor via
             // `attn_working_set_cursor` instead.
-            let committed = cast(reduce_sum(&valid_f32), DType::U32);
-            self.len.put(add(&base_len, reshape(committed, [1])));
+            self.len.put(final_len);
         }
     }
 }
@@ -723,7 +742,7 @@ impl ForwardInner {
             assert!(
                 !(channel_bound && port == Port::EmbedIndptr),
                 "a channel-fed EmbedIndptr conflicts with attn_working_set's \
-                 per-token lane lowering; use attn_working_set_explicit",
+                 generated geometry; use attn_working_set_explicit",
             );
         }
         self.lower_explicit_geometry(pending);
@@ -736,6 +755,10 @@ impl ForwardInner {
             page_count,
             page_size,
         } = pending;
+        // Ordinary host-known SDK-owned [0,N] passes stay one causal prefill
+        // lane. Device/loop-carried tokens and author-owned cursors retain the
+        // explicit one-token-per-lane geometry for rewind/skip.
+        let per_token_lanes = !owned_cursor || self.embed_lanes != Some(1) || !self.embed_seeded;
         let tokens = self
             .ports
             .iter()
@@ -754,14 +777,15 @@ impl ForwardInner {
         );
         let positions =
             Channel::from(vec![0u32; token_count as usize]).named("__geometry_positions");
+        let lane_count = if per_token_lanes { token_count } else { 1 };
         let pages = Channel::from_shaped(
-            [token_count, page_count],
-            vec![0u32; (token_count * page_count) as usize],
+            [lane_count, page_count],
+            vec![0u32; (lane_count * page_count) as usize],
         )
         .named("__geometry_pages");
         let page_indptr =
-            Channel::from(vec![0u32; token_count as usize + 1]).named("__geometry_page_indptr");
-        let kv_len = Channel::from(vec![0u32; token_count as usize]).named("__geometry_kv_len");
+            Channel::from(vec![0u32; lane_count as usize + 1]).named("__geometry_page_indptr");
+        let kv_len = Channel::from(vec![0u32; lane_count as usize]).named("__geometry_kv_len");
         let w_slot = Channel::from(vec![0u32; token_count as usize]).named("__geometry_w_slot");
         let w_off = Channel::from(vec![0u32; token_count as usize]).named("__geometry_w_off");
         if !self
@@ -775,33 +799,43 @@ impl ForwardInner {
             ));
         }
 
-        // The lowering owns lane structure: every envelope slot becomes its
-        // own single-token lane (the per-token CSR the in-band `-1` geometry
-        // needs), replacing embed's rectangular indptr. Documented on
-        // `attn_working_set`; anything else geometry-shaped was rejected in
-        // `materialize_geometry`.
-        self.ports
-            .retain(|spec| !matches!(spec, PortSpec::Const(Port::EmbedIndptr, _)));
-        self.ports.push(PortSpec::Const(
-            Port::EmbedIndptr,
-            Tensor::constant((0..=token_count).collect::<Vec<_>>()),
+        if per_token_lanes {
+            self.ports
+                .retain(|spec| !matches!(spec, PortSpec::Const(Port::EmbedIndptr, _)));
+            self.ports.push(PortSpec::Const(
+                Port::EmbedIndptr,
+                Tensor::constant((0..=token_count).collect::<Vec<_>>()),
+            ));
+        }
+        self.ports.push(PortSpec::Channel(
+            Port::Positions,
+            claim_port(Port::Positions, &positions),
         ));
-        self.ports
-            .push(PortSpec::Channel(Port::Positions, claim_port(Port::Positions, &positions)));
-        self.ports
-            .push(PortSpec::Channel(Port::Pages, claim_port(Port::Pages, &pages)));
-        self.ports
-            .push(PortSpec::Channel(Port::PageIndptr, claim_port(Port::PageIndptr, &page_indptr)));
-        self.ports
-            .push(PortSpec::Channel(Port::KvLen, claim_port(Port::KvLen, &kv_len)));
-        self.ports
-            .push(PortSpec::Channel(Port::WSlot, claim_port(Port::WSlot, &w_slot)));
-        self.ports
-            .push(PortSpec::Channel(Port::WOff, claim_port(Port::WOff, &w_off)));
+        self.ports.push(PortSpec::Channel(
+            Port::Pages,
+            claim_port(Port::Pages, &pages),
+        ));
+        self.ports.push(PortSpec::Channel(
+            Port::PageIndptr,
+            claim_port(Port::PageIndptr, &page_indptr),
+        ));
+        self.ports.push(PortSpec::Channel(
+            Port::KvLen,
+            claim_port(Port::KvLen, &kv_len),
+        ));
+        self.ports.push(PortSpec::Channel(
+            Port::WSlot,
+            claim_port(Port::WSlot, &w_slot),
+        ));
+        self.ports.push(PortSpec::Channel(
+            Port::WOff,
+            claim_port(Port::WOff, &w_off),
+        ));
         self.auto_geometry = Some(AutoGeometry {
             tokens,
             len,
             owned_cursor,
+            per_token_lanes,
             positions: positions.dsl(),
             pages: pages.dsl(),
             page_indptr: page_indptr.dsl(),
@@ -824,6 +858,8 @@ impl ForwardPass {
                 stages: Vec::new(),
                 auto_geometry: None,
                 pending_geometry: None,
+                embed_lanes: None,
+                embed_seeded: false,
                 working_sets: Vec::new(),
                 rs_working_sets: Vec::new(),
                 bound: None,
@@ -840,12 +876,22 @@ impl ForwardPass {
     pub fn embed(&self, toks: &Channel, indptr: impl Indptr) {
         {
             let mut inner = self.inner.borrow_mut();
-            inner
-                .ports
-                .push(PortSpec::Channel(Port::EmbedTokens, claim_port(Port::EmbedTokens, toks)));
+            inner.embed_seeded = toks.dsl().is_seeded();
+            inner.ports.push(PortSpec::Channel(
+                Port::EmbedTokens,
+                claim_port(Port::EmbedTokens, toks),
+            ));
             match indptr.resolve() {
-                IndptrSpec::Const(t) => inner.ports.push(PortSpec::Const(Port::EmbedIndptr, t)),
-                IndptrSpec::Channel(c) => inner.ports.push(PortSpec::Channel(Port::EmbedIndptr, c)),
+                IndptrSpec::Const(t) => {
+                    inner.embed_lanes = (t.shape().dims().len() == 1)
+                        .then(|| u32::try_from(t.shape().numel().saturating_sub(1)).ok())
+                        .flatten();
+                    inner.ports.push(PortSpec::Const(Port::EmbedIndptr, t));
+                }
+                IndptrSpec::Channel(c) => {
+                    inner.embed_lanes = None;
+                    inner.ports.push(PortSpec::Channel(Port::EmbedIndptr, c));
+                }
             }
         }
         self.invalidate();
@@ -853,10 +899,10 @@ impl ForwardPass {
 
     /// `positions(&pos)` — explicit RoPE positions; consumes (take).
     pub fn positions(&self, pos: &Channel) {
-        self.inner
-            .borrow_mut()
-            .ports
-            .push(PortSpec::Channel(Port::Positions, claim_port(Port::Positions, pos)));
+        self.inner.borrow_mut().ports.push(PortSpec::Channel(
+            Port::Positions,
+            claim_port(Port::Positions, pos),
+        ));
         self.invalidate();
     }
 
@@ -872,9 +918,9 @@ impl ForwardPass {
     /// under-size the envelope).
     ///
     /// The lowering's contract, in full:
-    /// - Every envelope slot becomes its own single-token lane — embed's
-    ///   rectangular `EmbedIndptr` is REPLACED with the per-token CSR the
-    ///   in-band `-1` machinery needs.
+    /// - A seeded one-sequence `[0,N]` embed remains one native causal-prefill
+    ///   lane. Device-produced or author-owned cursor forms retain per-token
+    ///   lanes for loop-carry/rewind/skip.
     /// - `Positions`/`Pages`/`PageIndptr`/`KvLen`/`WSlot`/`WOff` are
     ///   generated; author-binding any of them is a trace error (use
     ///   [`attn_working_set_explicit`](Self::attn_working_set_explicit)).
@@ -904,9 +950,10 @@ impl ForwardPass {
     pub fn attn_working_set_explicit(&self, ws: &WorkingSet, kv_len: &Channel) {
         {
             let mut inner = self.inner.borrow_mut();
-            inner
-                .ports
-                .push(PortSpec::Channel(Port::KvLen, claim_port(Port::KvLen, &kv_len)));
+            inner.ports.push(PortSpec::Channel(
+                Port::KvLen,
+                claim_port(Port::KvLen, &kv_len),
+            ));
             inner.working_sets.push(ws.kv.clone());
         }
         self.invalidate();
@@ -972,10 +1019,10 @@ impl ForwardPass {
 
     /// `attn_mask(&m)` — masks this pass's queries over the KV axis (peeked).
     pub fn attn_mask(&self, m: &Channel) {
-        self.inner
-            .borrow_mut()
-            .ports
-            .push(PortSpec::Channel(Port::AttnMask, claim_port(Port::AttnMask, m)));
+        self.inner.borrow_mut().ports.push(PortSpec::Channel(
+            Port::AttnMask,
+            claim_port(Port::AttnMask, m),
+        ));
         self.invalidate();
     }
 
@@ -1046,7 +1093,6 @@ impl ForwardPass {
         let bound = self.bound()?;
         bound.submit(&on.wit)
     }
-
 
     /// Lower + bind, memoized. Traces the stage closures once into the canonical
     /// container, orders the WIT channel handles by the builder↔bridge contract,
