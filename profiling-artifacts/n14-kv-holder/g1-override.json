@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "round": "N14 KV mutex holder forensics",
+  "recorded_before_any_trace_on_arm": true,
+  "operator_instruction": "그냥 진행해... 0.5% 신경쓰지마",
+  "observed_G1": {
+    "baseline_delta_fraction": 0.022733417270971223,
+    "b2_delta_fraction": -0.009925711988707175,
+    "preregistered_passed": false
+  },
+  "effect": {
+    "continue_G2": true,
+    "continue_trace_on_measurement": true,
+    "continue_low_threshold_diagnostic": true,
+    "report_original_G1_failure": true,
+    "gate_label": "operator-accepted despite preregistered G1 failure"
+  }
+}
