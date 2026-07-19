@@ -1,0 +1,856 @@
+{
+  "G1": {
+    "arms": {
+      "b2": {
+        "delta_fraction": -0.009925711988707175,
+        "instrumented_off_whole_tok_per_s": 26911.318673603004,
+        "original_whole_tok_per_s": 27181.11054844003,
+        "passed": false
+      },
+      "baseline": {
+        "delta_fraction": 0.022733417270971223,
+        "instrumented_off_whole_tok_per_s": 28772.62182209598,
+        "original_whole_tok_per_s": 28133.061202666002,
+        "passed": false
+      }
+    },
+    "override": "operator-accepted before trace-on arms",
+    "passed": false,
+    "runs": {
+      "b2-instrumented-off": {
+        "close_failures": 0,
+        "deferred_per_wave": 4.680555555555555,
+        "demotions": 148,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 218.62811,
+        "engine_sha256": "23f17b1c0e81bd4e478108c0e01e644034a25797ef864090c7414fb2807f2146",
+        "missing_per_wave": 2.8333333333333335,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 36733.27654948665,
+        "whole_tok_per_s": 26911.318673603004
+      },
+      "b2-original": {
+        "close_failures": 0,
+        "deferred_per_wave": 7.347222222222222,
+        "demotions": 266,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 191.478001,
+        "engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+        "missing_per_wave": 22.944444444444443,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 33202.877883230074,
+        "whole_tok_per_s": 27181.11054844003
+      },
+      "baseline-instrumented-off": {
+        "close_failures": 0,
+        "deferred_per_wave": 1.1095890410958904,
+        "demotions": 302,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 286.112749,
+        "engine_sha256": "485aad91d374498092c105d6e869f96cf42d931ea72657c3b328a9f99714692f",
+        "missing_per_wave": 5.013698630136986,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 40042.22066168616,
+        "whole_tok_per_s": 28772.62182209598
+      },
+      "baseline-original": {
+        "close_failures": 0,
+        "deferred_per_wave": 1.4666666666666666,
+        "demotions": 357,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 296.512506,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "missing_per_wave": 6.266666666666667,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 39965.63717602852,
+        "whole_tok_per_s": 28133.061202666002
+      }
+    },
+    "threshold_fraction": 0.005,
+    "verdict": "FAIL"
+  },
+  "G2": {
+    "arms": {
+      "b2": {
+        "delta_fraction": 0.02929250648995918,
+        "passed": false,
+        "trace_off_whole_tok_per_s": 26911.318673603004,
+        "trace_on_whole_tok_per_s": 27699.618650502878
+      },
+      "baseline": {
+        "delta_fraction": -0.0351546787943553,
+        "passed": false,
+        "trace_off_whole_tok_per_s": 28772.62182209598,
+        "trace_on_whole_tok_per_s": 27761.12954386874
+      }
+    },
+    "gate_status": "conditional",
+    "passed": false,
+    "runs": {
+      "b2": {
+        "close_failures": 0,
+        "deferred_per_wave": 7.152777777777778,
+        "demotions": 146,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 202.0051,
+        "engine_sha256": "23f17b1c0e81bd4e478108c0e01e644034a25797ef864090c7414fb2807f2146",
+        "missing_per_wave": 11.180555555555555,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 36160.90200262106,
+        "whole_tok_per_s": 27699.618650502878
+      },
+      "baseline": {
+        "close_failures": 0,
+        "deferred_per_wave": 2.1973684210526314,
+        "demotions": 345,
+        "depth_capped_per_wave": 0.0,
+        "device_first_full_ms": 325.306308,
+        "engine_sha256": "485aad91d374498092c105d6e869f96cf42d931ea72657c3b328a9f99714692f",
+        "missing_per_wave": 0.05263157894736842,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "steady_tok_per_s": 40845.74762371129,
+        "whole_tok_per_s": 27761.12954386874
+      }
+    },
+    "threshold_fraction": 0.005,
+    "verdict": "FAIL"
+  },
+  "artifacts": {
+    "G1": "profiling-artifacts/n14-kv-holder/gates/g1",
+    "G1_override": "profiling-artifacts/n14-kv-holder/g1-override.json",
+    "G2": "profiling-artifacts/n14-kv-holder/gates/g2",
+    "binaries": "profiling-artifacts/n14-kv-holder/binaries",
+    "derived": "profiling-artifacts/n14-kv-holder/derived",
+    "low50_failure": "profiling-artifacts/n14-kv-holder/arms/low50/baseline-low50.log",
+    "predictions": "profiling-artifacts/n14-kv-holder/predictions.json",
+    "trace": "profiling-artifacts/n14-kv-holder/arms/trace"
+  },
+  "call_site_mapping": [
+    {
+      "site": "runtime/engine/src/inferlet/host/forward.rs:355",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/host/kv_working_set.rs:31",
+      "tag": "host-working-set"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/host/kv_working_set.rs:48",
+      "tag": "host-working-set"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/host/kv_working_set.rs:65",
+      "tag": "host-working-set"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/host/kv_working_set.rs:89",
+      "tag": "host-working-set"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/host/kv_working_set.rs:111",
+      "tag": "host-working-set"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/host/kv_working_set.rs:137",
+      "tag": "host-working-set"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/process/preemption.rs:161",
+      "tag": "preemption-suspend|preemption-restore"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/process/preemption.rs:196",
+      "tag": "preemption-suspend|preemption-restore"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/process/preemption.rs:481",
+      "tag": "preemption-suspend"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/process/preemption.rs:540",
+      "tag": "preemption-suspend"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/process/preemption.rs:564",
+      "tag": "preemption-restore"
+    },
+    {
+      "site": "runtime/engine/src/inferlet/process/preemption.rs:618",
+      "tag": "preemption-restore"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:114",
+      "tag": "reclaim"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:671",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:784",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:952",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:998",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1037",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1230",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1568",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1758",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1772",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1817",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1844",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1903",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:1944",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/fire.rs:2008",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1190",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1317",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1347",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1352",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1372",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1412",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1422",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1435",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1452",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/pipeline/offload.rs:1469",
+      "tag": "host-other"
+    },
+    {
+      "site": "runtime/engine/src/server/handler.rs:48",
+      "tag": "other"
+    },
+    {
+      "site": "runtime/engine/src/store/kv/working_set.rs:84",
+      "tag": "host-working-set"
+    },
+    {
+      "site": "runtime/engine/src/store/reclaim.rs:1953",
+      "tag": "reclaim"
+    },
+    {
+      "site": "runtime/engine/src/store/reclaim.rs:1960",
+      "tag": "reclaim"
+    },
+    {
+      "site": "runtime/engine/src/store/reclaim.rs:1967",
+      "tag": "reclaim"
+    },
+    {
+      "site": "runtime/engine/src/store/reclaim.rs:1979",
+      "tag": "reclaim"
+    },
+    {
+      "site": "runtime/engine/src/store/reclaim.rs:1986",
+      "tag": "reclaim"
+    },
+    {
+      "site": "runtime/engine/src/store/registry.rs:264",
+      "tag": "scheduler"
+    },
+    {
+      "site": "runtime/engine/src/store.rs:96",
+      "tag": "other"
+    }
+  ],
+  "decomposition": {
+    "b2_long_hold_duration_us": {
+      "max": 5331.774,
+      "p50": 3194.3845,
+      "p90": 4510.227999999999,
+      "p99": 5229.58477
+    },
+    "b2_long_hold_rate_per_second": 25.212507135725815,
+    "b2_waiters_per_long_hold": {
+      "max": 17,
+      "p50": 16.5,
+      "p90": 17.0,
+      "p99": 17.0
+    },
+    "baseline_long_hold_duration_us": {
+      "max": 4253.835,
+      "p50": 3044.936,
+      "p90": 4152.786,
+      "p99": 4243.7301
+    },
+    "baseline_long_hold_rate_per_second": 11.719840547773586,
+    "baseline_waiters_per_long_hold": {
+      "max": 17,
+      "p50": 12,
+      "p90": 16,
+      "p99": 16.9
+    }
+  },
+  "instrumentation": {
+    "default_threshold_us": 250,
+    "dump": "runtime shutdown after measured wall",
+    "ring_capacity": 1048576,
+    "trace_off": "cached enable check plus original plain Mutex::lock path"
+  },
+  "limitations": [
+    "G1 failed for both code bases and was explicitly overridden.",
+    "G2 failed for both code bases; all holder magnitudes are conditional.",
+    "The 50us/5s baseline diagnostic segfaulted before dump, so total-rate x mean-hold saturation estimation is unavailable.",
+    "The 250us threshold undercounts short uncontended holds."
+  ],
+  "low_threshold_diagnostic": {
+    "b2": "not run after baseline diagnostic failure",
+    "baseline": "segmentation fault before result/trace dump",
+    "requested_window_s": 5,
+    "status": "FAILED",
+    "threshold_us": 50
+  },
+  "measurement": {
+    "aggregate": {
+      "b2": {
+        "all_recorded_hold_us": {
+          "max": 5331.774,
+          "p50": 0.3565,
+          "p90": 3.854399999999999,
+          "p99": 2335.0265500000196
+        },
+        "bursts": {
+          "count": 16,
+          "fraction_utilization_at_least_70pct": 0.125,
+          "overlap_count": 5,
+          "overlap_fraction": 0.3125,
+          "utilization": {
+            "max": 0.996801405935803,
+            "p50": 0.21316967070931117,
+            "p90": 0.757512672901151,
+            "p99": 0.9761121304821788
+          }
+        },
+        "duration_s": 0.9519085059967041,
+        "long_holds": {
+          "count": 24,
+          "count_per_second": 25.212507135725815,
+          "duration_us": {
+            "max": 5331.774,
+            "p50": 3194.3845,
+            "p90": 4510.227999999999,
+            "p99": 5229.58477
+          },
+          "waiters": {
+            "max": 17,
+            "p50": 16.5,
+            "p90": 17.0,
+            "p99": 17.0
+          }
+        },
+        "per_tag": {
+          "host-other": {
+            "count": 1986,
+            "count_per_second": 2086.334965481311,
+            "hold_us": {
+              "max": 57.937,
+              "p50": 0.3485,
+              "p90": 0.859,
+              "p99": 8.80005000000002
+            }
+          },
+          "scheduler": {
+            "count": 152,
+            "count_per_second": 159.67921185959682,
+            "hold_us": {
+              "max": 5331.774,
+              "p50": 571.737,
+              "p90": 2787.0569,
+              "p99": 4750.687430000002
+            }
+          }
+        },
+        "records_in_n5": 2138
+      },
+      "baseline": {
+        "all_recorded_hold_us": {
+          "max": 4253.835,
+          "p50": 0.223,
+          "p90": 5.577,
+          "p99": 1546.6895199999992
+        },
+        "bursts": {
+          "count": 5,
+          "fraction_utilization_at_least_70pct": 0.4,
+          "overlap_count": 4,
+          "overlap_fraction": 0.8,
+          "utilization": {
+            "max": 0.8243559124886619,
+            "p50": 0.6609494948326169,
+            "p90": 0.7951269436310398,
+            "p99": 0.8214330156028996
+          }
+        },
+        "duration_s": 0.9385793224029542,
+        "long_holds": {
+          "count": 11,
+          "count_per_second": 11.719840547773586,
+          "duration_us": {
+            "max": 4253.835,
+            "p50": 3044.936,
+            "p90": 4152.786,
+            "p99": 4243.7301
+          },
+          "waiters": {
+            "max": 17,
+            "p50": 12,
+            "p90": 16,
+            "p99": 16.9
+          }
+        },
+        "per_tag": {
+          "host-other": {
+            "count": 2237,
+            "count_per_second": 2383.3893913972283,
+            "hold_us": {
+              "max": 13.384,
+              "p50": 0.216,
+              "p90": 0.4194000000000001,
+              "p99": 7.0935199999999785
+            }
+          },
+          "scheduler": {
+            "count": 196,
+            "count_per_second": 208.82624976032935,
+            "hold_us": {
+              "max": 4253.835,
+              "p50": 499.11400000000003,
+              "p90": 1660.383,
+              "p99": 3325.70745000001
+            }
+          }
+        },
+        "records_in_n5": 2433
+      }
+    },
+    "gate_status": "conditional",
+    "runs": {
+      "b2": [
+        {
+          "all_recorded_hold_us": {
+            "max": 5331.774,
+            "p50": 0.352,
+            "p90": 2.767799999999997,
+            "p99": 1817.318340000001
+          },
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 5.0,
+            "demotions": 139,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 184.994571,
+            "engine_sha256": "23f17b1c0e81bd4e478108c0e01e644034a25797ef864090c7414fb2807f2146",
+            "missing_per_wave": 11.071428571428571,
+            "output_sha256_prefix": "0839ba59cffdd058",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 35448.590949506775,
+            "whole_tok_per_s": 27664.886650394477
+          },
+          "bursts": {
+            "count": 7,
+            "dominant_overlap_tag": "scheduler",
+            "overlap_count": 4,
+            "overlap_fraction": 0.5714285714285714,
+            "utilization": {
+              "max": 0.996801405935803,
+              "p50": 0.5341765976267442,
+              "p90": 0.792412028108717,
+              "p99": 0.9763624681530942
+            }
+          },
+          "gate_status": "conditional",
+          "long_holds": {
+            "count": 10,
+            "count_per_second": 21.106633491566146,
+            "duration_us": {
+              "max": 5331.774,
+              "p50": 3780.3935,
+              "p90": 4690.516799999999,
+              "p99": 5267.64828
+            },
+            "waiters": {
+              "max": 17,
+              "p50": 16.0,
+              "p90": 17.0,
+              "p99": 17.0
+            }
+          },
+          "name": "b2-r1",
+          "per_tag": {
+            "host-other": {
+              "count": 1045,
+              "count_per_second": 2205.643199868662,
+              "hold_us": {
+                "max": 32.737,
+                "p50": 0.343,
+                "p90": 0.5436000000000002,
+                "p99": 5.307119999999999
+              }
+            },
+            "scheduler": {
+              "count": 82,
+              "count_per_second": 173.0743946308424,
+              "hold_us": {
+                "max": 5331.774,
+                "p50": 491.6905,
+                "p90": 2718.8018,
+                "p99": 4754.6425199999985
+              }
+            }
+          },
+          "records_in_n5": 1127,
+          "ring_dropped": 0,
+          "utilization_50ms": {
+            "max": 0.4077164407348633,
+            "p50": 0.10884034347471447,
+            "p90": 0.33874351855468754,
+            "p99": 0.40081914851684575
+          },
+          "wave_csv": "profiling-artifacts/n14-kv-holder/derived/b2-r1.n5-wave-holder-correlation.csv"
+        },
+        {
+          "all_recorded_hold_us": {
+            "max": 4887.473,
+            "p50": 0.363,
+            "p90": 5.633,
+            "p99": 2460.3204999999984
+          },
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 9.246575342465754,
+            "demotions": 164,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 192.41704,
+            "engine_sha256": "23f17b1c0e81bd4e478108c0e01e644034a25797ef864090c7414fb2807f2146",
+            "missing_per_wave": 14.904109589041095,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 35384.14059150964,
+            "whole_tok_per_s": 27413.820047348097
+          },
+          "bursts": {
+            "count": 9,
+            "dominant_overlap_tag": "scheduler",
+            "overlap_count": 1,
+            "overlap_fraction": 0.1111111111111111,
+            "utilization": {
+              "max": 0.8588729029116423,
+              "p50": 0.05495613401832859,
+              "p90": 0.6239894361514202,
+              "p99": 0.83538455623562
+            }
+          },
+          "gate_status": "conditional",
+          "long_holds": {
+            "count": 14,
+            "count_per_second": 29.281118825473918,
+            "duration_us": {
+              "max": 4887.473,
+              "p50": 3053.976,
+              "p90": 4048.4566,
+              "p99": 4784.1142899999995
+            },
+            "waiters": {
+              "max": 17,
+              "p50": 17.0,
+              "p90": 17.0,
+              "p99": 17.0
+            }
+          },
+          "name": "b2-r2",
+          "per_tag": {
+            "host-other": {
+              "count": 941,
+              "count_per_second": 1968.1094867693541,
+              "hold_us": {
+                "max": 57.937,
+                "p50": 0.353,
+                "p90": 1.531,
+                "p99": 10.677800000000001
+              }
+            },
+            "scheduler": {
+              "count": 70,
+              "count_per_second": 146.4055941273696,
+              "hold_us": {
+                "max": 4887.473,
+                "p50": 780.4555,
+                "p90": 2982.0832000000005,
+                "p99": 4338.876770000002
+              }
+            }
+          },
+          "records_in_n5": 1011,
+          "ring_dropped": 0,
+          "utilization_50ms": {
+            "max": 0.45536413550600496,
+            "p50": 0.20673233093261717,
+            "p90": 0.3774211875374169,
+            "p99": 0.4475698407091462
+          },
+          "wave_csv": "profiling-artifacts/n14-kv-holder/derived/b2-r2.n5-wave-holder-correlation.csv"
+        }
+      ],
+      "baseline": [
+        {
+          "all_recorded_hold_us": {
+            "max": 4253.835,
+            "p50": 0.224,
+            "p90": 5.773800000000003,
+            "p99": 1522.0855999999926
+          },
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 1.4473684210526316,
+            "demotions": 456,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 256.417852,
+            "engine_sha256": "485aad91d374498092c105d6e869f96cf42d931ea72657c3b328a9f99714692f",
+            "missing_per_wave": 1.4342105263157894,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 41242.38955896761,
+            "whole_tok_per_s": 28100.65230687219
+          },
+          "bursts": {
+            "count": 1,
+            "dominant_overlap_tag": null,
+            "overlap_count": 0,
+            "overlap_fraction": 0.0,
+            "utilization": {
+              "max": 0.571431620545854,
+              "p50": 0.571431620545854,
+              "p90": 0.571431620545854,
+              "p99": 0.571431620545854
+            }
+          },
+          "gate_status": "conditional",
+          "long_holds": {
+            "count": 3,
+            "count_per_second": 6.431728891070229,
+            "duration_us": {
+              "max": 4253.835,
+              "p50": 3057.247,
+              "p90": 4014.5174,
+              "p99": 4229.90324
+            },
+            "waiters": {
+              "max": 17,
+              "p50": 16,
+              "p90": 16.8,
+              "p99": 16.98
+            }
+          },
+          "name": "baseline-r1",
+          "per_tag": {
+            "host-other": {
+              "count": 1121,
+              "count_per_second": 2403.3226956299086,
+              "hold_us": {
+                "max": 13.384,
+                "p50": 0.215,
+                "p90": 0.42,
+                "p99": 6.4405999999999946
+              }
+            },
+            "scheduler": {
+              "count": 99,
+              "count_per_second": 212.24705340531756,
+              "hold_us": {
+                "max": 4253.835,
+                "p50": 499.752,
+                "p90": 1606.3212,
+                "p99": 3081.1787599999952
+              }
+            }
+          },
+          "records_in_n5": 1220,
+          "ring_dropped": 0,
+          "utilization_50ms": {
+            "max": 0.38342383697509763,
+            "p50": 0.1421547538472051,
+            "p90": 0.28905482586669917,
+            "p99": 0.3739869358642578
+          },
+          "wave_csv": "profiling-artifacts/n14-kv-holder/derived/baseline-r1.n5-wave-holder-correlation.csv"
+        },
+        {
+          "all_recorded_hold_us": {
+            "max": 4152.786,
+            "p50": 0.222,
+            "p90": 5.473199999999995,
+            "p99": 1528.6188799999854
+          },
+          "battery": {
+            "close_failures": 0,
+            "deferred_per_wave": 1.8051948051948052,
+            "demotions": 404,
+            "depth_capped_per_wave": 0.0,
+            "device_first_full_ms": 281.025755,
+            "engine_sha256": "485aad91d374498092c105d6e869f96cf42d931ea72657c3b328a9f99714692f",
+            "missing_per_wave": 6.766233766233766,
+            "output_sha256_prefix": "66fdcecbbed100f1",
+            "rollback_rule_firings": 0,
+            "steady_tok_per_s": 40352.28813307421,
+            "whole_tok_per_s": 27761.154262955613
+          },
+          "bursts": {
+            "count": 4,
+            "dominant_overlap_tag": "scheduler",
+            "overlap_count": 4,
+            "overlap_fraction": 1.0,
+            "utilization": {
+              "max": 0.8243559124886619,
+              "p50": 0.7061164925886116,
+              "p90": 0.8024341858454453,
+              "p99": 0.8221637398243402
+            }
+          },
+          "gate_status": "conditional",
+          "long_holds": {
+            "count": 8,
+            "count_per_second": 16.944063880927033,
+            "duration_us": {
+              "max": 4152.786,
+              "p50": 2961.5355,
+              "p90": 3543.3597,
+              "p99": 4091.84337
+            },
+            "waiters": {
+              "max": 16,
+              "p50": 10.0,
+              "p90": 14.6,
+              "p99": 15.86
+            }
+          },
+          "name": "baseline-r2",
+          "per_tag": {
+            "host-other": {
+              "count": 1116,
+              "count_per_second": 2363.696911389321,
+              "hold_us": {
+                "max": 12.836,
+                "p50": 0.216,
+                "p90": 0.417,
+                "p99": 7.400149999999991
+              }
+            },
+            "scheduler": {
+              "count": 97,
+              "count_per_second": 205.44677455624026,
+              "hold_us": {
+                "max": 4152.786,
+                "p50": 495.617,
+                "p90": 1907.0400000000002,
+                "p99": 3317.0013599999934
+              }
+            }
+          },
+          "records_in_n5": 1213,
+          "ring_dropped": 0,
+          "utilization_50ms": {
+            "max": 0.3955440625,
+            "p50": 0.1339224614209991,
+            "p90": 0.30394483270263667,
+            "p99": 0.38638413952026374
+          },
+          "wave_csv": "profiling-artifacts/n14-kv-holder/derived/baseline-r2.n5-wave-holder-correlation.csv"
+        }
+      ]
+    },
+    "status": "complete"
+  },
+  "mechanism_verdict": "NEITHER",
+  "production_lock_sites": 47,
+  "provenance": {
+    "G1_override_commit": "9621213b",
+    "b2_code_commit": "5a65430e",
+    "b2_instrumented_engine_sha256": "23f17b1c0e81bd4e478108c0e01e644034a25797ef864090c7414fb2807f2146",
+    "b2_original_engine_sha256": "c95e75d481a41d7502dbe10bcd81e78c2c9d9ca5ebaa748c7f4f9b1f845080dd",
+    "baseline_code_commit": "de54822a",
+    "baseline_instrumented_commit": "09b00c12",
+    "baseline_instrumented_engine_sha256": "485aad91d374498092c105d6e869f96cf42d931ea72657c3b328a9f99714692f",
+    "baseline_original_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "instrumentation_commit": "0297385f",
+    "predictions_commit": "d554545d"
+  },
+  "round": "N14 KV mutex holder forensics",
+  "rules": {
+    "b2_burst_long_hold_overlap_fraction": 0.3125,
+    "b2_burst_utilization_p50": 0.21316967070931117,
+    "b2_recorded_hold_p99_us": 2335.0265500000196,
+    "convoy_confirmed": false,
+    "saturation_confirmed": false
+  },
+  "schema": 1,
+  "status": "complete-under-G1-override-low50-failed"
+}
