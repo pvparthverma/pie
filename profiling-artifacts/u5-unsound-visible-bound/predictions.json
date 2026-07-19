@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "round": "U5 ordering-free exact visible-bound performance experiment",
+  "date": "2026-07-19",
+  "written_before_any_u5_measurement": true,
+  "soundness": "intentionally unsound by operator authorization",
+  "known_risks": [
+    "discard/fork/slice are not ordered against deferred prepare/finalize",
+    "multi-pass and detached mutation paths can publish out of semantic order",
+    "SubmittedCursor does not rewind after discard"
+  ],
+  "provenance": {
+    "source_commit": "3bbfb886",
+    "production_base": "5bc4500b",
+    "u5_implementation_commit": null,
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "u5_engine_sha256": null,
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "concurrency": 0,
+    "output_tokens": 128,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "compact_ledger": true,
+    "expected_output_sha256_prefix": "66fdcecbbed100f1"
+  },
+  "matrix": {
+    "repetitions_per_arm": 3,
+    "order": [
+      "A-r1",
+      "U5-r1",
+      "A-r2",
+      "U5-r2",
+      "A-r3",
+      "U5-r3"
+    ]
+  },
+  "predictions": {
+    "P1": "U5 median whole throughput >= A median whole throughput",
+    "P2": "U5 median N5 steady throughput >= A median N5 steady throughput - 3%",
+    "P3": "U5 first-full <= 220 ms in 3/3 runs",
+    "P4": "U5 missing/wave <= A + 0.5 and deferred/wave <= A + 2"
+  },
+  "interpretation": "Performance prize only. Passing numbers do not ratify the prototype for production."
+}
