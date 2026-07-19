@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "phase0_result": {
+    "whole_delta_vs_reference": -0.014678,
+    "gate": "accepted",
+    "full_width_p50_us": {
+      "host_total": 1583,
+      "begin": 625,
+      "settlement_enqueue": 704,
+      "descriptor_resolve": 44,
+      "geometry_compose": 15,
+      "h2d_prepare": 54
+    }
+  },
+  "arms": [
+    {
+      "level": 0,
+      "name": "default"
+    },
+    {
+      "level": 1,
+      "name": "no-validation",
+      "disabled": [
+        "ABI launch descriptor validation",
+        "completion validation",
+        "resource bounds validation",
+        "registry PTIR launch validation"
+      ],
+      "preserved": "instance resolution, begin/finish, GPU plan and kernels"
+    },
+    {
+      "level": 2,
+      "name": "persistent-device-layer",
+      "disabled": [
+        "all level-1 validation",
+        "per-wave cudaMallocAsync/cudaFreeAsync of the 4-byte PTIR layer scalar"
+      ],
+      "preserved": "all begin lane/ticket/snapshot work, finish settlement, GPU plan and kernels"
+    }
+  ],
+  "order": [
+    "D0-r1",
+    "D1-r1",
+    "D2-r1"
+  ],
+  "predictions": {
+    "D1": "less than 3% driver-submit change",
+    "D2": "at least 10% driver-submit reduction if allocation/free dominates the unexplained begin time"
+  },
+  "stop": "Do not skip begin lane state or settlement publication in this round; those are semantic state transitions required for guest progress."
+}
