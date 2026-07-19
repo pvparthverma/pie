@@ -144,6 +144,28 @@ The only isolated estimate produced in this round is the nonblocking try-lock
 arm: **+2.17% steady** for eliminating mutex parking while preserving the real
 KV operation whenever the lock becomes available.
 
+## Scattered dummy at c0/512
+
+The preserved scattered binary also ran 512 measured inferlets
+(`max_forward_requests=512`, guest depth 3):
+
+| Metric | c0/512 |
+|---|---:|
+| Completion | 512/512 |
+| Whole | 29,770.60 tok/s |
+| N5 steady | **49,367.06 tok/s** |
+| Missing/wave | **0.000** |
+| Deferred/wave | 0.588 |
+| Demotions | 0 |
+| First-full | 375.165 ms |
+| Mean / median width | 511.41 / 512 |
+| Missing>=32 bursts | 0 |
+| Mean wave period | 10.431 ms |
+
+Versus scattered c0/256, steady rises **6.08%**, while whole falls **8.79%**
+because first-full nearly doubles. The 512-lane arm remains laggard-free; its
+period grows by 89.96% while tokens per wave double.
+
 ## Provenance and artifacts
 
 | Item | Value |

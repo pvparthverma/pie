@@ -306,6 +306,41 @@
     "instrument_commit": "d9da745e",
     "engine_sha256": "c9cd7a7f5aef983539818278a92e09105cc3eda540862123d1f09a5411434468"
   },
+  "scattered_512": {
+    "battery": {
+      "whole_tok_per_s": 29770.59780616859,
+      "steady_tok_per_s": 49367.06110512347,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 0.5882352941176471,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 0,
+      "device_first_full_ms": 375.164798,
+      "n5_wave_count": 85,
+      "engine_sha256": "c9cd7a7f5aef983539818278a92e09105cc3eda540862123d1f09a5411434468",
+      "completed": 512,
+      "failed": 0,
+      "output_sha256_prefix": "9987098e7d0ee422",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 3469
+    },
+    "wave_metrics": {
+      "wave_count": 85,
+      "mean_width": 511.4117647058824,
+      "median_width": 512.0,
+      "full_width_share": 0.5176470588235295,
+      "missing_sum": 0,
+      "missing_burst_count": 0,
+      "deferred_sum": 50,
+      "period_us_mean": 10431.392857142857,
+      "driver_submit_us_mean": 4267.635294117647,
+      "native_inflight_us_mean": 15142.717647058824
+    },
+    "vs_scattered_256": {
+      "whole": -0.08790076856685691,
+      "steady": 0.0608131846746236
+    },
+    "predictions_commit": "89f927ca"
+  },
   "completed_try_arm": {
     "PIE_FIRE_RETRY_MAX": 1000000,
     "wait_behavior": "try_lock once; immediate Retry on contention"
@@ -322,6 +357,7 @@
     "dummy_repeat_commit": "f1874f73",
     "striped_override_commit": "a9008ba3",
     "striped_instrument_commit": "d9da745e",
+    "scattered_512_predictions_commit": "89f927ca",
     "diagnostic_engine_sha256": "166429d06ae234b77c74749b0bfbc01822dd4a179039c9356bc08f2b816bb39a"
   },
   "artifacts": {

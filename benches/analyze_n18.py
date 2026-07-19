@@ -43,6 +43,52 @@ def full_width_wave_metrics(json_path: Path, log_path: Path) -> dict[str, float]
     }
 
 
+def n5_wave_summary(
+    json_path: Path, log_path: Path, full_width: int
+) -> dict[str, float]:
+    summary = json.loads(json_path.read_text())["summary"]
+    epoch_us = int(summary["config"]["client timing epoch monotonic ns"]) / 1_000
+    wall_s = float(summary["wall_s"])
+    n5_start = epoch_us + wall_s * 0.30 * 1_000_000
+    n5_end = epoch_us + wall_s * 0.70 * 1_000_000
+    waves = []
+    for line in log_path.read_text().splitlines():
+        if "[pie-fire-timing] " not in line:
+            continue
+        row = json.loads(line.split("[pie-fire-timing] ", 1)[1])
+        if (
+            row.get("event") == "scheduler_wave"
+            and n5_start <= float(row["dispatch_started_us"]) < n5_end
+        ):
+            waves.append(row)
+    waves.sort(key=lambda wave: float(wave["dispatch_started_us"]))
+    periods = [
+        float(right["dispatch_started_us"]) - float(left["dispatch_started_us"])
+        for left, right in zip(waves, waves[1:], strict=False)
+    ]
+    return {
+        "wave_count": len(waves),
+        "mean_width": fmean(float(wave["batch_size"]) for wave in waves),
+        "median_width": median(float(wave["batch_size"]) for wave in waves),
+        "full_width_share": sum(
+            int(wave["batch_size"]) == full_width for wave in waves
+        )
+        / len(waves),
+        "missing_sum": sum(int(wave["missing_pipelines"]) for wave in waves),
+        "missing_burst_count": sum(
+            int(wave["missing_pipelines"]) >= 32 for wave in waves
+        ),
+        "deferred_sum": sum(int(wave["deferred_pipelines"]) for wave in waves),
+        "period_us_mean": fmean(periods),
+        "driver_submit_us_mean": fmean(
+            float(wave["driver_submit_us"]) for wave in waves
+        ),
+        "native_inflight_us_mean": fmean(
+            float(wave["native_inflight_us"]) for wave in waves
+        ),
+    }
+
+
 def main() -> None:
     baseline = battery(
         COMPACT / "default-r1.json", COMPACT / "default-r1.log"
@@ -98,6 +144,27 @@ def main() -> None:
         )
         for arm in ("default", "kv")
     }
+    scattered_512 = battery(
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-512"
+        / "scattered-512-r1.json",
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-512"
+        / "scattered-512-r1.log",
+    )
+    scattered_512_waves = n5_wave_summary(
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-512"
+        / "scattered-512-r1.json",
+        ARTIFACT_ROOT
+        / "arms"
+        / "scattered-512"
+        / "scattered-512-r1.log",
+        512,
+    )
     report = {
         "schema": 1,
         "date": "2026-07-19",
@@ -215,6 +282,19 @@ def main() -> None:
                 "1f09a5411434468"
             ),
         },
+        "scattered_512": {
+            "battery": scattered_512,
+            "wave_metrics": scattered_512_waves,
+            "vs_scattered_256": {
+                "whole": scattered_512["whole_tok_per_s"]
+                / striped_runs["kv"]["whole_tok_per_s"]
+                - 1.0,
+                "steady": scattered_512["steady_tok_per_s"]
+                / striped_runs["kv"]["steady_tok_per_s"]
+                - 1.0,
+            },
+            "predictions_commit": "89f927ca",
+        },
         "completed_try_arm": {
             "PIE_FIRE_RETRY_MAX": 1_000_000,
             "wait_behavior": "try_lock once; immediate Retry on contention",
@@ -236,6 +316,7 @@ def main() -> None:
             "dummy_repeat_commit": "f1874f73",
             "striped_override_commit": "a9008ba3",
             "striped_instrument_commit": "d9da745e",
+            "scattered_512_predictions_commit": "89f927ca",
             "diagnostic_engine_sha256": (
                 "166429d06ae234b77c74749b0bfbc01822dd4a179039c9356"
                 "bc08f2b816bb39a"
