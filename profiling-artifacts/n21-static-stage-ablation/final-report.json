@@ -1,0 +1,69 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N21 homogeneous PTIR stage grouping ablation",
+  "status": "COMPLETED_STOPPED",
+  "verdict": "REFUTED",
+  "runs": {
+    "G0-r1": {
+      "whole_tok_per_s": 28351.958902189574,
+      "steady_tok_per_s": 37650.61925136655,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 0.029411764705882353,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 132,
+      "device_first_full_ms": 192.054749,
+      "n5_wave_count": 68,
+      "engine_sha256": "68686b19d381a9df195226a6992023d5c9a4256ad488a438f76febc49283cfb3",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2300
+    },
+    "G1-r1": {
+      "whole_tok_per_s": 26422.73960237485,
+      "steady_tok_per_s": 34298.43838461347,
+      "missing_per_wave": 16.493333333333332,
+      "deferred_per_wave": 11.853333333333333,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 192,
+      "device_first_full_ms": 191.078793,
+      "n5_wave_count": 75,
+      "engine_sha256": "68686b19d381a9df195226a6992023d5c9a4256ad488a438f76febc49283cfb3",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2740
+    }
+  },
+  "wave_metrics": {
+    "G0-r1": {
+      "wave_count": 68,
+      "mean_width": 255.97058823529412,
+      "full_width_count": 66,
+      "driver_submit_us_p50": 1729.0,
+      "native_inflight_us_p50": 11606.5
+    },
+    "G1-r1": {
+      "wave_count": 75,
+      "mean_width": 226.85333333333332,
+      "full_width_count": 59,
+      "driver_submit_us_p50": 1676.0,
+      "native_inflight_us_p50": 11545.0
+    }
+  },
+  "deltas": {
+    "whole": -0.06804536174979192,
+    "steady": -0.08903388399465462,
+    "driver_submit": -0.030653556969346463,
+    "native_inflight": -0.005298755007969724
+  },
+  "conclusion": "The grouping scan enforces per-wave slot-alias and ordering compatibility. Forcing all lanes into one group saves only 53 us of full-width submit time but creates missing/deferred waves. A valid cache must be keyed by exact binding/alias topology.",
+  "provenance": {
+    "predictions_commit": "44404aab",
+    "implementation_commit": "0e64a94b",
+    "engine_sha256": "68686b19d381a9df195226a6992023d5c9a4256ad488a438f76febc49283cfb3"
+  }
+}

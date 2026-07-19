@@ -2959,12 +2959,6 @@ bool Dispatch::envelope_plan_page_bounds(
 
 namespace {
 
-bool diag_homogeneous_stage_group() {
-    static const bool enabled =
-        std::getenv("PIE_DIAG_STAGE_GROUP_FAST") != nullptr;
-    return enabled;
-}
-
 std::uint64_t sample_output_channel_mask(
     const StagedLane& lane,
     const plan::StagePlan& stage) {
@@ -3241,67 +3235,54 @@ void execute_declared_phase(
         };
         std::vector<ExecutionGroup> groups;
         groups.reserve(tasks.size());
-        if (diag_homogeneous_stage_group() && !tasks.empty()) {
-            ExecutionGroup group;
-            group.first = &tasks.front();
-            group.members.reserve(tasks.size());
-            group.bindings.reserve(tasks.size());
-            for (Task& task : tasks) {
-                task.complete = true;
-                group.members.push_back(&task);
-                group.bindings.push_back(task.binding);
+        for (std::size_t first_index = 0;
+             first_index < tasks.size();
+             ++first_index) {
+            if (tasks[first_index].complete) continue;
+            Task& first = tasks[first_index];
+            std::vector<Task*> members;
+            std::vector<GroupedLaneBinding> bindings;
+            members.reserve(tasks.size() - first_index);
+            bindings.reserve(tasks.size() - first_index);
+            members.push_back(&first);
+            bindings.push_back(first.binding);
+            GroupedStageAccumulator accumulator(*first.group_plan);
+            std::string reason;
+            if (!accumulator.try_add(first.binding, &reason)) {
+                throw std::runtime_error(
+                    "PTRP stage is not executable by the generic CUDA backend: " +
+                    reason);
             }
-            groups.push_back(std::move(group));
-        } else {
-            for (std::size_t first_index = 0;
-                 first_index < tasks.size();
-                 ++first_index) {
-                if (tasks[first_index].complete) continue;
-                Task& first = tasks[first_index];
-                std::vector<Task*> members;
-                std::vector<GroupedLaneBinding> bindings;
-                members.reserve(tasks.size() - first_index);
-                bindings.reserve(tasks.size() - first_index);
-                members.push_back(&first);
-                bindings.push_back(first.binding);
-                GroupedStageAccumulator accumulator(*first.group_plan);
-                std::string reason;
-                if (!accumulator.try_add(first.binding, &reason)) {
-                    throw std::runtime_error(
-                        "PTRP stage is not executable by the generic CUDA backend: " +
-                        reason);
+            for (std::size_t candidate = first_index + 1;
+                 candidate < tasks.size();
+                 ++candidate) {
+                Task& next = tasks[candidate];
+                if (next.complete ||
+                    next.plan->signature_hash !=
+                        first.plan->signature_hash ||
+                    next.plan->signature != first.plan->signature ||
+                    *next.topology != *first.topology) {
+                    continue;
                 }
-                for (std::size_t candidate = first_index + 1;
-                     candidate < tasks.size();
-                     ++candidate) {
-                    Task& next = tasks[candidate];
-                    if (next.complete ||
-                        next.plan->signature_hash !=
-                            first.plan->signature_hash ||
-                        next.plan->signature != first.plan->signature ||
-                        *next.topology != *first.topology) {
-                        continue;
+                reason.clear();
+                if (!accumulator.try_add(next.binding, &reason)) {
+                    if (reason.find("shared") != std::string::npos) {
+                        std::lock_guard<std::mutex> lock(
+                            launch.owner->stats_mutex);
+                        ++launch.owner->stats.shared_slot_exclusions;
+                        ++launch.owner->stats.ordered_alias_launches;
                     }
-                    reason.clear();
-                    if (!accumulator.try_add(next.binding, &reason)) {
-                        if (reason.find("shared") != std::string::npos) {
-                            std::lock_guard<std::mutex> lock(
-                                launch.owner->stats_mutex);
-                            ++launch.owner->stats.shared_slot_exclusions;
-                            ++launch.owner->stats.ordered_alias_launches;
-                        }
-                        continue;
-                    }
-                    bindings.push_back(next.binding);
-                    members.push_back(&next);
+                    continue;
                 }
-                for (Task* member : members) member->complete = true;
-                groups.push_back(ExecutionGroup{
-                    .first = &first,
-                    .members = std::move(members),
-                    .bindings = std::move(bindings),
-                });
+                bindings.push_back(next.binding);
+                members.push_back(&next);
             }
+            for (Task* member : members) member->complete = true;
+            groups.push_back(ExecutionGroup{
+                .first = &first,
+                .members = std::move(members),
+                .bindings = std::move(bindings),
+            });
         }
 
         const GroupedExecutionOptions execution_options{
