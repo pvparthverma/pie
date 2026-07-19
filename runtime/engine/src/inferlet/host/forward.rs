@@ -343,8 +343,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let ws_rep = kv_working_sets[0].rep();
             let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
             let bound_ws = self.ctx().table.get(&ws_res)?.clone();
-            let stores =
-                crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
             // Classify once: DERIVABILITY decides the geometry class, not
             // op-pattern arity. Host-derivable submission geometry (the taint
             // fixpoint finds no device-decided port) is Host class on every
@@ -378,6 +376,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 Some((b, fresh_dense, w_cont_dense)) => {
                     // Seed the physical-page lease with `B` fire-0 pages (one
                     // live page per lane) drawn from the guest's working set.
+                    let stores =
+                        crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
                     let reserved = crate::store::registry::with_kv_lock(
                         &stores.kv,
                         "host-other",
@@ -625,7 +625,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 instance,
                 bound_instance,
                 scheduler,
-                stores,
                 cells,
                 channel_ids,
                 channel_reps,

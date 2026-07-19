@@ -148,9 +148,6 @@ pub struct ForwardPass {
     /// Bind-time scheduler address. Stable for the instance lifetime, so
     /// per-token submits never re-enter the global driver-handle registry.
     pub scheduler: crate::scheduler::worker::SchedulerHandle,
-    /// Bind-time model/driver store snapshot. Registry entries are immutable
-    /// after bootstrap, so submits and finalizers reuse this clone directly.
-    pub stores: crate::store::registry::Stores,
     /// The bound channel cells, dense declaration order. Writer puts are
     /// coalesced into each fire; Reader cells hold direct mirror bindings.
     pub cells: crate::pipeline::channel::BoundCells,
@@ -934,7 +931,6 @@ mod tests {
             let program = registered();
             let host_shadow =
                 crate::pipeline::fire::shadow::HostShadow::new(&program.bound, &[]);
-            let model = crate::store::registry::register_model(4, &[16], &[0]);
             ForwardPass {
                 instance: Instance {
                     program,
@@ -943,7 +939,6 @@ mod tests {
                 },
                 host_shadow,
                 scheduler: crate::scheduler::scheduler_handle(bound_instance.driver_id).unwrap(),
-                stores: crate::store::registry::get(model, 0),
                 bound_instance,
                 cells,
                 channel_ids: Vec::new(),

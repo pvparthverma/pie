@@ -27,9 +27,12 @@ pub trait FireContext {
 
     /// Whether this fire should carry request-level timing. Process contexts
     /// claim compact-ledger timing once locally; teardown contexts never do.
-    fn claim_fire_timing(&mut self) -> bool {
+    fn fire_timing_requested(&self) -> bool {
         false
     }
+
+    /// Commit a compact-ledger claim only after scheduler queue admission.
+    fn commit_fire_timing(&mut self, _enabled: bool) {}
 
     /// Process-owned KV membership captured independently of WIT handles.
     fn kv_working_sets(

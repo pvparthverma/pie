@@ -276,15 +276,17 @@ impl ProcessCtx {
         self.admission_wait_us
     }
 
-    pub(crate) fn claim_fire_timing(&mut self) -> bool {
+    pub(crate) fn fire_timing_requested(&self) -> bool {
         if crate::scheduler::fire_timing_full() {
             return true;
         }
-        if !crate::scheduler::ledger_timing_enabled() || self.ledger_fire_timing_claimed {
-            return false;
+        crate::scheduler::ledger_timing_enabled() && !self.ledger_fire_timing_claimed
+    }
+
+    pub(crate) fn commit_fire_timing(&mut self, enabled: bool) {
+        if enabled && crate::scheduler::ledger_timing_enabled() {
+            self.ledger_fire_timing_claimed = true;
         }
-        self.ledger_fire_timing_claimed = true;
-        true
     }
 
     pub(crate) fn release_execution_permit(&mut self) {

@@ -226,6 +226,29 @@ pub(crate) fn fire_timing_enabled() -> bool {
     fire_timing_full() || ledger_timing_enabled()
 }
 
+/// Compatibility claim for submission APIs that do not carry a process
+/// context. The production per-token path passes a process-local claim through
+/// the `_on` APIs and never touches this set.
+pub(crate) fn fire_timing_request_enabled(
+    pipeline_id: Option<crate::inferlet::process::ProcessId>,
+) -> bool {
+    if fire_timing_full() {
+        return true;
+    }
+    if !ledger_timing_enabled() {
+        return false;
+    }
+    static CLAIMED: OnceLock<Mutex<std::collections::HashSet<uuid::Uuid>>> =
+        OnceLock::new();
+    pipeline_id.is_some_and(|pipeline_id| {
+        CLAIMED
+            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
+            .lock()
+            .unwrap()
+            .insert(pipeline_id)
+    })
+}
+
 /// Host `CLOCK_MONOTONIC` timestamp used by scheduler timing records and the
 /// opt-in guest/client ledger clock.
 /// Callers guard this with [`fire_timing_enabled`] so disabled builds do not
@@ -434,7 +457,7 @@ pub fn submit_async_deferred(
         None,
         preparation,
         retry_classifier,
-        fire_timing_full(),
+        fire_timing_request_enabled(pipeline_id),
     )
 }
 
@@ -460,7 +483,7 @@ pub fn submit_async_deferred_with_rs_copy(
         completion,
         preparation,
         retry_classifier,
-        fire_timing_full(),
+        fire_timing_request_enabled(pipeline_id),
         rs_copy_src,
         rs_copy_dst,
     )
@@ -554,6 +577,7 @@ pub fn submit_async_with_kv_copy(
         pipeline_id,
         prelaunch_copy,
         None,
+        fire_timing_request_enabled(pipeline_id),
     )
 }
 
@@ -659,7 +683,7 @@ pub fn submit_prebuilt_tracked_async_with_kv_and_rs_copy(
         copy_dst,
         rs_copy_src,
         rs_copy_dst,
-        fire_timing_full(),
+        fire_timing_request_enabled(Some(pipeline_id)),
     )
 }
 

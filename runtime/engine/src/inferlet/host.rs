@@ -39,8 +39,12 @@ impl crate::pipeline::fire::FireContext for ProcessCtx {
         self.id()
     }
 
-    fn claim_fire_timing(&mut self) -> bool {
-        ProcessCtx::claim_fire_timing(self)
+    fn fire_timing_requested(&self) -> bool {
+        ProcessCtx::fire_timing_requested(self)
+    }
+
+    fn commit_fire_timing(&mut self, enabled: bool) {
+        ProcessCtx::commit_fire_timing(self, enabled);
     }
 
     fn kv_working_sets(

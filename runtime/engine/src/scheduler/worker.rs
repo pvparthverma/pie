@@ -1585,11 +1585,11 @@ pub(crate) struct SchedulerHandle {
 
 impl SchedulerHandle {
     fn send(&self, item: SchedulerItem) -> Result<()> {
-        if !self.inner.accepting.load(Ordering::Acquire) {
+        if !self.inner.accepting.load(Ordering::SeqCst) {
             return Err(anyhow!("scheduler shutting down"));
         }
-        self.inner.active_senders.fetch_add(1, Ordering::AcqRel);
-        if !self.inner.accepting.load(Ordering::Acquire) {
+        self.inner.active_senders.fetch_add(1, Ordering::SeqCst);
+        if !self.inner.accepting.load(Ordering::SeqCst) {
             self.finish_send();
             return Err(anyhow!("scheduler shutting down"));
         }
@@ -1603,8 +1603,8 @@ impl SchedulerHandle {
     }
 
     fn finish_send(&self) {
-        if self.inner.active_senders.fetch_sub(1, Ordering::AcqRel) == 1
-            && !self.inner.accepting.load(Ordering::Acquire)
+        if self.inner.active_senders.fetch_sub(1, Ordering::SeqCst) == 1
+            && !self.inner.accepting.load(Ordering::SeqCst)
         {
             let _guard = self.inner.shutdown_gate.lock().unwrap();
             self.inner.shutdown_wait.notify_all();
@@ -1612,11 +1612,11 @@ impl SchedulerHandle {
     }
 
     fn begin_shutdown(&self) {
-        if !self.inner.accepting.swap(false, Ordering::AcqRel) {
+        if !self.inner.accepting.swap(false, Ordering::SeqCst) {
             return;
         }
         let mut guard = self.inner.shutdown_gate.lock().unwrap();
-        while self.inner.active_senders.load(Ordering::Acquire) != 0 {
+        while self.inner.active_senders.load(Ordering::SeqCst) != 0 {
             guard = self.inner.shutdown_wait.wait(guard).unwrap();
         }
         let _ = self.inner.tx.send(SchedulerItem::Stop);
@@ -1648,6 +1648,7 @@ impl SchedulerHandle {
         pipeline_id: Option<ProcessId>,
         prelaunch_copy: Option<crate::driver::KvCopyPlan>,
         prelaunch_state_copy: Option<StateCopyPlan>,
+        timing_enabled: bool,
     ) -> Result<()> {
         self.send(SchedulerItem::Launch {
             pending: PendingRequest::direct(
@@ -1662,7 +1663,7 @@ impl SchedulerHandle {
                 prelaunch_state_copy,
                 None,
                 None,
-                super::fire_timing_full(),
+                timing_enabled,
             ),
         })
     }
