@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "correction": "Behavioral driver-ablation binary is built on restored sound B4 source, not the preserved N19 lean-KV R2 source.",
+  "primary_metric": "N5 full-width scheduler_wave.driver_submit_us",
+  "secondary_metrics": [
+    "full-width native_inflight_us",
+    "batch width and period",
+    "whole and steady context"
+  ],
+  "reason": "Matched full-width driver-submit timing isolates the CUDA host path despite B4 laggard variance."
+}
