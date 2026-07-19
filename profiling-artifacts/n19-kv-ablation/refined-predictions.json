@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "reason": "The first L2 combined deferred-boundary removal with full commit work. Refine the ladder to isolate lean commit CPU/global sweeps from executor timing.",
+  "arms": [
+    {
+      "level": 0,
+      "name": "default"
+    },
+    {
+      "level": 1,
+      "name": "hashless",
+      "change": "empty commit metadata; real deferred commit"
+    },
+    {
+      "level": 2,
+      "name": "lean-deferred",
+      "change": "cumulatively skip in-place metadata, chain/CAS, collect_backings/recycle sweep; retain required mapping publication, flat invalidation, overlay retirement, and asynchronous finalizer"
+    },
+    {
+      "level": 3,
+      "name": "lean-eager",
+      "change": "cumulatively execute the lean commit inside preparation and remove the deferred executor/second lock"
+    }
+  ],
+  "order": [
+    "R0-r1",
+    "R1-r1",
+    "R2-r1",
+    "R3-r1"
+  ],
+  "predictions": {
+    "R2-R1": "material gain if commit metadata/global collection is expensive",
+    "R3-R2": "material density/whole gain if deferred executor timing is independently expensive"
+  },
+  "invariants": [
+    "real allocation and physical translation",
+    "same translation version",
+    "copy plan must be empty or the eager arm fails",
+    "canonical request-0 output"
+  ]
+}
