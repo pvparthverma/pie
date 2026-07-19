@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "Restore native contiguous prefill",
+  "status": "PREREGISTERED",
+  "change": "Preserve [0,N] EmbedIndptr for ordinary attn_working_set prefill and generate one-lane KV geometry; stop classifying N-token prefill as N one-token decode lanes.",
+  "unchanged": [
+    "single-token decode geometry",
+    "explicit/device geometry APIs",
+    "scheduler wave token budget",
+    "CUDA memory plan N=2048 R=512"
+  ],
+  "predictions": {
+    "wire": "N-token prefill has one resolved request row and single_token_mode=false.",
+    "ramp": "Prefill wave count and ready-to-dispatch wait fall materially.",
+    "steady": "Decode steady-state remains unchanged.",
+    "correctness": "All requests complete with coherent output; canonical KV hashing remains valid."
+  },
+  "chunking_scope": "This increment fixes ordinary prefill. Dynamic scheduler-chosen long-prompt chunks are a separate follow-up because current Pie fires are immutable semantic units."
+}
