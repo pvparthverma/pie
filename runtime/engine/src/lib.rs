@@ -1,5 +1,3 @@
-#![feature(mutex_data_ptr)]
-
 //! Pie - Programmable Inference Engine
 
 pub mod bootstrap;
