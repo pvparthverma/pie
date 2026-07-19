@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV/fire redesign M1 non-instrumented repeat",
+  "status": "PREREGISTERED",
+  "purpose": "Separate the exact-liveness throughput signal from PIE_FIRE_TIMING perturbation and from B4's measured laggard-burst variability.",
+  "binaries": {
+    "B4": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
+    "M1": "245aee2df32ef4eb4e8f2c32bf0ea87e2e71f2ea6d832fde38a517868d2bcfd9"
+  },
+  "shape": {
+    "requests": 256,
+    "max_tokens": 128,
+    "guest_depth": 3,
+    "workers": 16,
+    "max_forward_requests": 256,
+    "warmup": 2,
+    "fire_timing": false
+  },
+  "order": [
+    "B4-r4",
+    "M1-r4",
+    "M1-r5",
+    "B4-r5",
+    "B4-r6",
+    "M1-r6"
+  ],
+  "gates": {
+    "correctness": "Use the separately completed 256-request serial oracle; concurrent hashes are diagnostic only.",
+    "shape": "M1 missing/wave = 0 and demotions = 0 in 3/3.",
+    "whole": "M1 median whole throughput at least 8% above B4.",
+    "rig_noise": "Adjacent unchanged M1-r4/M1-r5 whole throughput agrees within 1.5% (accepted), 1.5-3% conditional, over 3% void."
+  },
+  "interpretation": "B4 repeat variation accompanied by changing missing/demotion counts is mechanism variance, not an independent rig-noise estimate. The unchanged adjacent M1 pair is the rig control because it removes that measured mechanism without changing binaries."
+}
