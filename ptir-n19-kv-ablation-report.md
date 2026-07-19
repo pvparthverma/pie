@@ -4,8 +4,11 @@ Date: 2026-07-19
 
 ## Verdict
 
-The dominant host-side component is the **deferred finalization boundary**, not
-hash metadata.
+The dominant host-side component is **commit bookkeeping/global collection**,
+not hash metadata or the deferred executor boundary.
+
+The first ladder below established the combined commit/finalizer prize but was
+confounded; the refined ladder later in this report provides the final split.
 
 | Level | Cumulative change | Whole median | N5 steady median | Missing/wave | Deferred/wave | Demotions |
 |---:|---|---:|---:|---:|---:|---:|
@@ -21,7 +24,7 @@ L0-L2 are n=3 medians. L3 is one GPU-contaminated context run.
 | Increment | Whole | Steady | Missing | Deferred | Reading |
 |---|---:|---:|---:|---:|---|
 | L1 - L0: remove commit/hash metadata | +2.28% | **+1.98%** | -5.61% | -53.47% | Small steady prize |
-| L2 - L1: commit eagerly, remove deferred executor/finalizer | **+11.16%** | **+4.30%** | **-100%** | -75.51% | Main host-side phase lever |
+| L2 - L1: commit eagerly, remove deferred executor/finalizer | **+11.16%** | **+4.30%** | **-100%** | -75.51% | Combined commit/finalizer signal |
 | L2 - L0 cumulative | **+13.70%** | **+6.37%** | **-100%** | -88.60% | Removes laggard failure |
 | L3 - L2-r1: remove remaining KvStore path | +10.20% | +26.34% | — | — | GPU-contaminated upper bound |
 
@@ -100,17 +103,54 @@ The cumulative study refines the earlier lock result:
 
 1. Hash and CAS metadata are not the primary steady bottleneck.
 2. Mutex parking replaced by retry is not a useful isolation.
-3. The large, reproducible host-side effect is carrying a prepared transaction
-   across GPU execution and committing it later through the singleton
-   finalizer.
-4. That boundary creates lock holds, same-lane successor gating, and burst
-   phase feedback. Removing the boundary eliminates all measured laggards.
+3. The coarse ladder's large effect covers both commit bookkeeping/global
+   collection and the deferred executor boundary.
+4. The refined ladder attributes nearly all of that effect to expensive commit
+   work performed while holding the mutex, not to the handoff itself.
 
 The experiment does **not** show that production should commit before GPU
 success. Eager commit cannot roll back failed launches and can expose mappings
 before CoW copies execute. It identifies the architectural seam to redesign:
 prepare/commit publication must stop blocking successor preparation without
 giving up failure atomicity.
+
+## Refined commit ladder
+
+An independent audit identified that the first L2 combined full commit CPU
+with executor timing. A second n=3 ladder split them:
+
+| Level | Cumulative change | Whole median | Steady median | Missing | Deferred | Demotions |
+|---:|---|---:|---:|---:|---:|---:|
+| R0 | Default | 27,557.84 | 33,543.22 | 23.333 | 9.915 | 175 |
+| R1 | Hashless metadata | 26,732.24 | 34,061.75 | 19.243 | 5.214 | 267 |
+| R2 | + lean deferred commit | **29,761.84** | **37,541.27** | **0.000** | **0.000** | **0** |
+| R3 | + eager lean commit | 30,331.84 | 37,757.43 | 0.000 | 1.062 | 0 |
+
+### Refined incremental attribution
+
+| Increment | Whole | Steady | Reading |
+|---|---:|---:|---|
+| R1 - R0: hashless | -3.00% | +1.55% | Small/no stable prize |
+| R2 - R1: remove in-place metadata, chain/CAS, global `collect_backings`; retain async finalizer | **+11.33%** | **+10.22%** | Dominant component |
+| R3 - R2: remove lean deferred executor/second lock | +1.92% | **+0.58%** | Small |
+
+R2 keeps asynchronous finalization and the second mutex acquisition. It
+publishes only the mapping required by later fires, invalidates the flat
+translation cache, retires the pending overlay, and updates pool accounting.
+It skips:
+
+- in-place token/page metadata updates;
+- chain-state and CAS work;
+- the global `collect_backings`/recycle sweep.
+
+R2 produced exact N5 width 256 at the median, missing/deferred/demotions zero
+in 3/3, and canonical request-0 output. Its full-wave GPU timings remain close
+to R1: period +0.80%, driver submit +2.42%, native in-flight -2.03%.
+
+Once commit is lean, making it eager and deleting the finalizer boundary adds
+only 0.58% steady. Therefore N17's scheduler-tag mutex waits were a symptom of
+expensive work performed while holding the lock; the executor/mutex handoff
+itself is not the main prize.
 
 ## Provenance and artifacts
 

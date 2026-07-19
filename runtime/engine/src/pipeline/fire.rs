@@ -1057,65 +1057,31 @@ pub async fn submit_pass<C: FireContext>(
                 &stores.kv,
                 "host-other",
                 |kv_store| {
-                if kv::ablation_level() >= 3 {
-                    match grant {
-                        Some(granted) => kv::prepare_eager_granted(
-                            kv_store,
-                            ws_id,
-                            committed_tokens,
-                            new_tokens,
-                            page_size,
-                            hash_tokens.as_deref(),
-                            granted,
-                        ),
-                        None => kv::prepare_eager(
-                            kv_store,
-                            ws_id,
-                            committed_tokens,
-                            new_tokens,
-                            page_size,
-                            hash_tokens.as_deref(),
-                        ),
-                    }
-                    .map(|(projection, copies, translation, version)| {
-                        (projection, copies, translation, None, version)
-                    })
-                } else {
-                    match grant {
-                        Some(granted) => kv::prepare_granted(
-                            kv_store,
-                            ws_id,
-                            committed_tokens,
-                            new_tokens,
-                            page_size,
-                            hash_tokens.as_deref(),
-                            granted,
-                        ),
-                        None => kv::prepare(
-                            kv_store,
-                            ws_id,
-                            committed_tokens,
-                            new_tokens,
-                            page_size,
-                            hash_tokens.as_deref(),
-                        ),
-                    }
-                    .map(|(projection, copies, translation, txn)| {
-                        let version = txn.mapping_version();
-                        (projection, copies, translation, Some(txn), version)
-                    })
+                match grant {
+                    Some(granted) => kv::prepare_granted(
+                        kv_store,
+                        ws_id,
+                        committed_tokens,
+                        new_tokens,
+                        page_size,
+                        hash_tokens.as_deref(),
+                        granted,
+                    ),
+                    None => kv::prepare(
+                        kv_store,
+                        ws_id,
+                        committed_tokens,
+                        new_tokens,
+                        page_size,
+                        hash_tokens.as_deref(),
+                    ),
                 }
             });
             match prepared {
-                Ok((
-                    projection,
-                    (copy_src, copy_dst),
-                    translation,
-                    txn,
-                    translation_version,
-                )) => {
+                Ok((projection, (copy_src, copy_dst), translation, txn)) => {
+                    let translation_version = txn.mapping_version();
                     request.kv_translation = translation;
-                    *deferred_slot.lock().unwrap() = txn;
+                    *deferred_slot.lock().unwrap() = Some(txn);
                     deferred_new_tokens.take();
                     deferred_hash_tokens.take();
                     Ok(crate::scheduler::PreparedLaunch {

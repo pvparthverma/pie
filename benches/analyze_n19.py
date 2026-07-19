@@ -23,15 +23,17 @@ METRICS = (
 )
 
 
-def wave_metrics(name: str) -> dict[str, float]:
-    payload = json.loads((COMPACT / f"{name}.json").read_text())
+def wave_metrics(
+    name: str, artifact_dir: Path = COMPACT
+) -> dict[str, float]:
+    payload = json.loads((artifact_dir / f"{name}.json").read_text())
     summary = payload["summary"]
     epoch_us = int(summary["config"]["client timing epoch monotonic ns"]) / 1_000
     wall_s = float(summary["wall_s"])
     n5_start = epoch_us + wall_s * 0.30 * 1_000_000
     n5_end = epoch_us + wall_s * 0.70 * 1_000_000
     waves = []
-    for line in (COMPACT / f"{name}.log").read_text().splitlines():
+    for line in (artifact_dir / f"{name}.log").read_text().splitlines():
         if "[pie-fire-timing] " not in line:
             continue
         row = json.loads(line.split("[pie-fire-timing] ", 1)[1])
@@ -127,6 +129,58 @@ def main() -> None:
     }
     level3 = battery(COMPACT / "L3-r1.json", COMPACT / "L3-r1.log")
     level3_wave = wave_metrics("L3-r1")
+    refined_dir = ARTIFACT_ROOT / "arms" / "refined"
+    refined_runs = {
+        level: [
+            battery(
+                refined_dir / f"R{level}-r{index}.json",
+                refined_dir / f"R{level}-r{index}.log",
+            )
+            for index in range(1, 4)
+        ]
+        for level in range(4)
+    }
+    refined_medians = {
+        level: {
+            metric: statistics.median(run[metric] for run in level_runs)
+            for metric in METRICS
+        }
+        for level, level_runs in refined_runs.items()
+    }
+    refined_wave_runs = {
+        level: [
+            wave_metrics(f"R{level}-r{index}", refined_dir)
+            for index in range(1, 4)
+        ]
+        for level in range(4)
+    }
+    refined_wave_medians = {
+        level: {
+            metric: statistics.median(run[metric] for run in level_runs)
+            for metric in level_runs[0]
+        }
+        for level, level_runs in refined_wave_runs.items()
+    }
+    refined_increments = {}
+    for level in range(1, 4):
+        before = refined_medians[level - 1]
+        after = refined_medians[level]
+        refined_increments[f"R{level}-R{level - 1}"] = {
+            "whole": after["whole_tok_per_s"] / before["whole_tok_per_s"] - 1.0,
+            "steady": after["steady_tok_per_s"]
+            / before["steady_tok_per_s"]
+            - 1.0,
+            "missing": (
+                after["missing_per_wave"] / before["missing_per_wave"] - 1.0
+                if before["missing_per_wave"]
+                else None
+            ),
+            "deferred": (
+                after["deferred_per_wave"] / before["deferred_per_wave"] - 1.0
+                if before["deferred_per_wave"]
+                else None
+            ),
+        }
     report = {
         "schema": 1,
         "date": "2026-07-19",
@@ -151,6 +205,17 @@ def main() -> None:
             },
             "gpu_contaminated": True,
         },
+        "refined": {
+            "runs": refined_runs,
+            "medians": refined_medians,
+            "wave_runs": refined_wave_runs,
+            "wave_medians": refined_wave_medians,
+            "incremental_deltas": refined_increments,
+            "verdict": (
+                "COMMIT_BOOKKEEPING_GLOBAL_COLLECTION_DOMINANT; "
+                "DEFERRED_EXECUTOR_SMALL"
+            ),
+        },
         "verdicts": {
             "L1_commit_metadata": (
                 "SMALL"
@@ -174,6 +239,9 @@ def main() -> None:
                 "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b150"
                 "1ebb868b2564d14"
             ),
+            "refined_predictions_commit": "3f31d64c",
+            "refined_implementation_commit": "95256ce6",
+            "refined_repeat_commit": "753d8908",
         },
         "artifacts": {
             "runs": "profiling-artifacts/n19-kv-ablation/arms/compact",

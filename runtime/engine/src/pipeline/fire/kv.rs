@@ -34,17 +34,6 @@ use crate::store::kv::write::{KvPreparedWrite, PageCommit, PreparedTarget};
 use crate::store::kv::{KvStore, KvStoreError};
 use crate::store::registry::KvStoreExecutor;
 
-pub(crate) fn ablation_level() -> u8 {
-    static LEVEL: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *LEVEL.get_or_init(|| {
-        std::env::var("PIE_DIAG_KV_ABLATION")
-            .ok()
-            .and_then(|value| value.parse::<u8>().ok())
-            .unwrap_or(0)
-            .min(3)
-    })
-}
-
 /// A KV prepare failure. Pool exhaustion stays typed so the fire path can
 /// route it through the contention ladder (acquire, then RETRY the prepare);
 /// everything else is a guest-visible fire error.
@@ -323,61 +312,6 @@ pub fn prepare_granted(
     )
 }
 
-pub fn prepare_eager(
-    store: &mut KvStore,
-    ws: WorkingSetId,
-    committed_tokens: u32,
-    new_tokens: &[u32],
-    page_size: u32,
-    hash_tokens: Option<&[u32]>,
-) -> Result<(KvProjection, (Vec<u32>, Vec<u32>), Vec<u32>, u64), KvError> {
-    let (projection, copies, translation, txn) = prepare_impl(
-        store,
-        ws,
-        committed_tokens,
-        new_tokens,
-        page_size,
-        hash_tokens,
-        None,
-    )?;
-    if !copies.0.is_empty() || !copies.1.is_empty() {
-        return Err(KvError::Fatal(
-            "diagnostic eager finalize encountered a non-empty copy plan".to_string(),
-        ));
-    }
-    let mapping_version = txn.mapping_version();
-    finalize(store, txn, true).map_err(KvError::Fatal)?;
-    Ok((projection, copies, translation, mapping_version))
-}
-
-pub fn prepare_eager_granted(
-    store: &mut KvStore,
-    ws: WorkingSetId,
-    committed_tokens: u32,
-    new_tokens: &[u32],
-    page_size: u32,
-    hash_tokens: Option<&[u32]>,
-    granted: Vec<crate::store::kv::page_table::PhysicalKvPageId>,
-) -> Result<(KvProjection, (Vec<u32>, Vec<u32>), Vec<u32>, u64), KvError> {
-    let (projection, copies, translation, txn) = prepare_impl(
-        store,
-        ws,
-        committed_tokens,
-        new_tokens,
-        page_size,
-        hash_tokens,
-        Some(granted),
-    )?;
-    if !copies.0.is_empty() || !copies.1.is_empty() {
-        return Err(KvError::Fatal(
-            "diagnostic eager finalize encountered a non-empty copy plan".to_string(),
-        ));
-    }
-    let mapping_version = txn.mapping_version();
-    finalize(store, txn, true).map_err(KvError::Fatal)?;
-    Ok((projection, copies, translation, mapping_version))
-}
-
 pub fn required_pages(
     store: &mut KvStore,
     ws: WorkingSetId,
@@ -490,26 +424,15 @@ fn prepare_impl(
         ))
     })?;
 
-    let commits = if ablation_level() >= 1 {
-        prepared
-            .targets()
-            .iter()
-            .map(|_| PageCommit {
-                token_hashes: Vec::new(),
-                page_hash: None,
-            })
-            .collect()
-    } else {
-        build_commits(
-            store,
-            &prepared,
-            ws,
-            committed_tokens,
-            n_new,
-            page_size,
-            hash_tokens,
-        )?
-    };
+    let commits = build_commits(
+        store,
+        &prepared,
+        ws,
+        committed_tokens,
+        n_new,
+        page_size,
+        hash_tokens,
+    )?;
     let (translation_version, translation) = build_translation(store, &prepared, ws)?;
     store.track_pending_write(&prepared, &commits, Some(total as u64));
 

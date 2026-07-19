@@ -45,16 +45,6 @@ use write::{KvPreparedWrite, PageCommit, PreparedTarget};
 
 use crate::store::pool::Pool;
 
-fn diag_lean_commit() -> bool {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| {
-        std::env::var("PIE_DIAG_KV_ABLATION")
-            .ok()
-            .and_then(|value| value.parse::<u8>().ok())
-            .is_some_and(|level| level >= 2)
-    })
-}
-
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum KvStoreError {
     #[error(transparent)]
@@ -652,13 +642,11 @@ impl KvStore {
             return Err(KvStoreError::CommitMismatch);
         }
         let ws = prepared.ws;
-        let lean = diag_lean_commit();
-        let pending_chain = (!lean).then(|| {
-            self.pending
-                .get(&ws)
-                .and_then(|entries| entries.iter().find(|entry| entry.seq == prepared.seq))
-                .map(|entry| entry.chain_state)
-        });
+        let pending_chain = self
+            .pending
+            .get(&ws)
+            .and_then(|entries| entries.iter().find(|entry| entry.seq == prepared.seq))
+            .map(|entry| entry.chain_state);
 
         // The fire is done; release the snapshot pin before publishing so a
         // sole-user terminal can extend in place instead of growing a node
@@ -667,16 +655,14 @@ impl KvStore {
             self.table.unpin(terminal);
         }
 
-        if !lean {
-            for (target, commit) in prepared.targets.iter().zip(commits) {
-                if let PreparedTarget::InPlace { index, .. } = *target {
-                    self.table.commit_in_place(
-                        ws,
-                        index,
-                        commit.token_hashes.clone(),
-                        commit.page_hash,
-                    )?;
-                }
+        for (target, commit) in prepared.targets.iter().zip(commits) {
+            if let PreparedTarget::InPlace { index, .. } = *target {
+                self.table.commit_in_place(
+                    ws,
+                    index,
+                    commit.token_hashes.clone(),
+                    commit.page_hash,
+                )?;
             }
         }
 
@@ -709,45 +695,39 @@ impl KvStore {
         // Chain state: the next appended slot chains from this fire's
         // highest committed slot hash (an opaque draw when the caller
         // recorded nothing — unknown content must never match anything).
-        if !lean
-            && let Some((_, commit)) = prepared
-                .targets
-                .iter()
-                .zip(commits)
-                .max_by_key(|(t, _)| t.index())
+        if let Some((_, commit)) = prepared
+            .targets
+            .iter()
+            .zip(commits)
+            .max_by_key(|(t, _)| t.index())
         {
             let last = commit.token_hashes.iter().rev().find_map(|h| *h);
-            let state = pending_chain
-                .flatten()
-                .unwrap_or_else(|| last.unwrap_or_else(|| self.next_opaque_hash()));
+            let state =
+                pending_chain.unwrap_or_else(|| last.unwrap_or_else(|| self.next_opaque_hash()));
             self.table.set_chain_state(ws, Some(state))?;
         }
 
         if mapping_changed {
             self.invalidate_flat(ws);
-            if !lean {
-                let freed = self.table.collect_backings();
-                self.recycle_backings(freed, epoch);
-            }
+            let freed = self.table.collect_backings();
+            self.recycle_backings(freed, epoch);
         }
 
         // CAS index: canonical FULL pages (the fire path records their
         // page_hash) become content-addressable at their boundary chain
         // value. Located after collection so owner compaction has settled.
-        if !lean {
-            for (target, commit) in prepared.targets.iter().zip(commits) {
-                if commit.page_hash.is_none() {
-                    continue;
-                }
-                let Some(key) = commit.token_hashes.iter().rev().find_map(|h| *h) else {
-                    continue;
-                };
-                if let Ok((node, local)) = self.table.locate_page(ws, target.index()) {
-                    self.cas.insert(key, CasEntry { node, local });
-                }
+        for (target, commit) in prepared.targets.iter().zip(commits) {
+            if commit.page_hash.is_none() {
+                continue;
             }
-            self.prune_cas_if_bloated();
+            let Some(key) = commit.token_hashes.iter().rev().find_map(|h| *h) else {
+                continue;
+            };
+            if let Ok((node, local)) = self.table.locate_page(ws, target.index()) {
+                self.cas.insert(key, CasEntry { node, local });
+            }
         }
+        self.prune_cas_if_bloated();
         self.retire_pending_overlay(ws, prepared.seq);
 
         self.in_flight = self.in_flight.saturating_sub(1);

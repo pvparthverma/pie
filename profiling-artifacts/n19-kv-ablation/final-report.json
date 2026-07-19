@@ -338,6 +338,405 @@
     },
     "gpu_contaminated": true
   },
+  "refined": {
+    "runs": {
+      "0": [
+        {
+          "whole_tok_per_s": 27557.838498049627,
+          "steady_tok_per_s": 33543.22474654264,
+          "missing_per_wave": 23.333333333333332,
+          "deferred_per_wave": 10.916666666666666,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 157,
+          "device_first_full_ms": 192.064722,
+          "n5_wave_count": 72,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 2732
+        },
+        {
+          "whole_tok_per_s": 27247.71167823337,
+          "steady_tok_per_s": 32261.44695545224,
+          "missing_per_wave": 26.056338028169016,
+          "deferred_per_wave": 9.915492957746478,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 175,
+          "device_first_full_ms": 191.764792,
+          "n5_wave_count": 71,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 2254
+        },
+        {
+          "whole_tok_per_s": 28012.25936747715,
+          "steady_tok_per_s": 35312.39025335883,
+          "missing_per_wave": 8.088235294117647,
+          "deferred_per_wave": 4.926470588235294,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 180,
+          "device_first_full_ms": 189.729385,
+          "n5_wave_count": 68,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 2360
+        }
+      ],
+      "1": [
+        {
+          "whole_tok_per_s": 26732.24481397895,
+          "steady_tok_per_s": 34740.986493020435,
+          "missing_per_wave": 13.958333333333334,
+          "deferred_per_wave": 3.125,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 342,
+          "device_first_full_ms": 191.361122,
+          "n5_wave_count": 72,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 3124
+        },
+        {
+          "whole_tok_per_s": 27623.695976032766,
+          "steady_tok_per_s": 34061.750363513296,
+          "missing_per_wave": 19.242857142857144,
+          "deferred_per_wave": 5.214285714285714,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 267,
+          "device_first_full_ms": 190.643008,
+          "n5_wave_count": 70,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 1844
+        },
+        {
+          "whole_tok_per_s": 26729.561425086868,
+          "steady_tok_per_s": 33652.58961767452,
+          "missing_per_wave": 21.301369863013697,
+          "deferred_per_wave": 7.4520547945205475,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 258,
+          "device_first_full_ms": 191.083429,
+          "n5_wave_count": 73,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 2576
+        }
+      ],
+      "2": [
+        {
+          "whole_tok_per_s": 29761.835804967137,
+          "steady_tok_per_s": 37783.58061177468,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.0,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 17,
+          "device_first_full_ms": 191.564238,
+          "n5_wave_count": 65,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 863
+        },
+        {
+          "whole_tok_per_s": 28953.425457031644,
+          "steady_tok_per_s": 37320.566032146424,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.015151515151515152,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 185.718987,
+          "n5_wave_count": 66,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 702
+        },
+        {
+          "whole_tok_per_s": 30033.017466486934,
+          "steady_tok_per_s": 37541.271833108665,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.0,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 191.555486,
+          "n5_wave_count": 64,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 678
+        }
+      ],
+      "3": [
+        {
+          "whole_tok_per_s": 29772.370989557967,
+          "steady_tok_per_s": 37697.01148549683,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 0.676923076923077,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 192.125827,
+          "n5_wave_count": 65,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 4130
+        },
+        {
+          "whole_tok_per_s": 30331.83539818866,
+          "steady_tok_per_s": 37757.43304114122,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 1.0625,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 192.651324,
+          "n5_wave_count": 64,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 3888
+        },
+        {
+          "whole_tok_per_s": 30942.249037008907,
+          "steady_tok_per_s": 37872.81046300765,
+          "missing_per_wave": 0.0,
+          "deferred_per_wave": 1.3492063492063493,
+          "depth_capped_per_wave": 0.0,
+          "demotions": 0,
+          "device_first_full_ms": 191.460328,
+          "n5_wave_count": 63,
+          "engine_sha256": "659aacb6219452c437bddb7f714d926c5852d72151b143f84ea0866997e4f623",
+          "completed": 256,
+          "failed": 0,
+          "output_sha256_prefix": "66fdcecbbed100f1",
+          "rollback_rule_firings": 0,
+          "channel_attachment_close_warnings": 4382
+        }
+      ]
+    },
+    "medians": {
+      "0": {
+        "whole_tok_per_s": 27557.838498049627,
+        "steady_tok_per_s": 33543.22474654264,
+        "missing_per_wave": 23.333333333333332,
+        "deferred_per_wave": 9.915492957746478,
+        "demotions": 175,
+        "device_first_full_ms": 191.764792
+      },
+      "1": {
+        "whole_tok_per_s": 26732.24481397895,
+        "steady_tok_per_s": 34061.750363513296,
+        "missing_per_wave": 19.242857142857144,
+        "deferred_per_wave": 5.214285714285714,
+        "demotions": 267,
+        "device_first_full_ms": 191.083429
+      },
+      "2": {
+        "whole_tok_per_s": 29761.835804967137,
+        "steady_tok_per_s": 37541.271833108665,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 191.555486
+      },
+      "3": {
+        "whole_tok_per_s": 30331.83539818866,
+        "steady_tok_per_s": 37757.43304114122,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 1.0625,
+        "demotions": 0,
+        "device_first_full_ms": 192.125827
+      }
+    },
+    "wave_runs": {
+      "0": [
+        {
+          "wave_count": 72,
+          "mean_width": 221.58333333333334,
+          "full_width_share": 0.75,
+          "period_us_mean": 6545.366197183099,
+          "full_driver_submit_us_mean": 1786.888888888889,
+          "full_native_inflight_us_mean": 11135.111111111111
+        },
+        {
+          "wave_count": 71,
+          "mean_width": 218.57746478873239,
+          "full_width_share": 0.6901408450704225,
+          "period_us_mean": 6691.857142857143,
+          "full_driver_submit_us_mean": 1792.734693877551,
+          "full_native_inflight_us_mean": 11355.632653061224
+        },
+        {
+          "wave_count": 68,
+          "mean_width": 242.98529411764707,
+          "full_width_share": 0.9117647058823529,
+          "period_us_mean": 6854.537313432836,
+          "full_driver_submit_us_mean": 1774.8709677419354,
+          "full_native_inflight_us_mean": 11436.806451612903
+        }
+      ],
+      "1": [
+        {
+          "wave_count": 72,
+          "mean_width": 236.58333333333334,
+          "full_width_share": 0.875,
+          "period_us_mean": 6791.197183098591,
+          "full_driver_submit_us_mean": 1731.4920634920634,
+          "full_native_inflight_us_mean": 11497.587301587302
+        },
+        {
+          "wave_count": 70,
+          "mean_width": 230.88571428571427,
+          "full_width_share": 0.8428571428571429,
+          "period_us_mean": 6733.420289855072,
+          "full_driver_submit_us_mean": 1711.8813559322034,
+          "full_native_inflight_us_mean": 11690.118644067798
+        },
+        {
+          "wave_count": 73,
+          "mean_width": 226.05479452054794,
+          "full_width_share": 0.7671232876712328,
+          "period_us_mean": 6736.722222222223,
+          "full_driver_submit_us_mean": 2066.285714285714,
+          "full_native_inflight_us_mean": 11256.964285714286
+        }
+      ],
+      "2": [
+        {
+          "wave_count": 65,
+          "mean_width": 256.0,
+          "full_width_share": 1.0,
+          "period_us_mean": 6790.859375,
+          "full_driver_submit_us_mean": 1773.3076923076924,
+          "full_native_inflight_us_mean": 11263.753846153846
+        },
+        {
+          "wave_count": 66,
+          "mean_width": 255.9848484848485,
+          "full_width_share": 0.9848484848484849,
+          "period_us_mean": 6886.953846153846,
+          "full_driver_submit_us_mean": 1728.4153846153847,
+          "full_native_inflight_us_mean": 11483.092307692308
+        },
+        {
+          "wave_count": 64,
+          "mean_width": 256.0,
+          "full_width_share": 1.0,
+          "period_us_mean": 6778.793650793651,
+          "full_driver_submit_us_mean": 1861.0,
+          "full_native_inflight_us_mean": 10919.296875
+        }
+      ],
+      "3": [
+        {
+          "wave_count": 65,
+          "mean_width": 255.3230769230769,
+          "full_width_share": 0.6615384615384615,
+          "period_us_mean": 6773.796875,
+          "full_driver_submit_us_mean": 1680.0,
+          "full_native_inflight_us_mean": 10835.883720930233
+        },
+        {
+          "wave_count": 64,
+          "mean_width": 254.9375,
+          "full_width_share": 0.59375,
+          "period_us_mean": 6701.015873015873,
+          "full_driver_submit_us_mean": 1641.0263157894738,
+          "full_native_inflight_us_mean": 11399.263157894737
+        },
+        {
+          "wave_count": 63,
+          "mean_width": 254.65079365079364,
+          "full_width_share": 0.6666666666666666,
+          "period_us_mean": 6672.596774193548,
+          "full_driver_submit_us_mean": 1698.142857142857,
+          "full_native_inflight_us_mean": 11557.92857142857
+        }
+      ]
+    },
+    "wave_medians": {
+      "0": {
+        "wave_count": 71,
+        "mean_width": 221.58333333333334,
+        "full_width_share": 0.75,
+        "period_us_mean": 6691.857142857143,
+        "full_driver_submit_us_mean": 1786.888888888889,
+        "full_native_inflight_us_mean": 11355.632653061224
+      },
+      "1": {
+        "wave_count": 72,
+        "mean_width": 230.88571428571427,
+        "full_width_share": 0.8428571428571429,
+        "period_us_mean": 6736.722222222223,
+        "full_driver_submit_us_mean": 1731.4920634920634,
+        "full_native_inflight_us_mean": 11497.587301587302
+      },
+      "2": {
+        "wave_count": 65,
+        "mean_width": 256.0,
+        "full_width_share": 1.0,
+        "period_us_mean": 6790.859375,
+        "full_driver_submit_us_mean": 1773.3076923076924,
+        "full_native_inflight_us_mean": 11263.753846153846
+      },
+      "3": {
+        "wave_count": 64,
+        "mean_width": 254.9375,
+        "full_width_share": 0.6615384615384615,
+        "period_us_mean": 6701.015873015873,
+        "full_driver_submit_us_mean": 1680.0,
+        "full_native_inflight_us_mean": 11399.263157894737
+      }
+    },
+    "incremental_deltas": {
+      "R1-R0": {
+        "whole": -0.02995857908555155,
+        "steady": 0.015458430752818497,
+        "missing": -0.17530612244897947,
+        "deferred": -0.47412743506493504
+      },
+      "R2-R1": {
+        "whole": 0.11333096087029482,
+        "steady": 0.10215333717325947,
+        "missing": -1.0,
+        "deferred": -1.0
+      },
+      "R3-R2": {
+        "whole": 0.01915203070660021,
+        "steady": 0.005757961770541886,
+        "missing": null,
+        "deferred": null
+      }
+    },
+    "verdict": "COMMIT_BOOKKEEPING_GLOBAL_COLLECTION_DOMINANT; DEFERRED_EXECUTOR_SMALL"
+  },
   "verdicts": {
     "L1_commit_metadata": "SMALL",
     "L2_deferred_finalize": "SUPPORTED",
@@ -347,7 +746,10 @@
     "predictions_commit": "3828329f",
     "implementation_commit": "5e05fc0b",
     "repeat_predictions_commit": "b3a4e8f4",
-    "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14"
+    "engine_sha256": "4dcb70197741b0314dc3d3ef40f48eb93b5709a955cc7b1501ebb868b2564d14",
+    "refined_predictions_commit": "3f31d64c",
+    "refined_implementation_commit": "95256ce6",
+    "refined_repeat_commit": "753d8908"
   },
   "artifacts": {
     "runs": "profiling-artifacts/n19-kv-ablation/arms/compact",
