@@ -640,7 +640,23 @@ async def run(args: argparse.Namespace):
                         output_token_ids_by_process[str(proc.process_id)] = token_ids
                         gaps = obj.get("intertoken_us") or []
                         arrivals = None
-                        arrival_monotonic_ns = obj.get("token_monotonic_ns") or []
+                        arrival_monotonic_ns = [
+                            int(value)
+                            for value in (obj.get("token_monotonic_ns") or [])
+                        ]
+                        if (
+                            measured_epoch_monotonic_ns is not None
+                            and arrival_monotonic_ns
+                            and arrival_monotonic_ns[-1]
+                            < measured_epoch_monotonic_ns
+                        ):
+                            # The guest clock may return measured-epoch-relative
+                            # marks; normalize the persisted field to absolute
+                            # CLOCK_MONOTONIC like the client stamps.
+                            arrival_monotonic_ns = [
+                                measured_epoch_monotonic_ns + value
+                                for value in arrival_monotonic_ns
+                            ]
                         if measured_epoch_monotonic_ns is not None:
                             if first_arrival_s is not None:
                                 arrivals = reconstruct_token_arrivals(
@@ -671,8 +687,7 @@ async def run(args: argparse.Namespace):
                             client_send_s=client_send_s,
                             token_arrival_s=arrivals,
                             token_arrival_monotonic_ns=(
-                                [int(value) for value in arrival_monotonic_ns]
-                                or None
+                                arrival_monotonic_ns or None
                             ),
                             client_return_s=(
                                 (

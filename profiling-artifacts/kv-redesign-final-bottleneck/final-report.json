@@ -1,0 +1,364 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "Reviewed-final remaining bottleneck",
+  "status": "COMPLETED",
+  "engine_sha256": "335323f0bc6616cd117215acdbaec75d34edccacb35fdc7911397d6754a18d1d",
+  "perturbation_delta": 0.0025643840532842965,
+  "runs": [
+    {
+      "whole_tok_per_s": 34333.01126602699,
+      "n5_steady_tok_per_s": 40904.56420366496,
+      "device_first_full_ms": 143.132612,
+      "demotions": 0,
+      "windows": {
+        "ramp": {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.13014043,
+          "duration_s": 0.13014043,
+          "lane_seconds": 6.453511978000001,
+          "ideal_lane_seconds": 33.31595008,
+          "occupancy_deficit_lane_seconds": 26.862438102,
+          "tokens": 355,
+          "steady_rate_expected_tokens": 1019.0144429959158,
+          "rate_residual_tokens": 664.0144429959158,
+          "ideal_tokens_at_n5_lane_rate": 5260.613822269865,
+          "token_deficit_at_n5_lane_rate": 4905.613822269865,
+          "whole_rate_penalty_tok_per_s": 5139.907672936065
+        },
+        "steady": {
+          "name": "steady",
+          "start_s": 0.13014043,
+          "end_s": 0.918853681,
+          "duration_s": 0.788713251,
+          "lane_seconds": 201.910592256,
+          "ideal_lane_seconds": 201.910592256,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 32012,
+          "steady_rate_expected_tokens": 31881.83587543088,
+          "rate_residual_tokens": -130.16412456912076,
+          "ideal_tokens_at_n5_lane_rate": 31881.83587543088,
+          "token_deficit_at_n5_lane_rate": -130.16412456912076,
+          "whole_rate_penalty_tok_per_s": -136.3808091816456
+        },
+        "drain": {
+          "name": "drain",
+          "start_s": 0.918853681,
+          "end_s": 0.9544167199928779,
+          "duration_s": 0.03556303899287794,
+          "lane_seconds": 2.996874737000005,
+          "ideal_lane_seconds": 9.104137982176752,
+          "occupancy_deficit_lane_seconds": 6.107263245176747,
+          "tokens": 401,
+          "steady_rate_expected_tokens": 473.2087972042487,
+          "rate_residual_tokens": 72.2087972042487,
+          "ideal_tokens_at_n5_lane_rate": 1437.5503022992611,
+          "token_deficit_at_n5_lane_rate": 1036.5503022992611,
+          "whole_rate_penalty_tok_per_s": 1086.0563112379214
+        }
+      },
+      "scheduler_windows": {
+        "ramp": {
+          "waves": 10,
+          "mean_batch": 36.0,
+          "mean_missing": 0.0,
+          "mean_deferred": 216.0,
+          "missing_total": 0,
+          "deferred_total": 2160,
+          "missing_wave_count": 0,
+          "max_missing": 0,
+          "first_missing_offset_s": 0.0
+        },
+        "steady": {
+          "waves": 127,
+          "mean_batch": 253.61417322834646,
+          "mean_missing": 1.968503937007874,
+          "mean_deferred": 0.03937007874015748,
+          "missing_total": 250,
+          "deferred_total": 5,
+          "missing_wave_count": 1,
+          "max_missing": 250,
+          "first_missing_offset_s": 0.014416115000000007
+        },
+        "drain": {
+          "waves": 1,
+          "mean_batch": 199.0,
+          "mean_missing": 0.0,
+          "mean_deferred": 0.0,
+          "missing_total": 0,
+          "deferred_total": 0,
+          "missing_wave_count": 0,
+          "max_missing": 0,
+          "first_missing_offset_s": 0.0
+        }
+      }
+    },
+    {
+      "whole_tok_per_s": 34057.75633297561,
+      "n5_steady_tok_per_s": 40576.62375608422,
+      "device_first_full_ms": 146.237703,
+      "demotions": 0,
+      "windows": {
+        "ramp": {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.13440404,
+          "duration_s": 0.13440404,
+          "lane_seconds": 6.615128357000001,
+          "ideal_lane_seconds": 34.40743424,
+          "occupancy_deficit_lane_seconds": 27.792305883,
+          "tokens": 331,
+          "steady_rate_expected_tokens": 1046.0967941980084,
+          "rate_residual_tokens": 715.0967941980084,
+          "ideal_tokens_at_n5_lane_rate": 5441.08968300746,
+          "token_deficit_at_n5_lane_rate": 5110.08968300746,
+          "whole_rate_penalty_tok_per_s": 5311.224037583028
+        },
+        "steady": {
+          "name": "steady",
+          "start_s": 0.13440404,
+          "end_s": 0.923255701,
+          "duration_s": 0.788851661,
+          "lane_seconds": 201.946025216,
+          "ideal_lane_seconds": 201.946025216,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 32018,
+          "steady_rate_expected_tokens": 31935.145953130563,
+          "rate_residual_tokens": -82.8540468694373,
+          "ideal_tokens_at_n5_lane_rate": 31935.145953130563,
+          "token_deficit_at_n5_lane_rate": -82.8540468694373,
+          "whole_rate_penalty_tok_per_s": -86.11520201050526
+        },
+        "drain": {
+          "name": "drain",
+          "start_s": 0.923255701,
+          "end_s": 0.9621303200256079,
+          "duration_s": 0.03887461902560796,
+          "lane_seconds": 2.9310996870000046,
+          "ideal_lane_seconds": 9.951902470555638,
+          "occupancy_deficit_lane_seconds": 7.020802783555633,
+          "tokens": 419,
+          "steady_rate_expected_tokens": 463.5154180796632,
+          "rate_residual_tokens": 44.51541807966322,
+          "ideal_tokens_at_n5_lane_rate": 1573.7643638619863,
+          "token_deficit_at_n5_lane_rate": 1154.7643638619863,
+          "whole_rate_penalty_tok_per_s": 1200.2161659672581
+        }
+      },
+      "scheduler_windows": {
+        "ramp": {
+          "waves": 10,
+          "mean_batch": 34.1,
+          "mean_missing": 0.0,
+          "mean_deferred": 218.6,
+          "missing_total": 0,
+          "deferred_total": 2186,
+          "missing_wave_count": 0,
+          "max_missing": 0,
+          "first_missing_offset_s": 0.0
+        },
+        "steady": {
+          "waves": 127,
+          "mean_batch": 253.6771653543307,
+          "mean_missing": 2.0,
+          "mean_deferred": 0.007874015748031496,
+          "missing_total": 254,
+          "deferred_total": 1,
+          "missing_wave_count": 1,
+          "max_missing": 254,
+          "first_missing_offset_s": 0.014361810000000003
+        },
+        "drain": {
+          "waves": 1,
+          "mean_batch": 210.0,
+          "mean_missing": 0.0,
+          "mean_deferred": 0.0,
+          "missing_total": 0,
+          "deferred_total": 0,
+          "missing_wave_count": 0,
+          "max_missing": 0,
+          "first_missing_offset_s": 0.0
+        }
+      }
+    },
+    {
+      "whole_tok_per_s": 33932.880110654456,
+      "n5_steady_tok_per_s": 41090.597008995624,
+      "device_first_full_ms": 148.307396,
+      "demotions": 0,
+      "windows": {
+        "ramp": {
+          "name": "ramp",
+          "start_s": 0.0,
+          "end_s": 0.135120695,
+          "duration_s": 0.135120695,
+          "lane_seconds": 6.388563266000003,
+          "ideal_lane_seconds": 34.59089792,
+          "occupancy_deficit_lane_seconds": 28.202334654,
+          "tokens": 339,
+          "steady_rate_expected_tokens": 1010.5697930921594,
+          "rate_residual_tokens": 671.5697930921594,
+          "ideal_tokens_at_n5_lane_rate": 5471.7336431377835,
+          "token_deficit_at_n5_lane_rate": 5132.7336431377835,
+          "whole_rate_penalty_tok_per_s": 5315.198832779452
+        },
+        "steady": {
+          "name": "steady",
+          "start_s": 0.135120695,
+          "end_s": 0.925531863,
+          "duration_s": 0.790411168,
+          "lane_seconds": 202.345259008,
+          "ideal_lane_seconds": 202.345259008,
+          "occupancy_deficit_lane_seconds": 0.0,
+          "tokens": 32016,
+          "steady_rate_expected_tokens": 32007.82367095899,
+          "rate_residual_tokens": -8.176329041009012,
+          "ideal_tokens_at_n5_lane_rate": 32007.82367095899,
+          "token_deficit_at_n5_lane_rate": -8.176329041009012,
+          "whole_rate_penalty_tok_per_s": -8.466991976740147
+        },
+        "drain": {
+          "name": "drain",
+          "start_s": 0.925531863,
+          "end_s": 0.9656710510025732,
+          "duration_s": 0.04013918800257321,
+          "lane_seconds": 3.3790336539999974,
+          "ideal_lane_seconds": 10.275632128658742,
+          "occupancy_deficit_lane_seconds": 6.896598474658745,
+          "tokens": 413,
+          "steady_rate_expected_tokens": 534.5097478720373,
+          "rate_residual_tokens": 121.50974787203734,
+          "ideal_tokens_at_n5_lane_rate": 1625.4426859032385,
+          "token_deficit_at_n5_lane_rate": 1212.4426859032385,
+          "whole_rate_penalty_tok_per_s": 1255.5441986631613
+        }
+      },
+      "scheduler_windows": {
+        "ramp": {
+          "waves": 10,
+          "mean_batch": 35.0,
+          "mean_missing": 0.0,
+          "mean_deferred": 217.7,
+          "missing_total": 0,
+          "deferred_total": 2177,
+          "missing_wave_count": 0,
+          "max_missing": 0,
+          "first_missing_offset_s": 0.0
+        },
+        "steady": {
+          "waves": 127,
+          "mean_batch": 253.64566929133858,
+          "mean_missing": 1.9921259842519685,
+          "mean_deferred": 0.015748031496062992,
+          "missing_total": 253,
+          "deferred_total": 2,
+          "missing_wave_count": 1,
+          "max_missing": 253,
+          "first_missing_offset_s": 0.017180434999999994
+        },
+        "drain": {
+          "waves": 1,
+          "mean_batch": 205.0,
+          "mean_missing": 0.0,
+          "mean_deferred": 0.0,
+          "missing_total": 0,
+          "deferred_total": 0,
+          "missing_wave_count": 0,
+          "max_missing": 0,
+          "first_missing_offset_s": 0.0
+        }
+      }
+    }
+  ],
+  "medians": {
+    "whole_tok_per_s": 34057.75633297561,
+    "client_n5_steady_tok_per_s": 40483.08133451539,
+    "scheduler_n5_steady_tok_per_s": 40904.56420366496,
+    "steady_minus_whole_tok_per_s": 6425.325001539779,
+    "steady_over_whole": 0.18865966796875022,
+    "device_first_full_ms": 146.237703,
+    "missing_per_n5_wave": 0.0,
+    "deferred_per_n5_wave": 0.0,
+    "demotions": 0.0
+  },
+  "windows": {
+    "ramp": {
+      "duration_s": 0.13440404,
+      "tokens": 339.0,
+      "occupancy_deficit_lane_seconds": 27.792305883,
+      "token_deficit_at_n5_lane_rate": 5110.08968300746,
+      "whole_rate_penalty_tok_per_s": 5311.224037583028,
+      "scheduler": {
+        "waves": 10.0,
+        "mean_batch": 35.0,
+        "mean_missing": 0.0,
+        "mean_deferred": 217.7,
+        "missing_total": 0.0,
+        "deferred_total": 2177.0,
+        "missing_wave_count": 0.0,
+        "max_missing": 0.0,
+        "first_missing_offset_s": 0.0
+      }
+    },
+    "steady": {
+      "duration_s": 0.788851661,
+      "tokens": 32016.0,
+      "occupancy_deficit_lane_seconds": 0.0,
+      "token_deficit_at_n5_lane_rate": -82.8540468694373,
+      "whole_rate_penalty_tok_per_s": -86.11520201050526,
+      "scheduler": {
+        "waves": 127.0,
+        "mean_batch": 253.64566929133858,
+        "mean_missing": 1.9921259842519685,
+        "mean_deferred": 0.015748031496062992,
+        "missing_total": 253.0,
+        "deferred_total": 2.0,
+        "missing_wave_count": 1.0,
+        "max_missing": 253.0,
+        "first_missing_offset_s": 0.014416115000000007
+      }
+    },
+    "drain": {
+      "duration_s": 0.03887461902560796,
+      "tokens": 413.0,
+      "occupancy_deficit_lane_seconds": 6.896598474658745,
+      "token_deficit_at_n5_lane_rate": 1154.7643638619863,
+      "whole_rate_penalty_tok_per_s": 1200.2161659672581,
+      "scheduler": {
+        "waves": 1.0,
+        "mean_batch": 205.0,
+        "mean_missing": 0.0,
+        "mean_deferred": 0.0,
+        "missing_total": 0.0,
+        "deferred_total": 0.0,
+        "missing_wave_count": 0.0,
+        "max_missing": 0.0,
+        "first_missing_offset_s": 0.0
+      }
+    }
+  },
+  "steady_wave": {
+    "waves": 61.0,
+    "mean_batch": 256.0,
+    "median_batch": 256.0,
+    "mean_period_us": 6286.816666666667,
+    "median_period_us": 6281.0,
+    "host_stage_median_us": {
+      "begin_pull_validate_us": 20.0,
+      "finish_epilogue_us": 280.0,
+      "finish_settle_prep_us": 385.0,
+      "forward_enqueue_us": 8.0,
+      "host_total_us": 1523.0,
+      "settlement_enqueue_us": 667.0,
+      "wire_compose_us": 84.0
+    },
+    "scheduler_phase_median_us": {
+      "batch_build_us": 31.0,
+      "driver_submit_us": 1573.0,
+      "native_inflight_us": 8930.0,
+      "retire_settle_us": 387.0
+    }
+  },
+  "verdict": "NO_STEADY_LAGGARD_BOTTLENECK; EDGE_OCCUPANCY_AND_STEADY_PERIOD_REMAIN"
+}
