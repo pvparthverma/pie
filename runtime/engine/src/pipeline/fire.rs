@@ -653,6 +653,7 @@ pub async fn submit_pass<C: FireContext>(
             dense_mask,
             accesses,
             decode_envelope,
+            first_fire,
         ) = {
             let p = ctx.resources().get_mut(&fwd)?;
             if let Some(e) = &p.failed {
@@ -730,6 +731,7 @@ pub async fn submit_pass<C: FireContext>(
                 p.dense_mask,
                 accesses,
                 p.decode_envelope.clone(),
+                !p.fired_once,
             )
         };
         let mut req = crate::driver::LaunchPlan::default();
@@ -965,13 +967,30 @@ pub async fn submit_pass<C: FireContext>(
         let next_committed = reserved_end;
         let model = ws.model;
         let driver = ws.driver as usize;
-        let (projection, (copy_src, copy_dst), translation, kvtxn) = match prepare_host_kv(
+        let prepare_started_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
+        let prepared = prepare_host_kv(
             &stores,
             &ws,
             committed_tokens,
             &new_tokens,
             hash_tokens.as_deref(),
-        ) {
+        );
+        let prepared_us = timing_enabled.then(crate::scheduler::fire_timing_now_us);
+        if first_fire
+            && let (Some(prepare_started_us), Some(prepared_us)) = (prepare_started_us, prepared_us)
+        {
+            crate::scheduler::fire_timing_write(&serde_json::json!({
+                "schema": 1,
+                "source": "runtime",
+                "event": "inline_kv_prepare",
+                "process_id": pid,
+                "instance_id": instance_id,
+                "prepare_started_us": prepare_started_us,
+                "prepared_us": prepared_us,
+                "prepare_us": prepared_us.saturating_sub(prepare_started_us),
+            }));
+        }
+        let (projection, (copy_src, copy_dst), translation, kvtxn) = match prepared {
             Ok(prepared) => prepared,
             Err(error) => {
                 abort_rs_transactions(&stores, rstxns);

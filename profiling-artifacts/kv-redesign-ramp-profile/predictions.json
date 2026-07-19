@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "Reviewed-final ramp root-cause profile",
+  "status": "PREREGISTERED",
+  "engine_sha256": "87447fb8571dc012c1a3934f9ea3dcbf9b6b0d4126955247abbb023734efd35a",
+  "instrument": "PIE_FIRE_TIMING first-pass inline_kv_prepare start/end",
+  "perturbation_gate": "Report-arrivals control versus instrumented whole throughput within 1.5%.",
+  "accounting_gate": "Per-process ramp states reconcile the client occupancy deficit within 3%.",
+  "hypotheses": [
+    "Inline KV preparation is no longer material.",
+    "Process instantiation and forward-pass bind/control serialization dominate pre-submit time.",
+    "After submission, first-wave composition/handoff contributes a smaller but visible tail.",
+    "No ramp demotion or missing-lane storm remains."
+  ]
+}
