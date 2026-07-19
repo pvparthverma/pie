@@ -69,6 +69,18 @@ static __global__ void pack_bool_channel_cell(
     destination[byte] = packed;
 }
 
+static __global__ void mark_seeded_channel_cells(
+    std::uint32_t first_slot,
+    std::uint32_t slot_count,
+    const std::uint32_t* tails,
+    std::uint8_t* full) {
+    const std::uint32_t offset = blockIdx.x * blockDim.x + threadIdx.x;
+    if (offset >= slot_count) return;
+    const std::uint32_t slot = first_slot + offset;
+    full[static_cast<std::size_t>(slot) * kMaxRing] =
+        tails[slot] == 0 ? 0 : 1;
+}
+
 struct PreparedHostPublish {
     std::uint64_t target_tail = 0;
     void* destination = nullptr;
@@ -120,6 +132,7 @@ class DeviceChannelRegistry {
 
     void settle_initialization() {
         if (!initialization_pending_) return;
+        flush_pending_initializations();
         CUDA_CHECK(cudaStreamSynchronize(initialization_stream_));
         initialization_pending_ = false;
     }
@@ -265,6 +278,8 @@ class DeviceChannelRegistry {
             desc.host_role == PIE_CHANNEL_HOST_ROLE_WRITER);
         std::memset(host_mirror_[slot], 0, host_mirror_bytes_[slot]);
         std::memset(host_words_[slot], 0, 4 * sizeof(std::uint64_t));
+        pending_initialization_slots_.push_back(slot);
+        initialization_pending_ = true;
         *binding = PieChannelEndpointBinding{
             .channel_id = desc.channel_id,
             .mirror_base = reinterpret_cast<std::uint64_t>(host_mirror_[slot]),
@@ -598,9 +613,7 @@ class DeviceChannelRegistry {
     }
 
     void settle_seed_copies() {
-        if (!initialization_pending_) return;
-        CUDA_CHECK(cudaStreamSynchronize(initialization_stream_));
-        initialization_pending_ = false;
+        settle_initialization();
     }
 
     // Standalone/test surface: write NATIVE bytes into the committed (head)
@@ -815,34 +828,60 @@ class DeviceChannelRegistry {
             cell_base_[slot], cell_capacity_[slot], cb * cap1);
         host_head_[slot] = 0;
         host_tail_[slot] = desc.seeded != 0 ? 1 % cap1 : 0;
-        CUDA_CHECK(cudaMemsetAsync(
-            cell_base_[slot], 0, cb * cap1, initialization_stream_));
-        CUDA_CHECK(cudaMemcpyAsync(
-            d_cap1_ + slot,
-            &host_cap1_[slot],
-            sizeof(std::uint32_t),
-            cudaMemcpyHostToDevice,
-            initialization_stream_));
-        CUDA_CHECK(cudaMemsetAsync(
-            d_head_ + slot,
-            0,
-            sizeof(std::uint32_t),
-            initialization_stream_));
-        CUDA_CHECK(cudaMemcpyAsync(
-            d_tail_ + slot,
-            &host_tail_[slot],
-            sizeof(std::uint32_t),
-            cudaMemcpyHostToDevice,
-            initialization_stream_));
-        auto* full =
-            d_full_ + static_cast<std::size_t>(slot) * kMaxRing;
-        CUDA_CHECK(cudaMemsetAsync(
-            full, 0, kMaxRing, initialization_stream_));
-        if (desc.seeded != 0) {
+    }
+
+    void flush_pending_initializations() {
+        if (pending_initialization_slots_.empty()) return;
+        // Full bits gate every cell read, so empty payload bytes need no
+        // initialization. Batch only the shared ring metadata here.
+        std::sort(
+            pending_initialization_slots_.begin(),
+            pending_initialization_slots_.end());
+        auto first = pending_initialization_slots_.begin();
+        while (first != pending_initialization_slots_.end()) {
+            auto last = first + 1;
+            while (last != pending_initialization_slots_.end() &&
+                   *last == *(last - 1) + 1) {
+                ++last;
+            }
+            const std::uint32_t first_slot = *first;
+            const std::uint32_t slot_count =
+                static_cast<std::uint32_t>(last - first);
+            const std::size_t metadata_bytes =
+                static_cast<std::size_t>(slot_count) * sizeof(std::uint32_t);
+            CUDA_CHECK(cudaMemcpyAsync(
+                d_cap1_ + first_slot,
+                host_cap1_.data() + first_slot,
+                metadata_bytes,
+                cudaMemcpyHostToDevice,
+                initialization_stream_));
             CUDA_CHECK(cudaMemsetAsync(
-                full, 1, 1, initialization_stream_));
+                d_head_ + first_slot,
+                0,
+                metadata_bytes,
+                initialization_stream_));
+            CUDA_CHECK(cudaMemcpyAsync(
+                d_tail_ + first_slot,
+                host_tail_.data() + first_slot,
+                metadata_bytes,
+                cudaMemcpyHostToDevice,
+                initialization_stream_));
+            CUDA_CHECK(cudaMemsetAsync(
+                d_full_ + static_cast<std::size_t>(first_slot) * kMaxRing,
+                0,
+                static_cast<std::size_t>(slot_count) * kMaxRing,
+                initialization_stream_));
+            constexpr std::uint32_t threads = 128;
+            mark_seeded_channel_cells<<<
+                (slot_count + threads - 1) / threads,
+                threads,
+                0,
+                initialization_stream_>>>(
+                    first_slot, slot_count, d_tail_, d_full_);
+            CUDA_CHECK(cudaGetLastError());
+            first = last;
         }
-        initialization_pending_ = true;
+        pending_initialization_slots_.clear();
     }
 
     static void ensure_device_capacity(
@@ -1090,6 +1129,7 @@ class DeviceChannelRegistry {
     std::vector<std::uint32_t> refcounts_;
     std::vector<std::uint32_t> host_head_, host_tail_, host_cap1_;
     std::vector<std::uint32_t> free_slots_;
+    std::vector<std::uint32_t> pending_initialization_slots_;
     std::uint32_t next_slot_ = 0;
     std::uint32_t cap_slots_ = 0;
     std::size_t inactive_slots_ = 0;

@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "Grouped CUDA channel initialization",
+  "status": "ACCEPTED",
+  "ledger_line": "serialized bind train",
+  "engine_sha256": "8d071d50a4e8576fb26eeac95d6422a0fb3071a6b555eae5a60d2d8ed1524f39",
+  "guest_sha256": "4e0785f8e0869ac163c905ab066e680e113349a7776e74ce00875eb965e7e311",
+  "whole": {
+    "selected_runs_tok_per_s": [
+      35445.25,
+      35420.48,
+      35373.08
+    ],
+    "void_runs_tok_per_s": [
+      32690.98
+    ],
+    "median_tok_per_s": 35420.48,
+    "predecessor_median_tok_per_s": 35101.84098912292,
+    "gain_tok_per_s": 318.63901087708655,
+    "gain_fraction": 0.00907755838150548,
+    "selected_spread_fraction": 0.002037519542704228
+  },
+  "profile": {
+    "selected_runs": [
+      2,
+      4
+    ],
+    "perturbation_fraction": -0.020849338063633427,
+    "magnitude_status": "CONDITIONAL",
+    "before": {
+      "channel_init_ms": 27.678,
+      "register_bind_control_ms": 84.577,
+      "register_bind_span_ms": 85.872,
+      "first_dispatch_ms": 87.099794,
+      "first_full_ms": 144.196704,
+      "ramp_deficit_lane_seconds": 31.613578416
+    },
+    "after": {
+      "channel_init_ms": 7.8155,
+      "register_bind_control_ms": 70.522,
+      "register_bind_span_ms": 72.5645,
+      "first_dispatch_ms": 74.052,
+      "first_full_ms": 130.5922625,
+      "ramp_deficit_lane_seconds": 28.091860942
+    },
+    "delta_fraction": {
+      "channel_init": -0.7176277187658067,
+      "register_bind_control": -0.1661799307140238,
+      "register_bind_span": -0.1549690236631266,
+      "first_dispatch": -0.14980281124430672,
+      "first_full": -0.09434641099702256,
+      "ramp_deficit": -0.11139888777088313
+    },
+    "n5_missing": 0,
+    "n5_deferred": 0,
+    "demotions": 0
+  },
+  "correctness": {
+    "serial_completed": 256,
+    "serial_failed": 0,
+    "serial_hash_matches_predecessor": 256,
+    "serial_hash_total": 256
+  },
+  "implementation": "Register endpoints record dirty slots. The existing bind-time seed settlement flushes contiguous slot ranges with grouped metadata copies and one seeded-cell kernel. Empty cell payloads are not zeroed because zero full bits make them unreadable.",
+  "verdict": "GROUPED_CHANNEL_INIT_MOVED_ITS_BIND_LEDGER_LINE_AND_RECOVERED_0.91_PERCENT_WHOLE"
+}
