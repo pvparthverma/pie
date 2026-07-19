@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "round": "N16b wake-jitter causality",
+  "status": "VOID_STOPPED",
+  "reason": "J=3000 changed the first-output SHA from 66fdcecbbed100f1 to 0839ba59cffdd058.",
+  "dormancy": {
+    "whole_tok_per_s": 27257.870422296433,
+    "B4_matrix_median_tok_per_s": 27347.920731626444,
+    "delta_fraction": -0.0032927662111391642,
+    "passed": true
+  },
+  "runs": {
+    "J0-dormancy": {
+      "whole_tok_per_s": 27257.870422296433,
+      "steady_tok_per_s": 33897.65074794249,
+      "missing_per_wave": 21.80821917808219,
+      "deferred_per_wave": 6.5479452054794525,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 318,
+      "device_first_full_ms": 190.562924,
+      "n5_wave_count": 73,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2333
+    },
+    "J0-r1": {
+      "whole_tok_per_s": 27015.421846006928,
+      "steady_tok_per_s": 32489.326061905456,
+      "missing_per_wave": 28.14864864864865,
+      "deferred_per_wave": 13.14864864864865,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 215,
+      "device_first_full_ms": 191.662302,
+      "n5_wave_count": 74,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2578
+    },
+    "J500-r1": {
+      "whole_tok_per_s": 27652.86864508271,
+      "steady_tok_per_s": 37258.12227418218,
+      "missing_per_wave": 9.277777777777779,
+      "deferred_per_wave": 1.4444444444444444,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 146,
+      "device_first_full_ms": 189.417927,
+      "n5_wave_count": 72,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2650
+    },
+    "J1500-r1": {
+      "whole_tok_per_s": 28694.84434914918,
+      "steady_tok_per_s": 36126.88609692839,
+      "missing_per_wave": 15.042857142857143,
+      "deferred_per_wave": 5.214285714285714,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 83,
+      "device_first_full_ms": 188.823553,
+      "n5_wave_count": 70,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2249
+    },
+    "J3000-r1": {
+      "whole_tok_per_s": 27080.685074373665,
+      "steady_tok_per_s": 32555.41646704909,
+      "missing_per_wave": 32.671052631578945,
+      "deferred_per_wave": 12.131578947368421,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 307,
+      "device_first_full_ms": 191.383733,
+      "n5_wave_count": 76,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "0839ba59cffdd058",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2318
+    }
+  },
+  "partial_deltas": {
+    "J500-r1": {
+      "steady_delta_vs_J0": 0.14678039806643617,
+      "missing_delta_vs_J0": -0.670400597428922
+    },
+    "J1500-r1": {
+      "steady_delta_vs_J0": 0.11196169560710167,
+      "missing_delta_vs_J0": -0.46559220903916054
+    },
+    "J3000-r1": {
+      "steady_delta_vs_J0": 0.002034219023740347,
+      "missing_delta_vs_J0": 0.16066149531293417
+    }
+  },
+  "preregistered_reading": {
+    "verdict": "NONE_ROUND_VOID",
+    "note": "J500 and J1500 are suggestive single runs, but n=2 was not completed and the token gate voided the round."
+  },
+  "bit_identity": {
+    "J0-dormancy": "66fdcecbbed100f1",
+    "J0-r1": "66fdcecbbed100f1",
+    "J500-r1": "66fdcecbbed100f1",
+    "J1500-r1": "66fdcecbbed100f1",
+    "J3000-r1": "0839ba59cffdd058"
+  },
+  "provenance": {
+    "predictions_commit": "7a5d993d",
+    "instrument_commit": "3828ab5b",
+    "instrument_removal_commit": "243b1293",
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "instrumented_engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "artifacts": {
+    "predictions": "profiling-artifacts/n16b-wake-jitter/predictions.json",
+    "partial_runs": "profiling-artifacts/n16b-wake-jitter/arms/compact",
+    "binary": "profiling-artifacts/n16b-wake-jitter/binaries/instrumented"
+  }
+}
