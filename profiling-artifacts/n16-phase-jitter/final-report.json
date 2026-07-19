@@ -1,0 +1,439 @@
+{
+  "schema": 1,
+  "round": "N16 exploratory phase-jitter diagnostics",
+  "hypotheses": [
+    {
+      "id": "H1",
+      "mechanism": "guest/Tokio wake-to-submit phase dispersion",
+      "test": "per-wave submitted_us spread"
+    },
+    {
+      "id": "H2",
+      "mechanism": "single pie-prepare thread queueing",
+      "test": "enqueue_to_prepare_start tails and prepared/ready spread"
+    },
+    {
+      "id": "H3",
+      "mechanism": "scheduler inbox/decision delay",
+      "test": "submit_to_enqueue and dispatch-after-latest-ready tails"
+    },
+    {
+      "id": "H4",
+      "mechanism": "6 ms wave patience mismatched to arrival phase",
+      "test": "3/9/12 ms causal sweep"
+    }
+  ],
+  "full_timing": {
+    "A": {
+      "whole_tok_per_s": 28089.627871265984,
+      "compact_median_tok_per_s": 28837.557680003527,
+      "timing_delta_fraction": -0.025935962297395587,
+      "timing_gate": "conditional",
+      "wave_count": 75,
+      "wave_metrics": {
+        "submitted_spread_us": {
+          "p50": 8277.0,
+          "p90": 10570.0,
+          "p99": 12951.30000000001,
+          "max": 14287.0,
+          "mean": 7798.72
+        },
+        "enqueued_spread_us": {
+          "p50": 8267.0,
+          "p90": 10571.0,
+          "p99": 12955.42000000001,
+          "max": 14300.0,
+          "mean": 7623.56
+        },
+        "prepare_started_spread_us": {
+          "p50": 7961.0,
+          "p90": 10586.4,
+          "p99": 12977.12000000001,
+          "max": 14318.0,
+          "mean": 7522.64
+        },
+        "prepared_spread_us": {
+          "p50": 7954.0,
+          "p90": 10584.8,
+          "p99": 12974.640000000009,
+          "max": 14317.0,
+          "mean": 7500.92
+        },
+        "ready_spread_us": {
+          "p50": 7141.0,
+          "p90": 9488.2,
+          "p99": 11843.26000000001,
+          "max": 13287.0,
+          "mean": 6780.506666666667
+        },
+        "latest_ready_minus_deadline_us": {
+          "p50": 1141.0,
+          "p90": 3488.2000000000007,
+          "p99": 5843.260000000009,
+          "max": 7287.0,
+          "mean": 780.5066666666667
+        },
+        "dispatch_minus_deadline_us": {
+          "p50": 5514.0,
+          "p90": 7569.6,
+          "p99": 8843.800000000003,
+          "max": 9310.0,
+          "mean": 5061.28
+        },
+        "dispatch_after_latest_ready_us": {
+          "p50": 4365.0,
+          "p90": 5832.200000000001,
+          "p99": 6573.760000000001,
+          "max": 6704.0,
+          "mean": 4280.7733333333335
+        }
+      },
+      "stage_metrics": {
+        "submit_to_enqueue_us": {
+          "p50": 6.0,
+          "p90": 1043.0,
+          "p99": 1804.0,
+          "max": 2085.0,
+          "mean": 220.3599078099628
+        },
+        "enqueue_to_prepare_start_us": {
+          "p50": 152.0,
+          "p90": 659.0,
+          "p99": 2400.2999999999956,
+          "max": 5124.0,
+          "mean": 297.08915195641924
+        },
+        "prepare_us": {
+          "p50": 2.0,
+          "p90": 3.0,
+          "p99": 32.199999999967986,
+          "max": 3180.0,
+          "mean": 6.254779739144099
+        },
+        "prepared_to_ready_us": {
+          "p50": 4.0,
+          "p90": 12.0,
+          "p99": 77.09999999999854,
+          "max": 2105.0,
+          "mean": 13.707191870514903
+        },
+        "ready_to_dispatch_us": {
+          "p50": 4939.0,
+          "p90": 6507.0,
+          "p99": 10994.199999999997,
+          "max": 15310.0,
+          "mean": 4937.430202713321
+        }
+      },
+      "correlations": {
+        "missing_vs_submitted_spread_us": null,
+        "missing_vs_prepare_started_spread_us": null,
+        "missing_vs_ready_spread_us": null,
+        "missing_vs_dispatch_minus_deadline_us": null
+      },
+      "battery": {
+        "whole_tok_per_s": 28089.627871265984,
+        "steady_tok_per_s": 40913.32135698997,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 1.4533333333333334,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 456,
+        "device_first_full_ms": 299.013153,
+        "n5_wave_count": 75,
+        "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2328
+      },
+      "wave_csv": "profiling-artifacts/n16-phase-jitter/derived/A-full.n5-wave-arrivals.csv"
+    },
+    "U5": {
+      "whole_tok_per_s": 26578.67270179325,
+      "compact_median_tok_per_s": 27513.513951825204,
+      "timing_delta_fraction": -0.03397753015731886,
+      "timing_gate": "void",
+      "wave_count": 74,
+      "wave_metrics": {
+        "submitted_spread_us": {
+          "p50": 1468.5,
+          "p90": 14688.800000000003,
+          "p99": 30145.42,
+          "max": 30763.0,
+          "mean": 5255.0675675675675
+        },
+        "enqueued_spread_us": {
+          "p50": 532.0,
+          "p90": 14057.6,
+          "p99": 29561.669999999995,
+          "max": 30380.0,
+          "mean": 4744.094594594595
+        },
+        "prepare_started_spread_us": {
+          "p50": 502.5,
+          "p90": 11404.2,
+          "p99": 16790.989999999983,
+          "max": 20030.0,
+          "mean": 3869.662162162162
+        },
+        "prepared_spread_us": {
+          "p50": 495.5,
+          "p90": 10331.800000000001,
+          "p99": 16031.439999999979,
+          "max": 20026.0,
+          "mean": 3573.7837837837837
+        },
+        "ready_spread_us": {
+          "p50": 451.0,
+          "p90": 9525.0,
+          "p99": 13387.989999999994,
+          "max": 14364.0,
+          "mean": 3096.108108108108
+        },
+        "latest_ready_minus_deadline_us": {
+          "p50": -5549.0,
+          "p90": 3525.0,
+          "p99": 7387.989999999994,
+          "max": 8364.0,
+          "mean": -2903.891891891892
+        },
+        "dispatch_minus_deadline_us": {
+          "p50": 767.0,
+          "p90": 11504.2,
+          "p99": 18732.889999999985,
+          "max": 21220.0,
+          "mean": 3505.2027027027025
+        },
+        "dispatch_after_latest_ready_us": {
+          "p50": 6119.5,
+          "p90": 9446.700000000003,
+          "p99": 19242.419999999976,
+          "max": 23218.0,
+          "mean": 6409.094594594595
+        }
+      },
+      "stage_metrics": {
+        "submit_to_enqueue_us": {
+          "p50": 432.0,
+          "p90": 1197.0,
+          "p99": 2728.0800000000017,
+          "max": 5824.0,
+          "mean": 537.3910552578081
+        },
+        "enqueue_to_prepare_start_us": {
+          "p50": 299.0,
+          "p90": 6020.0,
+          "p99": 14562.36,
+          "max": 16747.0,
+          "mean": 1656.5772192447484
+        },
+        "prepare_us": {
+          "p50": 1.0,
+          "p90": 2.0,
+          "p99": 29.0,
+          "max": 5185.0,
+          "mean": 6.237848826464609
+        },
+        "prepared_to_ready_us": {
+          "p50": 3.0,
+          "p90": 702.0,
+          "p99": 8762.0,
+          "max": 10191.0,
+          "mean": 352.0618493192879
+        },
+        "ready_to_dispatch_us": {
+          "p50": 6427.0,
+          "p90": 10181.800000000001,
+          "p99": 21541.68,
+          "max": 27220.0,
+          "mean": 7166.896568718043
+        }
+      },
+      "correlations": {
+        "missing_vs_submitted_spread_us": -0.09652691280541247,
+        "missing_vs_prepare_started_spread_us": 0.035964409536141266,
+        "missing_vs_ready_spread_us": 0.08804105570204286,
+        "missing_vs_dispatch_minus_deadline_us": -0.0404756495273059
+      },
+      "battery": {
+        "whole_tok_per_s": 26578.67270179325,
+        "steady_tok_per_s": 32917.14431520155,
+        "missing_per_wave": 22.45945945945946,
+        "deferred_per_wave": 14.175675675675675,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 95,
+        "device_first_full_ms": 197.307555,
+        "n5_wave_count": 74,
+        "engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1768
+      },
+      "wave_csv": "profiling-artifacts/n16-phase-jitter/derived/U5-full.n5-wave-arrivals.csv"
+    }
+  },
+  "window_sweep": {
+    "3000": {
+      "whole_tok_per_s": 27920.07463818608,
+      "steady_tok_per_s": 37002.53422088092,
+      "missing_per_wave": 2.9420289855072466,
+      "deferred_per_wave": 1.3043478260869565,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 88,
+      "device_first_full_ms": 194.554684,
+      "n5_wave_count": 69,
+      "engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1900
+    },
+    "9000": {
+      "whole_tok_per_s": 26982.624903964752,
+      "steady_tok_per_s": 34419.97439531636,
+      "missing_per_wave": 13.661971830985916,
+      "deferred_per_wave": 6.845070422535211,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 70,
+      "device_first_full_ms": 186.339705,
+      "n5_wave_count": 71,
+      "engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1962
+    },
+    "12000": {
+      "whole_tok_per_s": 28210.68670287404,
+      "steady_tok_per_s": 36012.36037540347,
+      "missing_per_wave": 5.130434782608695,
+      "deferred_per_wave": 8.376811594202898,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 105,
+      "device_first_full_ms": 191.67219,
+      "n5_wave_count": 69,
+      "engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 1303
+    }
+  },
+  "all_thread_capture": {
+    "whole_tok_per_s": 26813.602129877825,
+    "compact_delta_fraction": -0.025438837916991974,
+    "gate_status": "conditional",
+    "window_trigger_ms": [
+      361.9394999695942,
+      850.7660267641768
+    ],
+    "trigger_file_offset_ms": 4.680395126342773,
+    "thread_rows": [
+      {
+        "thread_name": "cuda-EvtHandlr",
+        "thread_count": 1,
+        "parked_ms": 486.41004579458286,
+        "parked_fraction": 0.995056567376068,
+        "top_stack_ms": 486.41004579458286,
+        "top_user_stack": "__syscall_cancel_arch | __poll | [unknown] | [unknown]",
+        "top_kernel_stack": "finish_task_switch.isra.0 | schedule | schedule_hrtimeout_range_clock | schedule_hrtimeout_range | poll_schedule_timeout.constprop.0 | do_poll.constprop.0 | do_sys_poll | __x64_sys_poll | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe"
+      },
+      {
+        "thread_name": "pie-driver-0",
+        "thread_count": 10,
+        "parked_ms": 4426.40566215125,
+        "parked_fraction": 0.9055166648129427,
+        "top_stack_ms": 2923.488639767501,
+        "top_user_stack": "__syscall_cancel_arch | __GI___futex_abstimed_wait_cancelable64 | pthread_cond_wait@@GLIBC_2.3.2 | std::thread::_State_impl<std::thread::_Invoker<std::tuple<pie_cuda_driver::pipeline::LaneWorkPool::ensure_started(unsigned long)::{lambda()#1}> > >::_M_run()",
+        "top_kernel_stack": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe"
+      },
+      {
+        "thread_name": "pie-kv-finalize",
+        "thread_count": 1,
+        "parked_ms": 350.3992447945814,
+        "parked_fraction": 0.7168171643471962,
+        "top_stack_ms": 346.0296947945811,
+        "top_user_stack": "syscall | <crossbeam_channel[e6d9c474e434ea5a]::flavors::list::Channel<tracing_appender[df00dccbdf0e9a65]::Msg>>::recv::{closure#1} | <crossbeam_channel[e6d9c474e434ea5a]::flavors::list::Channel<pie_engine[6a9dee89fdf3ea00]::store::registry::KvJob>>::recv | <crossbeam_channel[e6d9c474e434ea5a]::channel::Receiver<pie_engine[6a9dee89fdf3ea00]::store::registry::KvJob>>::recv",
+        "top_kernel_stack": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe"
+      },
+      {
+        "thread_name": "pie-prepare",
+        "thread_count": 1,
+        "parked_ms": 430.3374217945805,
+        "parked_fraction": 0.8803479316404187,
+        "top_stack_ms": 331.7236057945809,
+        "top_user_stack": "",
+        "top_kernel_stack": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe"
+      },
+      {
+        "thread_name": "pie-sched-0",
+        "thread_count": 1,
+        "parked_ms": 320.7853687945825,
+        "parked_fraction": 0.6562355993609665,
+        "top_stack_ms": 316.4893867945833,
+        "top_user_stack": "syscall | <crossbeam_channel[e6d9c474e434ea5a]::flavors::list::Channel<tracing_appender[df00dccbdf0e9a65]::Msg>>::recv::{closure#1} | <crossbeam_channel[e6d9c474e434ea5a]::flavors::list::Channel<pie_engine[6a9dee89fdf3ea00]::scheduler::worker::SchedulerItem>>::recv | <pie_engine[6a9dee89fdf3ea00]::scheduler::worker::BatchScheduler>::run",
+        "top_kernel_stack": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe"
+      },
+      {
+        "thread_name": "python3",
+        "thread_count": 2,
+        "parked_ms": 977.5907655891651,
+        "parked_fraction": 0.9999362882366384,
+        "top_stack_ms": 488.8109517945826,
+        "top_user_stack": "__syscall_cancel_arch | __GI___futex_abstimed_wait_cancelable64 | __GI___pthread_cond_timedwait | [unknown]",
+        "top_kernel_stack": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe"
+      },
+      {
+        "thread_name": "tokio-rt-worker",
+        "thread_count": 49,
+        "parked_ms": 6318.808137713328,
+        "parked_fraction": 0.26380579008714233,
+        "top_stack_ms": 5885.0245039187375,
+        "top_user_stack": "syscall | <tokio[be5787b95f57c6a5]::runtime::scheduler::multi_thread::park::Inner>::park_condvar | <tokio[be5787b95f57c6a5]::runtime::scheduler::multi_thread::worker::Context>::park_internal | <tokio[be5787b95f57c6a5]::runtime::scheduler::multi_thread::worker::Context>::run",
+        "top_kernel_stack": "finish_task_switch.isra.0 | schedule | futex_do_wait | __futex_wait | futex_wait | do_futex | __x64_sys_futex | x64_sys_call | do_syscall_64 | entry_SYSCALL_64_after_hwframe"
+      }
+    ],
+    "summary_csv": "profiling-artifacts/n16-phase-jitter/derived/U5-all.n5-thread-summary.csv"
+  },
+  "verdicts": {
+    "H1_guest_tokio_submit_jitter": {
+      "verdict": "SUPPORTED_BURSTY",
+      "evidence": "U5 submitted-spread p99 is much larger than A, while its median is smaller."
+    },
+    "H2_prepare_compute_saturation": {
+      "verdict": "REFUTED",
+      "evidence": "prepare execution p99 remains ~29us and pie-prepare is parked 88% of N5."
+    },
+    "H2_prepare_admission_queueing": {
+      "verdict": "SUPPORTED",
+      "evidence": "U5 enqueue-to-prepare-start p99 is 14.6ms versus A 2.4ms."
+    },
+    "H3_scheduler_result_publication_delay": {
+      "verdict": "SUPPORTED",
+      "evidence": "U5 prepared-to-ready p99 is 8.8ms versus A 77us."
+    },
+    "H4_patience_too_short": {
+      "verdict": "REFUTED_SIMPLE_MODEL",
+      "evidence": "3/9/12ms sweep is non-monotonic; the shortest 3ms arm has the lowest missing count."
+    }
+  },
+  "provenance": {
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "U5_engine_sha256": "32316e186bf466e834a260d722039aa8a6bdb7e90683cfc5015fda124fa72e2e",
+    "U5_frame_pointer_engine_sha256": "16c57f5bad0aa5ab51b042c81cd9745742405bb8f6890bd8419dd4f7adcb5900",
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732",
+    "default_wave_window_us": 6000
+  },
+  "artifacts": {
+    "full_timing": "profiling-artifacts/n16-phase-jitter/arms/full",
+    "window_sweep": "profiling-artifacts/n16-phase-jitter/arms/window-sweep",
+    "derived": "profiling-artifacts/n16-phase-jitter/derived",
+    "all_thread": "profiling-artifacts/n16-phase-jitter/arms/all-thread"
+  }
+}

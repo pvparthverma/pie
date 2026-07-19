@@ -105,6 +105,7 @@ def main() -> None:
     parser.add_argument("--stop", type=Path, required=True)
     parser.add_argument("--interval-ms", type=int, default=5)
     parser.add_argument("--window-ms", type=int, default=500)
+    parser.add_argument("--all-threads", action="store_true")
     parser.add_argument("--intervals-csv", type=Path, required=True)
     parser.add_argument("--timeline-csv", type=Path, required=True)
     args = parser.parse_args()
@@ -139,11 +140,19 @@ def main() -> None:
         bpf.perf_buffer_poll(timeout=5)
         if trigger_ns is None and args.trigger.exists():
             trigger_ns = int(BPF.monotonic_time())
-            main_workers = sorted(
+            task_tids = sorted(
                 int(path.name)
                 for path in Path(f"/proc/{args.pid}/task").iterdir()
-                if (path / "comm").read_text().strip() == "tokio-rt-worker"
-            )[:16]
+            )
+            if args.all_threads:
+                sampled_threads = task_tids
+            else:
+                sampled_threads = sorted(
+                    tid
+                    for tid in task_tids
+                    if Path(f"/proc/{args.pid}/task/{tid}/comm").read_text().strip()
+                    == "tokio-rt-worker"
+                )[:16]
         if trigger_ns is not None and args.stop.exists():
             if stop_seen_ns is None:
                 stop_seen_ns = time.monotonic_ns()
@@ -151,10 +160,11 @@ def main() -> None:
                 break
 
     assert trigger_ns is not None
-    assert len(main_workers) == 16, main_workers
+    if not args.all_threads:
+        assert len(sampled_threads) == 16, sampled_threads
     interval_rows = []
     intervals_by_tid: dict[int, list[dict[str, object]]] = {
-        tid: [] for tid in main_workers
+        tid: [] for tid in sampled_threads
     }
     for pid, start_ns, end_ns, user_stack_id, kernel_stack_id, name in raw_events:
         if pid not in intervals_by_tid:
@@ -195,7 +205,7 @@ def main() -> None:
     for start_ms in range(0, args.window_ms, args.interval_ms):
         center_ms = start_ms + args.interval_ms / 2
         counts = Counter()
-        for tid in main_workers:
+        for tid in sampled_threads:
             interval = next(
                 (
                     row
