@@ -191,11 +191,11 @@ def main() -> None:
         "date": "2026-07-19",
         "round": "N18 nonblocking preparation KV diagnostic",
         "status": "COMPLETED",
-        "verdict": "REFUTED",
+        "verdict": "RETRY_STRATEGY_REFUTED_MUTEX_OVERHEAD_INCONCLUSIVE",
         "verdict_basis": (
-            "Eliminating prepare-worker KV mutex waits raised N5 steady by "
-            "only 2.17%, below the preregistered 3% floor, and reduced "
-            "missing by only 4.59%."
+            "Replacing blocking waits with immediate Retry raised N5 steady "
+            "by only 2.17%, so that retry strategy is refuted. The delta "
+            "includes retry/requeue churn and does not isolate mutex overhead."
         ),
         "runs": {
             "default-r1": baseline,
@@ -337,9 +337,9 @@ def main() -> None:
         },
         "interpretation": (
             "Millisecond KV waits explain individual preparation tails but "
-            "parking the worker is not the primary throughput bottleneck. "
-            "Nonblocking retries move deferred work without restoring dense "
-            "waves. Mutual exclusion and the underlying finalizer work remain."
+            "nonblocking retries move the wait into scheduler churn. Mutual "
+            "exclusion, finalizer work, and the retry overhead remain "
+            "confounded, so mutex throughput overhead is unresolved."
         ),
         "provenance": {
             "predictions_commit": "3608e5ff",

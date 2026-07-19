@@ -4,9 +4,10 @@ Date: 2026-07-19
 
 ## Verdict
 
-**REFUTED.** Replacing every blocking KV acquisition inside dispatch
-preparation with `try_lock` + immediate Retry raised N5 steady by only
-**2.17%**, below the preregistered 3% floor. Missing fell only **4.59%**.
+**The nonblocking Retry strategy is REFUTED; mutex overhead is INCONCLUSIVE.**
+Replacing every blocking KV acquisition inside dispatch preparation with
+`try_lock` + immediate Retry raised N5 steady by only **2.17%**, below the
+preregistered 3% floor. Missing fell only **4.59%**.
 
 The preparation worker never waited or slept on a contended KV mutex in the
 diagnostic arm.
@@ -26,7 +27,8 @@ Try-KV versus default:
 - Deferred: **-52.90%**
 
 The wait-free path substantially changes queue classification but does not
-restore dense waves.
+restore dense waves. It replaces mutex waiting with retry/requeue work, so the
+delta is not an isolated mutex-overhead measurement.
 
 ## Retry-limit rerun
 
@@ -44,8 +46,8 @@ output. The mechanical rerun raised `PIE_FIRE_RETRY_MAX` from 1,024 to
 ## Interpretation
 
 N17 correctly identified the contents of individual long preparation
-intervals: they are KV waits. N18 shows that **parking the only preparation
-worker on those waits is not the primary steady-throughput bottleneck**.
+intervals: they are KV waits. N18 shows only that **immediate retry is not an
+effective replacement for parking the preparation worker**.
 
 Removing the wait:
 
@@ -54,9 +56,10 @@ Removing the wait:
 - but leaves missing essentially unchanged;
 - doubles demotions from 175 to 357.
 
-The delay therefore migrates into retry/order/quorum churn instead of
-disappearing. This is the same serial-gates-in-series pattern seen in B3/B4:
-removing the currently visible wait exposes the next phase boundary.
+The delay migrates into retry/order/quorum churn instead of disappearing.
+Because that new work is substantial—the first run even exceeded the default
+1,024 retry limit—the +2.17% net delta can understate or otherwise distort the
+original mutex cost.
 
 This diagnostic still acquires the mutex when it is free. It refutes blocking
 wait/worker captivity, not the semantic serialization of KV mutation itself.
@@ -105,16 +108,16 @@ This is an upper bound on the **entire host KV path**, not mutex overhead:
 - all requests alias physical page 0, drastically improving GPU cache locality
   while destroying model semantics.
 
-Consequently the experiments bound two different quantities:
+Consequently the experiments measure two different, confounded quantities:
 
 | Quantity | Best measured estimate |
 |---|---:|
-| Blocking mutex wait / prepare-worker captivity | **+2.17% steady** |
+| Replace blocking wait with immediate retry/requeue | **+2.17% steady net** |
 | Complete host KV path plus page-0 GPU aliasing | **+60.84% steady upper bound** |
 
-The mutex's true end-to-end prize is not 60.84%. N18 establishes that simply
-removing its blocking wait recovers less than 3%; the remaining dummy gain is
-dominated by work deletion and altered GPU memory behavior.
+Neither value is the mutex's true end-to-end prize. The first includes retry
+churn; the second is dominated by work deletion and altered GPU memory
+behavior.
 
 ## Collision-free scattered-page check
 
@@ -140,9 +143,9 @@ removes translation-version updates and page-copy plans and supplies invalid
 KV contents; these differences materially change the GPU-visible launch.
 The +22.91% result still cannot be assigned to the mutex.
 
-The only isolated estimate produced in this round is the nonblocking try-lock
-arm: **+2.17% steady** for eliminating mutex parking while preserving the real
-KV operation whenever the lock becomes available.
+No isolated mutex-overhead estimate was produced in this round. The try-lock
+arm's **+2.17% steady** is the net result of eliminating parking while adding
+unbounded retry/requeue churn.
 
 ## Scattered dummy at c0/512
 
