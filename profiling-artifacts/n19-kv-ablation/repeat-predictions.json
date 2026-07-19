@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "reason": "Initial GPU-geometry-preserving arms showed material cumulative gains: L1 steady +9.92% with missing -62.94%; L2 added +5.16% steady and eliminated missing/demotions.",
+  "scope": "Repeat only L0-L2 to n=3; L3 is already known GPU-contaminated.",
+  "order": [
+    "L2-r2",
+    "L1-r2",
+    "L0-r2",
+    "L0-r3",
+    "L1-r3",
+    "L2-r3"
+  ],
+  "primary": [
+    "median L1-L0 whole and steady delta",
+    "median L2-L1 whole and steady delta",
+    "median missing/deferred/demotions",
+    "bit identity"
+  ],
+  "prediction": {
+    "L1": "median steady at least 3% above L0",
+    "L2": "median missing zero and median whole above L1"
+  }
+}
