@@ -6,6 +6,7 @@
 #include "context.hpp"
 
 #include <cstring>
+#include <cstdlib>
 #include <exception>
 #include <iostream>
 #include <memory>
@@ -14,6 +15,14 @@
 #include "pie_native/abi_validation.hpp"
 
 namespace {
+
+int driver_ablation_level() {
+    static const int level = [] {
+        const char* value = std::getenv("PIE_DIAG_DRIVER_ABLATION");
+        return value == nullptr ? 0 : std::atoi(value);
+    }();
+    return level;
+}
 
 pie::cuda::Context* as_context(PieDriver* driver) {
     return reinterpret_cast<pie::cuda::Context*>(driver);
@@ -112,11 +121,13 @@ extern "C" int32_t pie_cuda_bind_instance(PieDriver* driver,
 extern "C" int32_t pie_cuda_launch(PieDriver* driver,
                                     const PieLaunchDesc* launch,
                                     PieCompletion completion) {
-    const int status = pie_native::abi::validate_launch_desc(launch);
-    if (status != PIE_STATUS_OK) return status;
-    const int completion_status =
-        pie_native::abi::validate_completion(completion, false);
-    if (completion_status != PIE_STATUS_OK) return completion_status;
+    if (driver_ablation_level() < 1) {
+        const int status = pie_native::abi::validate_launch_desc(launch);
+        if (status != PIE_STATUS_OK) return status;
+        const int completion_status =
+            pie_native::abi::validate_completion(completion, false);
+        if (completion_status != PIE_STATUS_OK) return completion_status;
+    }
     if (driver == nullptr) return PIE_STATUS_INVALID_ARGUMENT;
     try {
         return as_context(driver)->launch(*launch, completion);

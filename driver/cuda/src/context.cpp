@@ -70,6 +70,14 @@
 namespace pie::cuda {
 namespace {
 
+int driver_ablation_level() {
+    static const int level = [] {
+        const char* value = std::getenv("PIE_DIAG_DRIVER_ABLATION");
+        return value == nullptr ? 0 : std::atoi(value);
+    }();
+    return level;
+}
+
 struct OwnedValue {
     void* ptr = nullptr;
     void (*deleter)(void*) = nullptr;
@@ -1440,22 +1448,24 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
     for (const auto& record : launch_instances) {
         program_geometry_classes.push_back(record.geometry_class);
     }
-    const int resource_status = pie_cuda_driver::abi::validate_launch_resources(
-        launch,
-        kv_cache_->num_pages(),
-        kv_cache_->page_size(),
-        executor_->rs_cache != nullptr ? executor_->rs_cache->max_slots() : 0,
-        executor_->rs_cache != nullptr
-            ? executor_->rs_cache->rs_buffer_num_slots()
-            : 0,
-        multimodal_limits_,
-        program_geometry_classes.data(),
-        program_geometry_classes.size());
-    if (resource_status != PIE_STATUS_OK) {
-        std::cerr << "[pie-driver-cuda] launch rejected: resource validation "
-                     "failed with status "
-                  << resource_status << "\n";
-        return resource_status;
+    if (driver_ablation_level() < 1) {
+        const int resource_status = pie_cuda_driver::abi::validate_launch_resources(
+            launch,
+            kv_cache_->num_pages(),
+            kv_cache_->page_size(),
+            executor_->rs_cache != nullptr ? executor_->rs_cache->max_slots() : 0,
+            executor_->rs_cache != nullptr
+                ? executor_->rs_cache->rs_buffer_num_slots()
+                : 0,
+            multimodal_limits_,
+            program_geometry_classes.data(),
+            program_geometry_classes.size());
+        if (resource_status != PIE_STATUS_OK) {
+            std::cerr << "[pie-driver-cuda] launch rejected: resource validation "
+                         "failed with status "
+                      << resource_status << "\n";
+            return resource_status;
+        }
     }
     LaunchScratch scratch;
     pie_native::LaunchView view = scratch.build(launch, launch_instances);
@@ -1465,14 +1475,16 @@ int Context::Impl::launch(const PieLaunchDesc& launch, PieCompletion completion)
                      "the batch\n";
         return PIE_STATUS_INVALID_ARGUMENT;
     }
-    std::string ptir_error;
-    const int ptir_status = registry_->validate_launch(view, &ptir_error);
-    if (ptir_status != PIE_STATUS_OK) {
-        std::cerr << "[pie-driver-cuda] launch rejected: "
-                  << (ptir_error.empty() ? "(validator gave no reason)"
-                                         : ptir_error)
-                  << "\n";
-        return ptir_status;
+    if (driver_ablation_level() < 1) {
+        std::string ptir_error;
+        const int ptir_status = registry_->validate_launch(view, &ptir_error);
+        if (ptir_status != PIE_STATUS_OK) {
+            std::cerr << "[pie-driver-cuda] launch rejected: "
+                      << (ptir_error.empty() ? "(validator gave no reason)"
+                                             : ptir_error)
+                      << "\n";
+            return ptir_status;
+        }
     }
     try {
         pie_cuda_driver::handle_fire_batch(
