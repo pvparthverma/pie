@@ -42,7 +42,7 @@ enum ChannelReadMode {
 
 enum ChannelPoll {
     Ready(Result<Vec<u8>, String>),
-    Retry,
+    Finalize(crate::pipeline::fire::PendingOp),
     Pending {
         cell: Arc<Mutex<ChannelCell>>,
         fires: Option<crate::pipeline::fire::PendingFires>,
@@ -51,52 +51,78 @@ enum ChannelPoll {
     },
 }
 
+fn poll_channel(
+    ctx: &mut ProcessCtx,
+    this: &Resource<Channel>,
+    mode: ChannelReadMode,
+    pop_settled: bool,
+) -> Anyhow<ChannelPoll> {
+    let (cell, fires) = {
+        let channel = ctx.ctx().table.get(this)?;
+        (channel.cell.clone(), channel.fires.clone())
+    };
+    let value = {
+        let mut cell = cell.lock().unwrap();
+        match mode {
+            ChannelReadMode::Take => cell.take(),
+            ChannelReadMode::Read => cell.read(),
+        }
+    };
+    match value {
+        Ok(value) => return Ok(ChannelPoll::Ready(Ok(value))),
+        Err(ChannelError::Empty) => {}
+        Err(error) => return Ok(ChannelPoll::Ready(Err(error.to_string()))),
+    }
+
+    // Transfer only an already-settled FIFO entry while the Accessor lends us
+    // the store. The caller holds the async finalizer gate through completion.
+    if pop_settled
+        && let Some(op) = crate::pipeline::fire::pop_settled(fires.as_ref())
+    {
+        return Ok(ChannelPoll::Finalize(op));
+    }
+
+    Ok(ChannelPoll::Pending {
+        cell,
+        fires,
+        process_id: ctx.id(),
+        residency: ctx.residency_handle(),
+    })
+}
+
 async fn materialize_channel(
     accessor: &Accessor<ProcessCtx, HasSelf<ProcessCtx>>,
     this: Resource<Channel>,
     mode: ChannelReadMode,
 ) -> Anyhow<Result<Vec<u8>, String>> {
     loop {
-        let state = accessor.with(|mut access| -> Anyhow<ChannelPoll> {
-            let ctx = access.get();
-            let (cell, fires) = {
-                let channel = ctx.ctx().table.get(&this)?;
-                (channel.cell.clone(), channel.fires.clone())
-            };
-            let value = {
-                let mut cell = cell.lock().unwrap();
-                match mode {
-                    ChannelReadMode::Take => cell.take(),
-                    ChannelReadMode::Read => cell.read(),
+        let state =
+            accessor.with(|mut access| poll_channel(access.get(), &this, mode, false))?;
+        let state = match state {
+            ChannelPoll::Pending {
+                fires: Some(fires),
+                ..
+            } => {
+                let _finalize_guard = fires.finalize_guard().await;
+                let state =
+                    accessor.with(|mut access| poll_channel(access.get(), &this, mode, true))?;
+                match state {
+                    ChannelPoll::Finalize(op) => {
+                        let finalized = crate::pipeline::fire::finalize_op_await(op).await?;
+                        accessor.with(|mut access| {
+                            crate::pipeline::fire::complete_finalize(access.get(), finalized);
+                        });
+                        continue;
+                    }
+                    state => state,
                 }
-            };
-            match value {
-                Ok(value) => return Ok(ChannelPoll::Ready(Ok(value))),
-                Err(ChannelError::Empty) => {}
-                Err(error) => return Ok(ChannelPoll::Ready(Err(error.to_string()))),
             }
-
-            // `drain_settled` is async for the general case, but only pops
-            // already-settled operations here, so it cannot suspend while the
-            // Accessor temporarily lends us the store.
-            if futures::executor::block_on(crate::pipeline::fire::drain_settled(
-                ctx,
-                fires.as_ref(),
-            ))? {
-                return Ok(ChannelPoll::Retry);
-            }
-
-            Ok(ChannelPoll::Pending {
-                cell,
-                fires,
-                process_id: ctx.id(),
-                residency: ctx.residency_handle(),
-            })
-        })?;
+            state => state,
+        };
 
         match state {
             ChannelPoll::Ready(value) => return Ok(value),
-            ChannelPoll::Retry => continue,
+            ChannelPoll::Finalize(_) => unreachable!("finalizer gate required before FIFO pop"),
             ChannelPoll::Pending {
                 cell,
                 fires,
@@ -714,6 +740,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
         // before raw mirror pointers are detached or pages become reusable.
         let fires = self.ctx().table.get(&this)?.fires.clone();
         if let Some(fires) = fires {
+            let _finalize_guard = fires.finalize_guard().await;
             loop {
                 let op = fires.lock().unwrap().pop_front();
                 match op {

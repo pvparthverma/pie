@@ -1600,8 +1600,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_finalization_combines_without_losing_transactions() {
-        const LANES: usize = 32;
-        let model = crate::store::registry::register_model(4, &[128], &[0]);
+        const LANES: usize = 64;
+        let model = crate::store::registry::register_model(4, &[256], &[0]);
         let stores = crate::store::registry::get(model, 0);
         let (working_sets, transactions) = {
             let mut guard = stores.kv.lock().unwrap();
@@ -1642,7 +1642,7 @@ mod tests {
         for task in tasks {
             task.await.unwrap().unwrap();
         }
-        assert!(stores.kv_executor.max_batch_observed() > 1);
+        assert_eq!(stores.kv_executor.max_batch_observed(), 32);
         let guard = stores.kv.lock().unwrap();
         for ws in working_sets {
             assert_eq!(guard.committed_token_len(ws, 4).unwrap(), 1);

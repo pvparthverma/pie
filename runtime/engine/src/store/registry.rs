@@ -225,7 +225,8 @@ pub struct KvStoreExecutor {
 }
 
 impl KvStoreExecutor {
-    const MAX_BATCH: usize = 256;
+    // N14 measured 3-5 ms holds when the finalizer drained fleet-sized batches.
+    const MAX_LOCK_CHUNK: usize = 32;
 
     fn new(store: Arc<Mutex<KvStore>>) -> Self {
         let (tx, rx) = crossbeam::channel::unbounded::<KvJob>();
@@ -249,9 +250,9 @@ impl KvStoreExecutor {
                             paused = ready.wait(paused).unwrap();
                         }
                     }
-                    let mut jobs = Vec::with_capacity(Self::MAX_BATCH);
+                    let mut jobs = Vec::with_capacity(Self::MAX_LOCK_CHUNK);
                     jobs.push(first);
-                    while jobs.len() < Self::MAX_BATCH {
+                    while jobs.len() < Self::MAX_LOCK_CHUNK {
                         match rx.try_recv() {
                             Ok(job) => jobs.push(job),
                             Err(crossbeam::channel::TryRecvError::Empty) => break,

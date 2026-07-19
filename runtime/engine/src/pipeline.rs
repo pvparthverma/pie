@@ -30,10 +30,9 @@ pub mod instance;
 pub mod offload;
 pub mod program;
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use fire::{PendingFires, PipelineFailure};
+use fire::{PendingFireQueue, PendingFires, PipelineFailure};
 
 /// A run-ahead submission pipeline (overview §3): the ORDERING domain (W3.1)
 /// — the WIT `pie:inferlet/pipeline.pipeline` resource. Owns the in-flight
@@ -73,7 +72,7 @@ pub struct Pipeline {
 impl Pipeline {
     /// A fresh pipeline: an empty FIFO, no failure recorded yet.
     pub fn new() -> Self {
-        let fires = Arc::new(Mutex::new(VecDeque::new()));
+        let fires = Arc::new(PendingFireQueue::new());
         let weak_fires = Arc::downgrade(&fires);
         Self {
             fires,

@@ -984,9 +984,11 @@ mod tests {
             let (_scheduler, bound, cells, _) = setup(operation_log).await;
             let mut pass = make_pass(bound, cells);
             pass.rs_ws = vec![7];
-            let fifo = Arc::new(Mutex::new(std::collections::VecDeque::from([
-                crate::pipeline::fire::test_pending_move_stub(),
-            ])));
+            let fifo = Arc::new(crate::pipeline::fire::PendingFireQueue::from_queue(
+                std::collections::VecDeque::from([
+                    crate::pipeline::fire::test_pending_move_stub(),
+                ]),
+            ));
             pass.fires = Some(fifo.clone());
 
             assert!(pass.replace_rs_working_sets(vec![8, 9]).is_err());
@@ -1087,7 +1089,7 @@ mod tests {
                 "no shared FIFO at all is trivially safe"
             );
 
-            pass.fires = Some(Arc::new(Mutex::new(std::collections::VecDeque::new())));
+            pass.fires = Some(Arc::new(crate::pipeline::fire::PendingFireQueue::new()));
             assert!(
                 pass.can_close_native_on_drop(),
                 "a FIFO that exists but is drained (empty) is just as safe as None"
@@ -1102,7 +1104,9 @@ mod tests {
 
             let mut fifo = std::collections::VecDeque::new();
             fifo.push_back(crate::pipeline::fire::test_pending_move_stub());
-            pass.fires = Some(Arc::new(Mutex::new(fifo)));
+            pass.fires = Some(Arc::new(
+                crate::pipeline::fire::PendingFireQueue::from_queue(fifo),
+            ));
 
             assert!(
                 !pass.can_close_native_on_drop(),
@@ -1127,7 +1131,9 @@ mod tests {
 
             let mut fifo = std::collections::VecDeque::new();
             fifo.push_back(crate::pipeline::fire::test_pending_move_stub());
-            pass.fires = Some(Arc::new(Mutex::new(fifo)));
+            pass.fires = Some(Arc::new(
+                crate::pipeline::fire::PendingFireQueue::from_queue(fifo),
+            ));
 
             // Simulate a `ResourceTable`/`ProcessCtx` teardown dropping the
             // `ForwardPass` value directly while its FIFO is non-empty.

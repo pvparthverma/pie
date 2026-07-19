@@ -78,6 +78,7 @@ pub(crate) fn defer_resource_teardown(
     };
     runtime.spawn(async move {
         for fires in snapshot.pipelines {
+            let _finalize_guard = fires.finalize_guard().await;
             loop {
                 let op = fires.lock().unwrap().pop_front();
                 let Some(op) = op else {
@@ -207,6 +208,7 @@ impl Drop for ResidencyTxnGuard {
 async fn drain_preemption_safe_fires(ctx: &mut ProcessCtx) -> Result<()> {
     let pipelines = ctx.residency_snapshot().pipelines;
     for fires in pipelines {
+        let _finalize_guard = fires.finalize_guard().await;
         loop {
             let op = {
                 let mut queue = fires.lock().unwrap();
@@ -299,6 +301,7 @@ pub(crate) async fn honor_idle(
     }
     let snapshot = residency.lock().unwrap().snapshot();
     for fires in &snapshot.pipelines {
+        let _finalize_guard = fires.finalize_guard().await;
         loop {
             let op = {
                 let mut queue = fires.lock().unwrap();

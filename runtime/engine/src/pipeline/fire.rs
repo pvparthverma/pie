@@ -51,9 +51,35 @@ use crate::store::rs::working_set::RsWorkingSet;
 use lease::DevGeo;
 use pie_ptir::container::HostRole;
 
-/// A pass's in-flight fires, submit order. Plain mutex: never held across an
-/// await (the op is popped out, then awaited).
-pub type PendingFires = Arc<Mutex<VecDeque<PendingOp>>>;
+/// A pass's in-flight fires, submit order. The queue mutex is never held across
+/// an await; the async finalizer gate serializes pop-through-finalize instead.
+pub struct PendingFireQueue {
+    queue: Mutex<VecDeque<PendingOp>>,
+    finalizer: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl PendingFireQueue {
+    pub fn new() -> Self {
+        Self::from_queue(VecDeque::new())
+    }
+
+    pub(crate) fn from_queue(queue: VecDeque<PendingOp>) -> Self {
+        Self {
+            queue: Mutex::new(queue),
+            finalizer: Arc::new(tokio::sync::Mutex::new(())),
+        }
+    }
+
+    pub fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, VecDeque<PendingOp>>> {
+        self.queue.lock()
+    }
+
+    pub(crate) async fn finalize_guard(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.finalizer).lock_owned().await
+    }
+}
+
+pub type PendingFires = Arc<PendingFireQueue>;
 pub type PipelineFailure = Arc<Mutex<Option<String>>>;
 
 #[derive(Clone)]
@@ -187,6 +213,25 @@ impl PendingOp {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(self.completion_signal())
     }
+}
+
+enum FinalizeAction {
+    None,
+    Fail {
+        fwd_rep: u32,
+        cells: BoundCells,
+        failure: PipelineFailure,
+        reason: String,
+    },
+    ReclaimDeviceGeometry {
+        fwd_rep: u32,
+        instance_id: u64,
+    },
+}
+
+pub(crate) struct FinalizeOutcome {
+    action: FinalizeAction,
+    ws_guard: Option<KvFireLease>,
 }
 
 /// See [`PendingOp::completion_signal`].
@@ -348,6 +393,7 @@ pub(crate) async fn drain_rs_predecessors<C: FireContext>(
             completion.await;
         }
 
+        let _finalize_guard = fires.finalize_guard().await;
         let op = {
             let mut queue = fires.lock().unwrap();
             queue
@@ -1317,6 +1363,7 @@ async fn pipeline_cancel_and_drain<C: FireContext>(
         pipeline.fires.clone()
     });
     if let Some(fires) = fires {
+        let _finalize_guard = fires.finalize_guard().await;
         for fire in fires.lock().unwrap().iter() {
             fire.request_cancel();
         }
@@ -1410,17 +1457,10 @@ pub async fn drain_settled<C: FireContext>(
     let Some(fires) = fires else {
         return Ok(false);
     };
+    let _finalize_guard = fires.finalize_guard().await;
     let mut drained = false;
     loop {
-        let op = {
-            let mut queue = fires.lock().unwrap();
-            if queue.front().is_some_and(PendingOp::is_settled) {
-                queue.pop_front()
-            } else {
-                None
-            }
-        };
-        match op {
+        match pop_settled(Some(fires)) {
             Some(op) => {
                 finalize_op(ctx, op).await?;
                 drained = true;
@@ -1430,9 +1470,25 @@ pub async fn drain_settled<C: FireContext>(
     }
 }
 
+pub(crate) fn pop_settled(fires: Option<&PendingFires>) -> Option<PendingOp> {
+    let fires = fires?;
+    let mut queue = fires.lock().unwrap();
+    if queue.front().is_some_and(PendingOp::is_settled) {
+        queue.pop_front()
+    } else {
+        None
+    }
+}
+
 pub async fn finalize_op<C: FireContext>(ctx: &mut C, op: PendingOp) -> Anyhow<()> {
+    let finalized = finalize_op_await(op).await?;
+    complete_finalize(ctx, finalized);
+    Ok(())
+}
+
+pub(crate) async fn finalize_op_await(op: PendingOp) -> Anyhow<FinalizeOutcome> {
     match op {
-        PendingOp::Fire(fire) => finalize_fire(ctx, fire).await,
+        PendingOp::Fire(fire) => finalize_fire_await(fire).await,
         PendingOp::Move(mv) => {
             if let Err(e) = mv.completion.await {
                 let reason = format!("pipeline kv-move (copy_into) failed: {e:#}");
@@ -1442,9 +1498,37 @@ pub async fn finalize_op<C: FireContext>(ctx: &mut C, op: PendingOp) -> Anyhow<(
                 }
                 tracing::warn!("{reason}");
             }
-            Ok(())
+            Ok(FinalizeOutcome {
+                action: FinalizeAction::None,
+                ws_guard: None,
+            })
         }
     }
+}
+
+pub(crate) fn complete_finalize<C: FireContext>(ctx: &mut C, finalized: FinalizeOutcome) {
+    let FinalizeOutcome { action, ws_guard } = finalized;
+    match action {
+        FinalizeAction::None => {}
+        FinalizeAction::Fail {
+            fwd_rep,
+            cells,
+            failure,
+            reason,
+        } => {
+            poison_readers(&cells, &reason);
+            fail_pass(ctx, fwd_rep, &reason);
+            let mut domain = failure.lock().unwrap();
+            if domain.is_none() {
+                *domain = Some(reason);
+            }
+        }
+        FinalizeAction::ReclaimDeviceGeometry {
+            fwd_rep,
+            instance_id,
+        } => reclaim_device_geometry_grants(ctx, fwd_rep, instance_id),
+    }
+    drop(ws_guard);
 }
 
 /// Finalize an ordinary host-geometry op without a `ResourceTable` borrow.
@@ -1452,86 +1536,34 @@ pub async fn finalize_op<C: FireContext>(ctx: &mut C, op: PendingOp) -> Anyhow<(
 /// Device-geometry fires are excluded because their lease reclamation lives on
 /// the `ForwardPass` resource and still requires `FireContext`.
 pub(crate) async fn finalize_op_detached(op: PendingOp) -> Anyhow<()> {
-    match op {
-        PendingOp::Move(mv) => {
-            if let Err(error) = mv.completion.await {
-                let reason = format!("pipeline kv-move (copy_into) failed: {error:#}");
-                let mut failure = mv.failure.lock().unwrap();
-                if failure.is_none() {
-                    *failure = Some(reason.clone());
-                }
-                tracing::warn!("{reason}");
+    debug_assert!(op.is_preemption_detachable());
+    let FinalizeOutcome { action, ws_guard } = finalize_op_await(op).await?;
+    match action {
+        FinalizeAction::None => {}
+        FinalizeAction::Fail {
+            cells,
+            failure,
+            reason,
+            ..
+        } => {
+            poison_readers(&cells, &reason);
+            let mut domain = failure.lock().unwrap();
+            if domain.is_none() {
+                *domain = Some(reason);
             }
-            Ok(())
         }
-        PendingOp::Fire(fire) => {
-            let PendingFire {
-                completion,
-                kv,
-                rstxns,
-                ws_guard,
-                model,
-                driver,
-                ws_rep: _,
-                rs_reps: _,
-                fwd_rep: _,
-                instance_id: _,
-                cells,
-                failure,
-            } = fire;
-            let FireKv::Deferred(slot) = kv else {
-                unreachable!("device-geometry fires require FireContext finalization");
-            };
-            let prior_failure = failure.lock().unwrap().clone();
-            let result = completion.await;
-            let success = result.is_ok() && prior_failure.is_none();
-            let stores = crate::store::registry::get(model, driver);
-            let rs_failure = if rstxns.is_empty() {
-                None
-            } else {
-                let mut rs_store = stores.rs.lock().unwrap();
-                rs::finalize_many(&mut rs_store, rstxns, success)
-                    .err()
-                    .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
-            };
-            let kvtxn = { slot.lock().unwrap().take() };
-            let kv_failure = if let Some(kvtxn) = kvtxn {
-                kv::finalize_batched(&stores.kv_executor, kvtxn, success)
-                    .await
-                    .err()
-                    .map(|error| format!("pipeline: KV finalize failed: {error}"))
-            } else {
-                None
-            };
-            if let Some(orchestrator) = crate::store::reclaim::contention() {
-                orchestrator.on_blocks_freed();
-                orchestrator.on_fire_retired();
-            }
-            let reason = prior_failure
-                .or_else(|| {
-                    result
-                        .err()
-                        .map(|error| format!("pipeline: forward failed: {error:#}"))
-                })
-                .or(kv_failure)
-                .or(rs_failure);
-            if let Some(reason) = reason {
-                poison_readers(&cells, &reason);
-                let mut domain = failure.lock().unwrap();
-                if domain.is_none() {
-                    *domain = Some(reason);
-                }
-            }
-            drop(ws_guard);
-            Ok(())
+        FinalizeAction::ReclaimDeviceGeometry { .. } => {
+            unreachable!("device-geometry fires require FireContext finalization")
         }
     }
+    drop(ws_guard);
+    Ok(())
 }
 
 /// Resolve one in-flight fire: await the payload-free callback, finalize the
 /// KV/RS txns, and expose the release-published mirror tails. Values remain
 /// in driver-owned channel memory until `channel.take` or `channel.read`.
-async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow<()> {
+async fn finalize_fire_await(fire: PendingFire) -> Anyhow<FinalizeOutcome> {
     let PendingFire {
         completion,
         kv,
@@ -1546,6 +1578,7 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
         cells,
         failure,
     } = fire;
+    let device_geometry = matches!(&kv, FireKv::DeviceGeom { .. });
     let prior_failure = failure.lock().unwrap().clone();
     let result = completion.await;
     let success = result.is_ok() && prior_failure.is_none();
@@ -1607,18 +1640,25 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
         })
         .or(kv_failure)
         .or(rs_failure);
-    if let Some(reason) = failure_reason {
-        poison_readers(&cells, &reason);
-        fail_pass(ctx, fwd_rep, &reason);
-        let mut domain = failure.lock().unwrap();
-        if domain.is_none() {
-            *domain = Some(reason);
+    let action = if let Some(reason) = failure_reason {
+        FinalizeAction::Fail {
+            fwd_rep,
+            cells,
+            failure,
+            reason,
+        }
+    } else if device_geometry {
+        FinalizeAction::ReclaimDeviceGeometry {
+            fwd_rep,
+            instance_id,
         }
     } else {
-        reclaim_device_geometry_grants(ctx, fwd_rep, instance_id);
-    }
-    drop(ws_guard);
-    Ok(())
+        FinalizeAction::None
+    };
+    Ok(FinalizeOutcome {
+        action,
+        ws_guard: Some(ws_guard),
+    })
 }
 
 /// Mark a pass failed (first failure wins). The guest may have dropped
