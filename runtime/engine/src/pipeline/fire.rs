@@ -111,12 +111,9 @@ fn reclaimable_probe(
 ) -> crate::store::reclaim::ReclaimableProbe {
     Arc::new(move || {
         let stores = crate::store::registry::get(model, driver);
-        match stores
-            .kv
-            .lock()
-            .unwrap()
-            .post_drain_reclaimable_page_count(&working_sets)
-        {
+        match crate::store::registry::with_kv_lock(&stores.kv, "reclaim", |kv| {
+            kv.post_drain_reclaimable_page_count(&working_sets)
+        }) {
             Ok(pages) => pages > 0,
             Err(error) => {
                 tracing::warn!(
@@ -671,10 +668,11 @@ pub async fn submit_pass<C: FireContext>(
 
         // Monotonic containment bound only. It never rolls back or claims
         // actual token extent; device-carried len remains the append truth.
-        let committed_floor = match {
-            let kv = stores.kv.lock().unwrap();
-            kv.visible_token_len(ws.id, ws.page_size)
-        } {
+        let committed_floor = match crate::store::registry::with_kv_lock(
+            &stores.kv,
+            "host-other",
+            |kv| kv.visible_token_len(ws.id, ws.page_size),
+        ) {
             Ok(floor) => floor,
             Err(error) => {
                 abort_rs_transactions(&stores, rstxns);
@@ -783,10 +781,13 @@ pub async fn submit_pass<C: FireContext>(
                         .min()
                         .unwrap_or(usize::MAX);
                     let cap = n.min(min_sample.saturating_add(1));
-                    let adopted = {
-                        let mut kv = stores.kv.lock().unwrap();
-                        kv::match_prefix(&mut kv, ws.id, &toks[..cap], ws.page_size)
-                    };
+                    let adopted = crate::store::registry::with_kv_lock(
+                        &stores.kv,
+                        "host-other",
+                        |kv_store| {
+                            kv::match_prefix(kv_store, ws.id, &toks[..cap], ws.page_size)
+                        },
+                    );
                     match adopted {
                         Ok(Some(pages)) if pages > 0 => {
                             graft_outcome = "hit";
@@ -948,21 +949,24 @@ pub async fn submit_pass<C: FireContext>(
                 && let Some(orchestrator) = crate::store::reclaim::contention()
                 && orchestrator.allocation_requires_grant()
             {
-                let requested = {
-                    let mut kv_store = stores.kv.lock().unwrap();
-                    kv::required_pages(
-                        &mut kv_store,
-                        ws_id,
-                        committed_tokens,
-                        new_tokens.len() as u32,
-                        page_size,
-                    )
-                    .map_err(|error| {
-                        crate::scheduler::LaunchPreparationError::Failed(format!(
-                            "pipeline: KV grant sizing: {error}"
-                        ))
-                    })?
-                };
+                let requested = crate::store::registry::with_kv_lock(
+                    &stores.kv,
+                    "host-other",
+                    |kv_store| {
+                        kv::required_pages(
+                            kv_store,
+                            ws_id,
+                            committed_tokens,
+                            new_tokens.len() as u32,
+                            page_size,
+                        )
+                        .map_err(|error| {
+                            crate::scheduler::LaunchPreparationError::Failed(format!(
+                                "pipeline: KV grant sizing: {error}"
+                            ))
+                        })
+                    },
+                )?;
                 if requested > 0 && !acquire_started.swap(true, Ordering::AcqRel) {
                     let reclaimable =
                         reclaimable_probe(model, driver, pid, process_working_sets.clone());
@@ -991,11 +995,13 @@ pub async fn submit_pass<C: FireContext>(
                     ));
                 }
             }
-            let prepared = {
-                let mut kv_store = stores.kv.lock().unwrap();
+            let prepared = crate::store::registry::with_kv_lock(
+                &stores.kv,
+                "host-other",
+                |kv_store| {
                 match grant {
                     Some(granted) => kv::prepare_granted(
-                        &mut kv_store,
+                        kv_store,
                         ws_id,
                         committed_tokens,
                         new_tokens,
@@ -1004,7 +1010,7 @@ pub async fn submit_pass<C: FireContext>(
                         granted,
                     ),
                     None => kv::prepare(
-                        &mut kv_store,
+                        kv_store,
                         ws_id,
                         committed_tokens,
                         new_tokens,
@@ -1012,7 +1018,7 @@ pub async fn submit_pass<C: FireContext>(
                         hash_tokens.as_deref(),
                     ),
                 }
-            };
+            });
             match prepared {
                 Ok((projection, (copy_src, copy_dst), translation, txn)) => {
                     let translation_version = txn.mapping_version();
@@ -1028,11 +1034,16 @@ pub async fn submit_pass<C: FireContext>(
                     })
                 }
                 Err(kv::KvError::OutOfPages { requested, .. }) => {
-                    let mut kv_store = stores.kv.lock().unwrap();
-                    let epoch = kv_store.current_epoch();
-                    let reclaimed = kv_store.drop_unused_cache_leases(epoch);
-                    kv_store.retire_idle();
-                    drop(kv_store);
+                    let reclaimed = crate::store::registry::with_kv_lock(
+                        &stores.kv,
+                        "host-other",
+                        |kv_store| {
+                            let epoch = kv_store.current_epoch();
+                            let reclaimed = kv_store.drop_unused_cache_leases(epoch);
+                            kv_store.retire_idle();
+                            reclaimed
+                        },
+                    );
                     if reclaimed == 0
                         && let Some(orchestrator) = crate::store::reclaim::contention()
                     {
@@ -1215,22 +1226,29 @@ pub async fn copy_into_inner<C: FireContext>(
                 "pipeline: KV working set is already scoped to pipeline {owner:032x}"
             )));
         }
-        let mut kv_store = stores.kv.lock().unwrap();
-        let (_, flat) = kv_store
-            .flat_table(ws.id)
-            .map_err(|e| anyhow::anyhow!("copy_into flat table: {e}"))?;
-        let translate = |ids: &[u32]| -> Result<Vec<u32>, String> {
-            ids.iter()
-                .map(|&i| {
-                    flat.get(i as usize).map(|p| p.0).ok_or_else(|| {
-                        format!("copy_into: page index {i} beyond the mapped extent")
+        let translated =
+            crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store|
+             -> anyhow::Result<Result<(Vec<u32>, Vec<u32>), String>> {
+            let (_, flat) = kv_store
+                .flat_table(ws.id)
+                .map_err(|e| anyhow::anyhow!("copy_into flat table: {e}"))?;
+            let translate = |ids: &[u32]| -> Result<Vec<u32>, String> {
+                ids.iter()
+                    .map(|&i| {
+                        flat.get(i as usize).map(|p| p.0).ok_or_else(|| {
+                            format!("copy_into: page index {i} beyond the mapped extent")
+                        })
                     })
-                })
-                .collect()
-        };
-        match (translate(&dst_page_ids), translate(&src_page_ids)) {
-            (Ok(d), Ok(s)) => (d, s),
-            (Err(e), _) | (_, Err(e)) => return Ok(Err(e)),
+                    .collect()
+            };
+            match (translate(&dst_page_ids), translate(&src_page_ids)) {
+                (Ok(dst), Ok(src)) => Ok(Ok((dst, src))),
+                (Err(error), _) | (_, Err(error)) => Ok(Err(error)),
+            }
+        })?;
+        match translated {
+            Ok(pages) => pages,
+            Err(error) => return Ok(Err(error)),
         }
     };
 
@@ -1547,12 +1565,14 @@ async fn finalize_fire<C: FireContext>(ctx: &mut C, fire: PendingFire) -> Anyhow
                 .map(|error| format!("pipeline: recurrent-state finalize failed: {error}"))
         };
         let kv_failure = match kv {
-            FireKv::DeviceGeom { kvtxn } => {
-                let mut kv_store = stores.kv.lock().unwrap();
-                kv::finalize(&mut kv_store, kvtxn, success)
+            FireKv::DeviceGeom { kvtxn } => crate::store::registry::with_kv_lock(
+                &stores.kv,
+                "host-other",
+                |kv_store| {
+                kv::finalize(kv_store, kvtxn, success)
                     .err()
                     .map(|error| format!("pipeline: KV finalize failed: {error}"))
-            }
+            }),
             FireKv::Deferred(slot) => {
                 let kvtxn = { slot.lock().unwrap().take() };
                 if let Some(kvtxn) = kvtxn {
@@ -1734,23 +1754,25 @@ async fn fire_device_geometry<C: FireContext>(
         // reserves. Purely logical — this can never exhaust the pool, so
         // it runs ONCE; only the physical prepare below retries under
         // contention.
-        let grant_slots = {
-            let mut kv_store = stores.kv.lock().unwrap();
+        let grant_slots =
+            crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
             devgeo.lease.grant(|| {
                 kv_store
                     .reserve(ws.id, 1)
                     .map(|r| r.start as u32)
                     .unwrap_or(0)
             })
-        };
+        });
         let mut allocation_grant: Option<crate::store::reclaim::AllocationGrant> = None;
         let (pages, (copy_src, copy_dst), kv_translation, kvtxn) = loop {
             if allocation_grant.is_none()
                 && let Some(orchestrator) = crate::store::reclaim::contention()
                 && orchestrator.allocation_requires_grant()
             {
-                let required = (|| -> Result<usize, kv::KvError> {
-                    let mut kv_store = stores.kv.lock().unwrap();
+                let required = crate::store::registry::with_kv_lock(
+                    &stores.kv,
+                    "host-other",
+                    |kv_store| -> Result<usize, kv::KvError> {
                     let mut write_indexes: Vec<u64> =
                         grant_slots.iter().map(|&slot| u64::from(slot)).collect();
                     write_indexes.sort_unstable();
@@ -1758,7 +1780,7 @@ async fn fire_device_geometry<C: FireContext>(
                     kv_store
                         .required_pages(ws.id, &write_indexes)
                         .map_err(kv::KvError::from)
-                })();
+                });
                 let required = match required {
                     Ok(required) => required,
                     Err(error) => {
@@ -1792,8 +1814,10 @@ async fn fire_device_geometry<C: FireContext>(
                     continue;
                 }
             }
-            let prepared = (|| {
-                let mut kv_store = stores.kv.lock().unwrap();
+            let prepared = crate::store::registry::with_kv_lock(
+                &stores.kv,
+                "host-other",
+                |kv_store| {
                 // One prepared write covers exactly the granted slots: the
                 // no-reclaim KV ledger has no holes, so writes are already
                 // contiguous and there is no gap to fill.
@@ -1802,14 +1826,14 @@ async fn fire_device_geometry<C: FireContext>(
                 write_indexes.dedup();
                 match allocation_grant.take() {
                     Some(grant) => kv::prepare_explicit_granted(
-                        &mut kv_store,
+                        kv_store,
                         ws.id,
                         &write_indexes,
                         grant.into_pages(),
                     ),
-                    None => kv::prepare_explicit(&mut kv_store, ws.id, &write_indexes),
+                    None => kv::prepare_explicit(kv_store, ws.id, &write_indexes),
                 }
-            })(); // kv lock dropped before any contention await below
+            }); // kv lock dropped before any contention await below
             match prepared {
                 Ok(v) => break v,
                 Err(e @ kv::KvError::OutOfPages { requested, .. }) => {
@@ -1817,13 +1841,15 @@ async fn fire_device_geometry<C: FireContext>(
                     // path (see submit_pass), including the Error-mode
                     // inline rung 1.
                     let Some(orch) = crate::store::reclaim::contention() else {
-                        let freed = {
-                            let mut kv_store = stores.kv.lock().unwrap();
+                        let freed = crate::store::registry::with_kv_lock(
+                            &stores.kv,
+                            "host-other",
+                            |kv_store| {
                             let epoch = kv_store.current_epoch();
                             let freed = kv_store.drop_unused_cache_leases(epoch);
                             kv_store.retire_idle();
                             freed
-                        };
+                        });
                         if freed > 0 {
                             continue;
                         }
@@ -1874,10 +1900,13 @@ async fn fire_device_geometry<C: FireContext>(
         let (rs_slot_ids, rs_slot_flags, rs_copy_src, rs_copy_dst, rstxns) = match prepared_rs {
             Ok(Ok(prepared)) => prepared,
             outcome => {
-                {
-                    let mut kv_store = stores.kv.lock().unwrap();
-                    let _ = kv::finalize(&mut kv_store, kvtxn, false);
-                }
+                crate::store::registry::with_kv_lock(
+                    &stores.kv,
+                    "host-other",
+                    |kv_store| {
+                        let _ = kv::finalize(kv_store, kvtxn, false);
+                    },
+                );
                 devgeo.lease.reclaim_after_fire(&vec![true; devgeo.b]);
                 ctx.resources().get_mut(&fwd)?.devgeo = Some(devgeo);
                 return match outcome {
@@ -1912,8 +1941,9 @@ async fn fire_device_geometry<C: FireContext>(
         };
         if let Some(error) = fresh_error {
             abort_rs_transactions(&stores, rstxns);
-            let mut kv_store = stores.kv.lock().unwrap();
-            let _ = kv::finalize(&mut kv_store, kvtxn, false);
+            crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+                let _ = kv::finalize(kv_store, kvtxn, false);
+            });
             return Ok(Err(format!(
                 "pipeline: device-geometry fresh grant put: {error}"
             )));
@@ -1975,10 +2005,9 @@ async fn fire_device_geometry<C: FireContext>(
     if let Some(error) = submit_error {
         let reason = format!("pipeline: device-geometry submit failed: {error}");
         abort_rs_transactions(&stores, rstxns);
-        {
-            let mut kv_store = stores.kv.lock().unwrap();
-            let _ = kv::finalize(&mut kv_store, kvtxn, false);
-        }
+        crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv_store| {
+            let _ = kv::finalize(kv_store, kvtxn, false);
+        });
         ctx.resources().get_mut(&fwd)?.failed = Some(reason.clone());
         return Ok(Err(reason));
     }

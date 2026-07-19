@@ -81,14 +81,13 @@ impl KvLifecycle {
             return;
         }
         let stores = crate::store::registry::get(self.model, self.driver as usize);
-        {
+        crate::store::registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
             // Retain canonical paths as prefix-cache roots (bounded FIFO;
             // reclaimed by the contention ladder's rung 1 under pressure).
-            let mut kv = stores.kv.lock().unwrap();
             let epoch = kv.current_epoch();
             kv.release_working_set_cached(self.id, epoch, self.cache_roots_max);
             kv.retire_idle();
-        } // store lock released before the contention drain re-locks pools.
+        }); // store lock released before the contention drain re-locks pools.
         // Freed pool space may unblock a preempted inferlet.
         if let Some(orchestrator) = crate::store::reclaim::contention() {
             orchestrator.on_blocks_freed();

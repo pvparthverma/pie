@@ -1950,41 +1950,42 @@ impl KvPoolBackend {
 impl ReclaimBackend for KvPoolBackend {
     fn pool_stats(&self) -> (u32, u32) {
         let stores = crate::store::registry::get(self.model_idx, self.driver_idx);
-        let kv = stores.kv.lock().unwrap();
-        let free = kv.available_pages() as u32;
-        let total = kv.capacity_pages();
-        (free, total)
+        crate::store::registry::with_kv_lock(&stores.kv, "reclaim", |kv| {
+            (kv.available_pages() as u32, kv.capacity_pages())
+        })
     }
 
     fn host_pool_stats(&self) -> (u32, u32) {
         let stores = crate::store::registry::get(self.model_idx, self.driver_idx);
-        let kv = stores.kv.lock().unwrap();
-        (kv.host_swap_available() as u32, kv.host_swap_capacity())
+        crate::store::registry::with_kv_lock(&stores.kv, "reclaim", |kv| {
+            (kv.host_swap_available() as u32, kv.host_swap_capacity())
+        })
     }
 
     fn reclaim_idle(&self) -> u32 {
         let stores = crate::store::registry::get(self.model_idx, self.driver_idx);
-        let mut kv = stores.kv.lock().unwrap();
-        let epoch = kv.current_epoch();
-        let freed = kv.drop_unused_cache_leases(epoch);
-        if freed > 0 {
-            kv.retire_idle();
-        }
-        freed as u32
+        crate::store::registry::with_kv_lock(&stores.kv, "reclaim", |kv| {
+            let epoch = kv.current_epoch();
+            let freed = kv.drop_unused_cache_leases(epoch);
+            if freed > 0 {
+                kv.retire_idle();
+            }
+            freed as u32
+        })
     }
 
     fn reserve_pages(&self, count: u32) -> Option<DevicePageReservation> {
         let stores = crate::store::registry::get(self.model_idx, self.driver_idx);
-        let pages = stores
-            .kv
-            .lock()
-            .unwrap()
-            .reserve_device_pages(count as usize)?;
+        let pages = crate::store::registry::with_kv_lock(&stores.kv, "reclaim", |kv| {
+            kv.reserve_device_pages(count as usize)
+        })?;
         let model_idx = self.model_idx;
         let driver_idx = self.driver_idx;
         Some(DevicePageReservation::new(pages, move |pages| {
             let stores = crate::store::registry::get(model_idx, driver_idx);
-            stores.kv.lock().unwrap().release_device_reservation(pages);
+            crate::store::registry::with_kv_lock(&stores.kv, "reclaim", |kv| {
+                kv.release_device_reservation(pages);
+            });
         }))
     }
 

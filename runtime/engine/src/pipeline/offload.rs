@@ -1187,10 +1187,11 @@ fn context_extension_program(
 
 fn release_scratch(model_idx: usize, driver_id: usize, ws: WorkingSetId) {
     let stores = crate::store::registry::get(model_idx, driver_id);
-    let mut kv = stores.kv.lock().unwrap();
-    let epoch = kv.current_epoch();
-    kv.release_working_set(ws, epoch);
-    kv.retire_idle();
+    crate::store::registry::with_kv_lock(&stores.kv, "host-other", |kv| {
+        let epoch = kv.current_epoch();
+        kv.release_working_set(ws, epoch);
+        kv.retire_idle();
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1312,14 +1313,14 @@ async fn try_prefill_owned(
         return None;
     }
     let home_stores = crate::store::registry::get(model_idx, home_driver_id);
-    {
-        let home = home_stores.kv.lock().unwrap();
-        if home.mapped_len(home_ws).ok() != Some(0)
-            || home.chain_state(home_ws).ok().flatten().is_some()
-        {
-            COUNTERS.noncanonical.fetch_add(1, Ordering::Relaxed);
-            return None;
-        }
+    let home_is_canonical =
+        crate::store::registry::with_kv_lock(&home_stores.kv, "host-other", |home| {
+            home.mapped_len(home_ws).ok() == Some(0)
+                && home.chain_state(home_ws).ok().flatten().is_none()
+        });
+    if !home_is_canonical {
+        COUNTERS.noncanonical.fetch_add(1, Ordering::Relaxed);
+        return None;
     }
 
     let remote_program = match context_extension_program(&program.bound.profile) {
@@ -1342,22 +1343,22 @@ async fn try_prefill_owned(
     };
 
     let remote_stores = crate::store::registry::get(model_idx, partner.driver_id());
-    let scratch_ws = {
-        let mut remote = remote_stores.kv.lock().unwrap();
-        remote.create_working_set()
-    };
+    let scratch_ws =
+        crate::store::registry::with_kv_lock(&remote_stores.kv, "host-other", |remote| {
+            remote.create_working_set()
+        });
     let prefix_tokens = &canonical_tokens[..offload_rows];
-    let prepared = {
-        let mut remote = remote_stores.kv.lock().unwrap();
+    let prepared =
+        crate::store::registry::with_kv_lock(&remote_stores.kv, "host-other", |remote| {
         crate::pipeline::fire::kv::prepare(
-            &mut remote,
+            remote,
             scratch_ws,
             0,
             prefix_tokens,
             page_size,
             Some(prefix_tokens),
         )
-    };
+    });
     let (projection, copies, translation, txn) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -1368,9 +1369,9 @@ async fn try_prefill_owned(
         }
     };
     if !copies.0.is_empty() || !copies.1.is_empty() {
-        let mut remote = remote_stores.kv.lock().unwrap();
-        crate::pipeline::fire::kv::abandon(&mut remote, txn);
-        drop(remote);
+        crate::store::registry::with_kv_lock(&remote_stores.kv, "host-other", |remote| {
+            crate::pipeline::fire::kv::abandon(remote, txn);
+        });
         release_scratch(model_idx, partner.driver_id(), scratch_ws);
         COUNTERS.remote_failure.fetch_add(1, Ordering::Relaxed);
         return None;
@@ -1408,9 +1409,9 @@ async fn try_prefill_owned(
         completion.clone(),
     );
     if let Err(error) = submit {
-        let mut remote = remote_stores.kv.lock().unwrap();
-        crate::pipeline::fire::kv::abandon(&mut remote, txn);
-        drop(remote);
+        crate::store::registry::with_kv_lock(&remote_stores.kv, "host-other", |remote| {
+            crate::pipeline::fire::kv::abandon(remote, txn);
+        });
         release_scratch(model_idx, partner.driver_id(), scratch_ws);
         partner.mark_suspect();
         COUNTERS.remote_failure.fetch_add(1, Ordering::Relaxed);
@@ -1418,12 +1419,11 @@ async fn try_prefill_owned(
         return None;
     }
     let remote_success = completion.await.is_ok();
-    {
-        let mut remote = remote_stores.kv.lock().unwrap();
-        if let Err(error) = crate::pipeline::fire::kv::finalize(&mut remote, txn, remote_success) {
+    crate::store::registry::with_kv_lock(&remote_stores.kv, "host-other", |remote| {
+        if let Err(error) = crate::pipeline::fire::kv::finalize(remote, txn, remote_success) {
             tracing::debug!(%error, "prefill offload scratch finalize failed");
         }
-    }
+    });
     if !remote_success {
         release_scratch(model_idx, partner.driver_id(), scratch_ws);
         partner.mark_suspect();
@@ -1431,10 +1431,10 @@ async fn try_prefill_owned(
         return None;
     }
 
-    let destination_pages = {
-        let mut home = home_stores.kv.lock().unwrap();
-        home.reserve_device_pages(projection.physical_page_ids.len())
-    };
+    let destination_pages =
+        crate::store::registry::with_kv_lock(&home_stores.kv, "host-other", |home| {
+            home.reserve_device_pages(projection.physical_page_ids.len())
+        });
     let Some(destination_pages) = destination_pages else {
         release_scratch(model_idx, partner.driver_id(), scratch_ws);
         COUNTERS.transfer_failure.fetch_add(1, Ordering::Relaxed);
@@ -1449,11 +1449,9 @@ async fn try_prefill_owned(
         .await
     {
         if partner.transfer_kind() == RemoteTransferKind::Inline {
-            home_stores
-                .kv
-                .lock()
-                .unwrap()
-                .release_device_reservation(destination_pages);
+            crate::store::registry::with_kv_lock(&home_stores.kv, "host-other", |home| {
+                home.release_device_reservation(destination_pages);
+            });
             release_scratch(model_idx, partner.driver_id(), scratch_ws);
         } else {
             NIXL_QUARANTINED.store(true, Ordering::Release);
@@ -1467,12 +1465,10 @@ async fn try_prefill_owned(
         tracing::debug!(%error, "prefill offload transfer failed");
         return None;
     }
-    let adopted = home_stores.kv.lock().unwrap().adopt_offloaded_prefix(
-        home_ws,
-        prefix_tokens,
-        destination_pages,
-        page_size,
-    );
+    let adopted =
+        crate::store::registry::with_kv_lock(&home_stores.kv, "host-other", |home| {
+            home.adopt_offloaded_prefix(home_ws, prefix_tokens, destination_pages, page_size)
+        });
     release_scratch(model_idx, partner.driver_id(), scratch_ws);
     if let Err(error) = adopted {
         COUNTERS.transfer_failure.fetch_add(1, Ordering::Relaxed);

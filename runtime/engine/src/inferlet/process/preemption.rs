@@ -154,11 +154,14 @@ impl ResidencyTxnGuard {
             return;
         };
         let stores = crate::store::registry::get(self.model, self.driver);
-        let mut kv = stores.kv.lock().unwrap();
-        match txn {
+        let tag = match &txn {
+            ResidencyTxn::Suspend(_) => "preemption-suspend",
+            ResidencyTxn::Restore(_) => "preemption-restore",
+        };
+        crate::store::registry::with_kv_lock(&stores.kv, tag, |kv| match txn {
             ResidencyTxn::Suspend(txn) => kv.abort_suspend(txn),
             ResidencyTxn::Restore(txn) => kv.abort_restore(txn),
-        }
+        });
     }
 }
 
@@ -186,12 +189,14 @@ impl Drop for ResidencyTxnGuard {
         runtime.spawn(async move {
             let _ = completion.wait().await;
             let stores = crate::store::registry::get(model, driver);
-            let mut kv = stores.kv.lock().unwrap();
-            match txn {
+            let tag = match &txn {
+                ResidencyTxn::Suspend(_) => "preemption-suspend",
+                ResidencyTxn::Restore(_) => "preemption-restore",
+            };
+            crate::store::registry::with_kv_lock(&stores.kv, tag, |kv| match txn {
                 ResidencyTxn::Suspend(txn) => kv.abort_suspend(txn),
                 ResidencyTxn::Restore(txn) => kv.abort_restore(txn),
-            }
-            drop(kv);
+            });
             if let Some(orchestrator) = crate::store::reclaim::contention() {
                 orchestrator.on_blocks_freed();
             }
@@ -473,7 +478,11 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
     let orchestrator = crate::store::reclaim::contention()
         .context("KV contention orchestrator disappeared during suspend")?;
     let stores = crate::store::registry::get(0, 0);
-    let prepared = match stores.kv.lock().unwrap().prepare_suspend(&working_sets) {
+    let prepared = match crate::store::registry::with_kv_lock(
+        &stores.kv,
+        "preemption-suspend",
+        |kv| kv.prepare_suspend(&working_sets),
+    ) {
         Ok(prepared) => prepared,
         Err(crate::store::kv::KvStoreError::HostSwapFull { .. }) => {
             orchestrator.record_host_swap_exhaustion();
@@ -528,7 +537,11 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
     orchestrator.record_d2h_copy(copy_started.elapsed());
     suspend.disarm_completion();
     let txn = suspend.take_suspend();
-    let freed = match stores.kv.lock().unwrap().commit_suspend(txn) {
+    let freed = match crate::store::registry::with_kv_lock(
+        &stores.kv,
+        "preemption-suspend",
+        |kv| kv.commit_suspend(txn),
+    ) {
         Ok(freed) => freed,
         Err(error) => {
             orchestrator.record_suspend_rollback();
@@ -548,12 +561,11 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
             .park_until_restore_granted(pid)
             .await
             .context("wait for KV restore grant")?;
-        let txn = match stores
-            .kv
-            .lock()
-            .unwrap()
-            .prepare_restore(&working_sets, grant.into_pages())
-        {
+        let txn = match crate::store::registry::with_kv_lock(
+            &stores.kv,
+            "preemption-restore",
+            |kv| kv.prepare_restore(&working_sets, grant.into_pages()),
+        ) {
             Ok(txn) => txn,
             Err(error) => {
                 orchestrator.record_restore_rollback();
@@ -603,7 +615,11 @@ async fn suspend_restore(pid: uuid::Uuid, working_sets: HashSet<WorkingSetId>) -
         orchestrator.record_h2d_copy(copy_started.elapsed());
         restore.disarm_completion();
         let txn = restore.take_restore();
-        let restored = match stores.kv.lock().unwrap().commit_restore(txn) {
+        let restored = match crate::store::registry::with_kv_lock(
+            &stores.kv,
+            "preemption-restore",
+            |kv| kv.commit_restore(txn),
+        ) {
             Ok(restored) => restored,
             Err(error) => {
                 orchestrator.record_restore_rollback();

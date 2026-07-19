@@ -352,7 +352,11 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     // live page per lane) drawn from the guest's working set.
                     let stores =
                         crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
-                    let reserved = stores.kv.lock().unwrap().reserve(bound_ws.id, b as u64);
+                    let reserved = crate::store::registry::with_kv_lock(
+                        &stores.kv,
+                        "host-other",
+                        |kv| kv.reserve(bound_ws.id, b as u64),
+                    );
                     let seed_pages: Vec<u32> = match reserved {
                         Ok(range) => (range.start as u32..range.end as u32).collect(),
                         Err(e) => {

@@ -93,11 +93,12 @@ pub fn kv_pressure_bucket() -> u8 {
     let Some(stores) = registry::try_get(0, 0) else {
         return 0;
     };
-    let kv = stores.kv.lock().unwrap();
-    let total = kv.capacity_pages();
+    let (total, available) = registry::with_kv_lock(&stores.kv, "other", |kv| {
+        (kv.capacity_pages(), kv.available_pages())
+    });
     if total == 0 {
         return 0;
     }
-    let used = total.saturating_sub(kv.available_pages() as u32);
+    let used = total.saturating_sub(available as u32);
     (f64::from(used) / f64::from(total) * 255.0).round() as u8
 }

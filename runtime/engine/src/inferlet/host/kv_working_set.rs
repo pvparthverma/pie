@@ -28,7 +28,9 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
         crate::inferlet::process::preemption::honor(self).await?;
         // Single-model runtime: bind the one model (index 0), driver 0.
         let stores = store_registry::get(0, 0);
-        let id = stores.kv.lock().unwrap().create_working_set();
+        let id = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
+            kv.create_working_set()
+        });
         let ws = KvWorkingSet::new(0, 0, id, stores.kv_page_size);
         self.register_kv_working_set(0, 0, id);
         Ok(self.ctx().table.push(ws)?)
@@ -43,7 +45,9 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
         crate::inferlet::process::preemption::honor(self).await?;
         let ws = self.ctx().table.get(&this)?.clone();
         let stores = store_registry::get(ws.model, ws.driver as usize);
-        let len = stores.kv.lock().unwrap().page_len(ws.id);
+        let len = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
+            kv.page_len(ws.id)
+        });
         Ok(len.map_err(anyhow::Error::from)? as u32)
     }
 
@@ -58,7 +62,9 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
         crate::inferlet::process::preemption::honor(self).await?;
         let ws = self.ctx().table.get(&this)?.clone();
         let stores = store_registry::get(ws.model, ws.driver as usize);
-        let range = stores.kv.lock().unwrap().reserve(ws.id, pages as u64);
+        let range = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
+            kv.reserve(ws.id, pages as u64)
+        });
         Ok(range
             .map(|r| WitRange {
                 start: r.start as u32,
@@ -80,13 +86,12 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
             .map(|r| r.start as u64..(r.start as u64 + r.len as u64))
             .collect();
         let stores = store_registry::get(ws.model, ws.driver as usize);
-        let out = {
-            let mut kv = stores.kv.lock().unwrap();
+        let out = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
             let epoch = kv.current_epoch();
             let out = kv.discard(ws.id, &ranges, epoch).map_err(|e| e.to_string());
             kv.retire_idle();
             out
-        }; // store lock released before the contention drain re-locks pools.
+        }); // store lock released before the contention drain re-locks pools.
         if out.is_ok() {
             if let Some(orchestrator) = crate::store::reclaim::contention() {
                 orchestrator.on_blocks_freed();
@@ -103,7 +108,9 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
         crate::inferlet::process::preemption::contention_gate(self).await?;
         let ws = self.ctx().table.get(&this)?.clone();
         let stores = store_registry::get(ws.model, ws.driver as usize);
-        let forked = stores.kv.lock().unwrap().fork(ws.id);
+        let forked = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
+            kv.fork(ws.id)
+        });
         match forked {
             Ok(id) => {
                 // A distinct working-set id gets its OWN fresh lifecycle —
@@ -127,10 +134,12 @@ impl pie::inferlet::working_set::HostKvWorkingSet for ProcessCtx {
         crate::inferlet::process::preemption::contention_gate(self).await?;
         let ws = self.ctx().table.get(&this)?.clone();
         let stores = store_registry::get(ws.model, ws.driver as usize);
-        let sliced = stores.kv.lock().unwrap().slice(
-            ws.id,
-            range.start as u64..(range.start as u64 + range.len as u64),
-        );
+        let sliced = store_registry::with_kv_lock(&stores.kv, "host-working-set", |kv| {
+            kv.slice(
+                ws.id,
+                range.start as u64..(range.start as u64 + range.len as u64),
+            )
+        });
         match sliced {
             Ok(id) => {
                 // See `fork`: a fresh id always gets a fresh lifecycle.
