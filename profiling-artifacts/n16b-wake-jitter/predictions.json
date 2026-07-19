@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "round": "N16b wake-jitter causality",
+  "date": "2026-07-19",
+  "written_before_any_n16b_arm": true,
+  "provenance": {
+    "production_base": "5bc4500b",
+    "sound_source_restore_commit": "0f48b3b7",
+    "instrument_commit": null,
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+    "instrumented_engine_sha256": null,
+    "guest3_wasm_sha256": "f5a7f4f6ee657eb7c7df2e26d3a2c4eae5a6c6a9feebd630684dee2fc4231732"
+  },
+  "instrument": {
+    "env": "PIE_DIAG_WAKE_JITTER_US",
+    "default": 0,
+    "delay": "uniform deterministic [0,J) microseconds via tokio::time::sleep",
+    "seed": "process/pipeline UUID plus per-process wake step",
+    "J0": "no sleep and no step increment"
+  },
+  "fixed": {
+    "driver": "cuda_native",
+    "model": "Qwen/Qwen3-0.6B",
+    "requests": 256,
+    "warmup_requests": 2,
+    "output_tokens": 128,
+    "worker_threads": 16,
+    "prewarm_width": 64,
+    "PIE_KV_CACHE_ROOTS_MAX": 0,
+    "compact_ledger": true,
+    "expected_output_sha256_prefix": "66fdcecbbed100f1"
+  },
+  "order": [
+    "J0-dormancy",
+    "J0-r1",
+    "J500-r1",
+    "J1500-r1",
+    "J3000-r1",
+    "A-r1",
+    "J0-r2",
+    "J500-r2",
+    "J1500-r2",
+    "J3000-r2",
+    "A-r2"
+  ],
+  "rules": {
+    "dormancy": "flag if absolute whole delta versus B4 median 27347.920731626444 exceeds 1.5%",
+    "confirmed": "some J raises median N5 steady at least 8% over J0 and at least halves missing/wave",
+    "refuted": "no J raises median N5 steady at least 3% over J0",
+    "partial": "anything between confirmed and refuted",
+    "token_gate": "all runs must retain prefix 66fdcecbbed100f1"
+  }
+}
