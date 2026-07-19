@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "N16d preparation-epoch double-buffer diagnostic",
+  "base": "sound B4 source behavior",
+  "instrument": {
+    "env": "PIE_DIAG_PREP_EPOCH",
+    "default": false,
+    "off_path": "Existing single-request preparation send and immediate per-result publication.",
+    "on_path": "Collect eligible preparations admitted by one scheduler dispatch pass into one epoch, process them sequentially on the existing prepare worker, then publish all results only after the epoch completes. Permit only one epoch in flight."
+  },
+  "initial_order": [
+    "default-r1",
+    "epoch-r1"
+  ],
+  "conditional_repeat": "If epoch raises N5 steady by at least 8% and halves missing/wave versus default-r1, repeat both arms twice more for n=3 medians.",
+  "readings": {
+    "supported": "Epoch raises N5 steady by at least 8% and halves missing/wave.",
+    "refuted": "Epoch raises N5 steady by less than 3%.",
+    "partial": "Anything between supported and refuted."
+  },
+  "prediction": {
+    "steady": "at least 8% above default",
+    "missing": "at most half of default",
+    "deferred": "lower than default",
+    "mechanism": "One prepare epoch uses the existing GPU shadow but withholds the first quorum credit until the cohort is prepared, avoiding first-ready deadline aging and outer-loop publication quantization."
+  },
+  "metrics": [
+    "whole tok/s",
+    "N5 steady tok/s",
+    "missing/wave",
+    "deferred/wave",
+    "demotions",
+    "first-full",
+    "request-0 output SHA"
+  ],
+  "constraints": [
+    "guest3",
+    "cap2",
+    "workers16",
+    "prewarm64",
+    "PIE_LEDGER_TIMING only",
+    "no new thread",
+    "no quorum or ordering-policy change",
+    "delete diagnostic after decision",
+    "restore B4 binary and guest2"
+  ],
+  "context": {
+    "n16c_cap32": {
+      "steady_delta": 0.0894,
+      "missing_delta": -0.4714,
+      "verdict": "PARTIAL one-shot"
+    }
+  }
+}
