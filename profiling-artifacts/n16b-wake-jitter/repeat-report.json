@@ -1,45 +1,285 @@
 {
-  "schema": 1,
-  "round": "N16b token-safe jitter repeats",
+  "schema": 2,
+  "round": "N16b wake-jitter repeats",
   "date": "2026-07-19",
-  "status": "VOID_STOPPED",
-  "reason": "J500-r2 changed the first-output SHA to 1f2094dd9085b409.",
-  "runs_completed": {
+  "status": "COMPLETED_OPERATOR_OVERRIDE",
+  "strict_status": "NON_EQUIVALENT_OUTPUTS",
+  "verdict": "PARTIAL_CONDITIONAL",
+  "verdict_basis": "J1500 median steady improved between 3% and 8%; missing did not halve. Output divergence makes this conditional, not same-operation causal evidence.",
+  "runs": {
+    "J0-r1": {
+      "whole_tok_per_s": 27015.421846006928,
+      "steady_tok_per_s": 32489.326061905456,
+      "missing_per_wave": 28.14864864864865,
+      "deferred_per_wave": 13.14864864864865,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 215,
+      "device_first_full_ms": 191.662302,
+      "n5_wave_count": 74,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2578
+    },
     "J0-r2": {
-      "whole_tok_per_s": 26727.140960158802,
-      "steady_tok_per_s": 34667.06188309313,
+      "whole_tok_per_s": 26727.14056297896,
+      "steady_tok_per_s": 34667.062127014564,
       "missing_per_wave": 18.534246575342465,
       "deferred_per_wave": 2.6575342465753424,
+      "depth_capped_per_wave": 0.0,
       "demotions": 455,
-      "first_full_ms": 193.247936,
-      "output_sha256_prefix": "66fdcecbbed100f1"
+      "device_first_full_ms": 193.247623,
+      "n5_wave_count": 73,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 3080
+    },
+    "J0-r3": {
+      "whole_tok_per_s": 27615.041254864907,
+      "steady_tok_per_s": 34708.41900883823,
+      "missing_per_wave": 17.816901408450704,
+      "deferred_per_wave": 5.366197183098592,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 186,
+      "device_first_full_ms": 192.590809,
+      "n5_wave_count": 71,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2160
+    },
+    "J500-r1": {
+      "whole_tok_per_s": 27652.86864508271,
+      "steady_tok_per_s": 37258.12227418218,
+      "missing_per_wave": 9.277777777777779,
+      "deferred_per_wave": 1.4444444444444444,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 146,
+      "device_first_full_ms": 189.417927,
+      "n5_wave_count": 72,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2650
     },
     "J500-r2": {
       "whole_tok_per_s": 26722.971999181726,
-      "steady_tok_per_s": 31811.410562003086,
+      "steady_tok_per_s": 31811.41144586429,
       "missing_per_wave": 45.0,
       "deferred_per_wave": 10.435897435897436,
+      "depth_capped_per_wave": 0.0,
       "demotions": 154,
-      "first_full_ms": 189.067157,
-      "output_sha256_prefix": "1f2094dd9085b409"
+      "device_first_full_ms": 189.067044,
+      "n5_wave_count": 78,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "1f2094dd9085b409",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2108
+    },
+    "J500-r3": {
+      "whole_tok_per_s": 26873.960496629552,
+      "steady_tok_per_s": 35341.373983795434,
+      "missing_per_wave": 22.30263157894737,
+      "deferred_per_wave": 6.894736842105263,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 155,
+      "device_first_full_ms": 189.146255,
+      "n5_wave_count": 76,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2414
+    },
+    "J1500-r1": {
+      "whole_tok_per_s": 28694.84434914918,
+      "steady_tok_per_s": 36126.88609692839,
+      "missing_per_wave": 15.042857142857143,
+      "deferred_per_wave": 5.214285714285714,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 83,
+      "device_first_full_ms": 188.823553,
+      "n5_wave_count": 70,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2249
+    },
+    "J1500-r2": {
+      "whole_tok_per_s": 28646.15427602471,
+      "steady_tok_per_s": 37449.02446896998,
+      "missing_per_wave": 10.342857142857143,
+      "deferred_per_wave": 0.8714285714285714,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 113,
+      "device_first_full_ms": 191.655708,
+      "n5_wave_count": 70,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "d6e893a661ef8df8",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2127
+    },
+    "J1500-r3": {
+      "whole_tok_per_s": 28462.624476314177,
+      "steady_tok_per_s": 36292.7126215087,
+      "missing_per_wave": 15.357142857142858,
+      "deferred_per_wave": 1.8857142857142857,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 143,
+      "device_first_full_ms": 190.444893,
+      "n5_wave_count": 70,
+      "engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "5cfa39a9a41e6582",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2473
+    },
+    "A-r1": {
+      "whole_tok_per_s": 29062.558905001224,
+      "steady_tok_per_s": 41742.83858837532,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 1.5945945945945945,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 254,
+      "device_first_full_ms": 319.188157,
+      "n5_wave_count": 74,
+      "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 3319
+    },
+    "A-r2": {
+      "whole_tok_per_s": 28761.981968480726,
+      "steady_tok_per_s": 40736.19333365449,
+      "missing_per_wave": 0.0410958904109589,
+      "deferred_per_wave": 1.6575342465753424,
+      "depth_capped_per_wave": 0.0,
+      "demotions": 261,
+      "device_first_full_ms": 275.551103,
+      "n5_wave_count": 73,
+      "engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3",
+      "completed": 256,
+      "failed": 0,
+      "output_sha256_prefix": "66fdcecbbed100f1",
+      "rollback_rule_firings": 0,
+      "channel_attachment_close_warnings": 2714
     }
   },
-  "runs_not_started": [
-    "J1500-r2",
-    "A-r1",
-    "J0-r3",
-    "J500-r3",
-    "J1500-r3",
-    "A-r2"
-  ],
-  "conclusion": "The wake-delay instrument is not token-preserving even at J=500, so its earlier performance improvement cannot establish cadence causality.",
+  "groups": {
+    "J0": [
+      "J0-r1",
+      "J0-r2",
+      "J0-r3"
+    ],
+    "J500": [
+      "J500-r1",
+      "J500-r2",
+      "J500-r3"
+    ],
+    "J1500": [
+      "J1500-r1",
+      "J1500-r2",
+      "J1500-r3"
+    ],
+    "A": [
+      "A-r1",
+      "A-r2"
+    ]
+  },
+  "medians": {
+    "J0": {
+      "whole_tok_per_s": 27015.421846006928,
+      "steady_tok_per_s": 34667.062127014564,
+      "missing_per_wave": 18.534246575342465,
+      "deferred_per_wave": 5.366197183098592,
+      "demotions": 215,
+      "device_first_full_ms": 192.590809
+    },
+    "J500": {
+      "whole_tok_per_s": 26873.960496629552,
+      "steady_tok_per_s": 35341.373983795434,
+      "missing_per_wave": 22.30263157894737,
+      "deferred_per_wave": 6.894736842105263,
+      "demotions": 154,
+      "device_first_full_ms": 189.146255
+    },
+    "J1500": {
+      "whole_tok_per_s": 28646.15427602471,
+      "steady_tok_per_s": 36292.7126215087,
+      "missing_per_wave": 15.042857142857143,
+      "deferred_per_wave": 1.8857142857142857,
+      "demotions": 113,
+      "device_first_full_ms": 190.444893
+    },
+    "A": {
+      "whole_tok_per_s": 28912.270436740975,
+      "steady_tok_per_s": 41239.515961014906,
+      "missing_per_wave": 0.02054794520547945,
+      "deferred_per_wave": 1.6260644205849686,
+      "demotions": 257.5,
+      "device_first_full_ms": 297.36963000000003
+    }
+  },
+  "deltas": {
+    "J500": {
+      "whole_vs_J0": -0.00523631835859284,
+      "steady_vs_J0": 0.019451081672577253,
+      "missing_vs_J0": 0.20332010736375317
+    },
+    "J1500": {
+      "whole_vs_J0": 0.06036301928999177,
+      "steady_vs_J0": 0.04689322932926965,
+      "missing_vs_J0": -0.1883750395945517
+    }
+  },
+  "best_J_vs_A": {
+    "best_J": 1500,
+    "whole_delta": -0.009204263681004132,
+    "steady_delta": -0.11995299227523881
+  },
+  "bit_identity": {
+    "J0-r1": "66fdcecbbed100f1",
+    "J0-r2": "66fdcecbbed100f1",
+    "J0-r3": "66fdcecbbed100f1",
+    "J500-r1": "66fdcecbbed100f1",
+    "J500-r2": "1f2094dd9085b409",
+    "J500-r3": "66fdcecbbed100f1",
+    "J1500-r1": "66fdcecbbed100f1",
+    "J1500-r2": "d6e893a661ef8df8",
+    "J1500-r3": "5cfa39a9a41e6582",
+    "A-r1": "66fdcecbbed100f1",
+    "A-r2": "66fdcecbbed100f1"
+  },
   "provenance": {
+    "original_predictions_commit": "7a5d993d",
     "repeat_predictions_commit": "197c08af",
+    "operator_override_commit": "dcacc946",
+    "instrument_commit": "3828ab5b",
+    "instrument_removal_commit": "243b1293",
     "instrumented_engine_sha256": "2cabd7536406592c50c3f77de356d192f85ff92ec7c853677581d4e4b0490071",
-    "instrument_source_removed": true
+    "baseline_engine_sha256": "8db6b8ebbf566369626374665c6b87f46eba770a0768b582c152ee3aeac31ae3"
   },
   "artifacts": {
-    "predictions": "profiling-artifacts/n16b-wake-jitter/repeat-predictions.json",
+    "override": "profiling-artifacts/n16b-wake-jitter/repeat-override.json",
     "runs": "profiling-artifacts/n16b-wake-jitter/arms/compact"
   }
 }
