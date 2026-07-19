@@ -300,8 +300,7 @@ pub struct PendingFire {
     kv: FireKv,
     rstxns: Vec<rs::RsTxn>,
     ws_guard: KvFireLease,
-    model: usize,
-    driver: usize,
+    stores: crate::store::registry::Stores,
     ws_rep: u32,
     rs_reps: Vec<u32>,
     /// The owning pass, to fail it on a fire error (rep — the guest may have
@@ -326,6 +325,15 @@ fn prepare_bound_rs<C: FireContext>(
     let has_recurrent_state = pie_model::model().rs_caps().state_size > 0;
     if let Err(error) = rs::validate_count(rs_reps.len(), qo_indptr, has_recurrent_state) {
         return Ok(Err(format!("pipeline: recurrent-state binding: {error}")));
+    }
+    if rs_reps.is_empty() {
+        return Ok(Ok((
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        )));
     }
 
     let mut working_sets = Vec::with_capacity(rs_reps.len());
@@ -569,6 +577,7 @@ pub async fn submit_pass<C: FireContext>(
                 return Ok(Err(format!("pipeline: pipeline failed: {reason}")));
             }
         }
+        let timing_enabled = ctx.claim_fire_timing();
         let (
             geometry,
             cells,
@@ -577,6 +586,8 @@ pub async fn submit_pass<C: FireContext>(
             committed_tokens,
             fwd_rep,
             instance_id,
+            scheduler,
+            stores,
             program,
             completion,
             canonical_evidence,
@@ -653,6 +664,8 @@ pub async fn submit_pass<C: FireContext>(
                 p.committed_tokens,
                 fwd.rep(),
                 p.bound_instance.instance_id,
+                p.scheduler.clone(),
+                p.stores.clone(),
                 Arc::clone(&p.instance.program),
                 p.bound_instance.reserve_completion(),
                 canonical_evidence,
@@ -681,7 +694,6 @@ pub async fn submit_pass<C: FireContext>(
         let new_tokens: Vec<u32> = req.token_ids.clone();
         let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
         let ws = ctx.resources().get(&ws_res)?.clone();
-        let stores = crate::store::registry::get(ws.model, ws.driver as usize);
         let pid = ctx.process_id();
         let process_working_sets = ctx.kv_working_sets();
         if let Err(owner) = ws.claim_pipeline_scope(&pipeline_scope) {
@@ -928,6 +940,7 @@ pub async fn submit_pass<C: FireContext>(
 
         let model = ws.model;
         let driver = ws.driver as usize;
+        let preparation_stores = stores.clone();
         let ws_id = ws.id;
         let page_size = ws.page_size;
         let deferred_slot = kvtxn_slot.clone();
@@ -990,7 +1003,7 @@ pub async fn submit_pass<C: FireContext>(
                 }
                 None => None,
             };
-            let stores = crate::store::registry::get(model, driver);
+            let stores = &preparation_stores;
             if grant.is_none()
                 && let Some(orchestrator) = crate::store::reclaim::contention()
                 && orchestrator.allocation_requires_grant()
@@ -1160,15 +1173,16 @@ pub async fn submit_pass<C: FireContext>(
                     })
                 })
         });
-        let submit_error = crate::scheduler::submit_async_deferred_with_rs_copy(
+        let submit_error = crate::scheduler::submit_async_deferred_with_rs_copy_on(
+            &scheduler,
             req,
-            0,
             instance_id,
             Some(pid),
             Some(u64::from(ws_rep)),
             completion.clone(),
             preparation,
             Some(retry_classifier),
+            timing_enabled,
             rs_copy_src,
             rs_copy_dst,
         )
@@ -1207,8 +1221,7 @@ pub async fn submit_pass<C: FireContext>(
                 kv: FireKv::Deferred(kvtxn_slot),
                 rstxns,
                 ws_guard,
-                model,
-                driver,
+                stores,
                 ws_rep,
                 rs_reps,
                 fwd_rep,
@@ -1569,8 +1582,7 @@ async fn finalize_fire_await(fire: PendingFire) -> Anyhow<FinalizeOutcome> {
         kv,
         rstxns,
         ws_guard,
-        model,
-        driver,
+        stores,
         ws_rep,
         rs_reps,
         fwd_rep,
@@ -1586,7 +1598,6 @@ async fn finalize_fire_await(fire: PendingFire) -> Anyhow<FinalizeOutcome> {
     let (kv_failure, rs_failure) = {
         let _ = ws_rep;
         let _ = rs_reps;
-        let stores = crate::store::registry::get(model, driver);
         // RS transactions have no Drop rollback. Retire them before the only
         // await below so process cancellation cannot leak their slots.
         let rs_failure = if rstxns.is_empty() {
@@ -1626,7 +1637,6 @@ async fn finalize_fire_await(fire: PendingFire) -> Anyhow<FinalizeOutcome> {
     // and drain-gated lanes.
     if let Some(orch) = crate::store::reclaim::contention() {
         orch.on_blocks_freed();
-        orch.on_fire_retired();
     }
 
     // Values are already visible through the release-published tail words
@@ -1729,15 +1739,15 @@ async fn fire_device_geometry<C: FireContext>(
             return Ok(Err(format!("pipeline: pipeline failed: {reason}")));
         }
     }
+    let timing_enabled = ctx.claim_fire_timing();
 
-    let (ws_rep, rs_reps) = {
+    let (ws_rep, rs_reps, stores) = {
         let pass = ctx.resources().get(&fwd)?;
-        (pass.kv_ws, pass.rs_ws.clone())
+        (pass.kv_ws, pass.rs_ws.clone(), pass.stores.clone())
     };
     let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
     let ws = ctx.resources().get(&ws_res)?.clone();
     let page_size = ws.page_size;
-    let stores = crate::store::registry::get(ws.model, ws.driver as usize);
     let pid = ctx.process_id();
     if let Err(owner) = ws.claim_pipeline_scope(&pipeline_scope) {
         return Ok(Err(format!(
@@ -1754,6 +1764,7 @@ async fn fire_device_geometry<C: FireContext>(
     let (
         completion,
         instance_id,
+        scheduler,
         cells,
         fwd_rep,
         kvtxn,
@@ -1996,6 +2007,7 @@ async fn fire_device_geometry<C: FireContext>(
         (
             completion,
             p.bound_instance.instance_id,
+            p.scheduler.clone(),
             p.cells.clone(),
             fwd.rep(),
             kvtxn,
@@ -2028,9 +2040,9 @@ async fn fire_device_geometry<C: FireContext>(
     let ticket_reservation = TicketReservation::new(&cells, &accesses);
     ticket_reservation.apply_to(&mut req);
     let last_page_len = wire_pages.last().map(|_| page_size).unwrap_or(0);
-    let submit_error = crate::scheduler::submit_prebuilt_tracked_async_with_kv_and_rs_copy(
+    let submit_error = crate::scheduler::submit_prebuilt_tracked_async_with_kv_and_rs_copy_on(
+        &scheduler,
         req,
-        0,
         instance_id,
         pid,
         last_page_len,
@@ -2039,6 +2051,7 @@ async fn fire_device_geometry<C: FireContext>(
         copy_dst,
         rs_copy_src,
         rs_copy_dst,
+        timing_enabled,
     )
     .err()
     .map(|error| format!("{error:#}"));
@@ -2062,8 +2075,7 @@ async fn fire_device_geometry<C: FireContext>(
             kv: FireKv::DeviceGeom { kvtxn },
             rstxns,
             ws_guard,
-            model: ws.model,
-            driver: ws.driver as usize,
+            stores,
             ws_rep,
             rs_reps,
             fwd_rep,

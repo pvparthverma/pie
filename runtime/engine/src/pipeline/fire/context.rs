@@ -25,6 +25,12 @@ pub trait FireContext {
     /// type directly so this trait need not name either module).
     fn process_id(&self) -> uuid::Uuid;
 
+    /// Whether this fire should carry request-level timing. Process contexts
+    /// claim compact-ledger timing once locally; teardown contexts never do.
+    fn claim_fire_timing(&mut self) -> bool {
+        false
+    }
+
     /// Process-owned KV membership captured independently of WIT handles.
     fn kv_working_sets(
         &self,

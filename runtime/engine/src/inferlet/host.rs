@@ -39,6 +39,10 @@ impl crate::pipeline::fire::FireContext for ProcessCtx {
         self.id()
     }
 
+    fn claim_fire_timing(&mut self) -> bool {
+        ProcessCtx::claim_fire_timing(self)
+    }
+
     fn kv_working_sets(
         &self,
     ) -> std::collections::HashSet<crate::store::kv::page_table::WorkingSetId> {

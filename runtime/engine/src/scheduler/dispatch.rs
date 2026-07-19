@@ -120,7 +120,11 @@ pub(crate) async fn register_channels_bind_classified(
     channel_ids: Vec<u64>,
     seed_values: Vec<ChannelValue>,
     geometry_class: pie_driver_abi::GeometryClass,
-) -> Result<(Vec<Arc<ChannelEndpoint>>, BoundInstance)> {
+) -> Result<(
+    Vec<Arc<ChannelEndpoint>>,
+    BoundInstance,
+    super::worker::SchedulerHandle,
+)> {
     let handle = scheduler_handle(driver_idx)?;
     let table = pie_waker::WakerTable::global();
     for plan in &mut plans {
@@ -157,7 +161,7 @@ pub(crate) async fn register_channels_bind_classified(
                     Arc::new(ChannelEndpoint::new(channel).with_closer(Arc::clone(&closer)))
                 })
                 .collect();
-            Ok((endpoints, bound))
+            Ok((endpoints, bound, handle))
         }
         Err(error) => {
             for wait_id in wait_ids {

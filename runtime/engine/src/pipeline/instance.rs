@@ -145,6 +145,12 @@ impl Instance {
 pub struct ForwardPass {
     pub instance: Instance,
     pub bound_instance: crate::driver::BoundInstance,
+    /// Bind-time scheduler address. Stable for the instance lifetime, so
+    /// per-token submits never re-enter the global driver-handle registry.
+    pub scheduler: crate::scheduler::worker::SchedulerHandle,
+    /// Bind-time model/driver store snapshot. Registry entries are immutable
+    /// after bootstrap, so submits and finalizers reuse this clone directly.
+    pub stores: crate::store::registry::Stores,
     /// The bound channel cells, dense declaration order. Writer puts are
     /// coalesced into each fire; Reader cells hold direct mirror bindings.
     pub cells: crate::pipeline::channel::BoundCells,
@@ -256,7 +262,10 @@ impl ForwardPass {
             return;
         }
         crate::pipeline::offload::close_home_instance(self.bound_instance.instance_id);
-        if let Err(error) = crate::scheduler::close_instance(&self.bound_instance) {
+        if let Err(error) = self.scheduler.close_instance(
+            self.bound_instance.instance_id,
+            self.bound_instance.pacing_wait_id,
+        ) {
             tracing::warn!(
                 instance_id = self.bound_instance.instance_id,
                 %error,
@@ -925,6 +934,7 @@ mod tests {
             let program = registered();
             let host_shadow =
                 crate::pipeline::fire::shadow::HostShadow::new(&program.bound, &[]);
+            let model = crate::store::registry::register_model(4, &[16], &[0]);
             ForwardPass {
                 instance: Instance {
                     program,
@@ -932,6 +942,8 @@ mod tests {
                     seeds: Vec::new(),
                 },
                 host_shadow,
+                scheduler: crate::scheduler::scheduler_handle(bound_instance.driver_id).unwrap(),
+                stores: crate::store::registry::get(model, 0),
                 bound_instance,
                 cells,
                 channel_ids: Vec::new(),

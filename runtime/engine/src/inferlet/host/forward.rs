@@ -343,6 +343,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let ws_rep = kv_working_sets[0].rep();
             let ws_res: Resource<KvWorkingSet> = Resource::new_borrow(ws_rep);
             let bound_ws = self.ctx().table.get(&ws_res)?.clone();
+            let stores =
+                crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
             // Classify once: DERIVABILITY decides the geometry class, not
             // op-pattern arity. Host-derivable submission geometry (the taint
             // fixpoint finds no device-decided port) is Host class on every
@@ -376,8 +378,6 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 Some((b, fresh_dense, w_cont_dense)) => {
                     // Seed the physical-page lease with `B` fire-0 pages (one
                     // live page per lane) drawn from the guest's working set.
-                    let stores =
-                        crate::store::registry::get(bound_ws.model, bound_ws.driver as usize);
                     let reserved = crate::store::registry::with_kv_lock(
                         &stores.kv,
                         "host-other",
@@ -543,7 +543,7 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                 seeds: instance_seeds,
             };
             let process_id = self.id();
-            let (registered, bound_instance) =
+            let (registered, bound_instance, scheduler) =
                 match crate::scheduler::register_channels_bind_classified(
                     0,
                     Some(process_id),
@@ -563,7 +563,10 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     }
                 };
             if registered.len() != missing_dense.len() {
-                let _ = crate::scheduler::close_instance(&bound_instance);
+                let _ = scheduler.close_instance(
+                    bound_instance.instance_id,
+                    bound_instance.pacing_wait_id,
+                );
                 for attached in &cells {
                     attached.lock().unwrap().detach(instance_id);
                 }
@@ -573,7 +576,10 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             }
             for (dense, endpoint) in missing_dense.into_iter().zip(registered) {
                 if let Err(error) = cells[dense].lock().unwrap().attach_endpoint(endpoint) {
-                    let _ = crate::scheduler::close_instance(&bound_instance);
+                    let _ = scheduler.close_instance(
+                        bound_instance.instance_id,
+                        bound_instance.pacing_wait_id,
+                    );
                     for attached in &cells {
                         attached.lock().unwrap().detach(instance_id);
                     }
@@ -595,7 +601,10 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
                     && let Err(error) = cell.flush_writer_staging()
                 {
                     drop(cell);
-                    let _ = crate::scheduler::close_instance(&bound_instance);
+                    let _ = scheduler.close_instance(
+                        bound_instance.instance_id,
+                        bound_instance.pacing_wait_id,
+                    );
                     for cell in &cells {
                         cell.lock().unwrap().detach(instance_id);
                     }
@@ -615,6 +624,8 @@ impl pie::inferlet::forward::HostForwardPass for ProcessCtx {
             let res = self.ctx().table.push(ForwardPass {
                 instance,
                 bound_instance,
+                scheduler,
+                stores,
                 cells,
                 channel_ids,
                 channel_reps,

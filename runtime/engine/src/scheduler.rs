@@ -226,26 +226,6 @@ pub(crate) fn fire_timing_enabled() -> bool {
     fire_timing_full() || ledger_timing_enabled()
 }
 
-pub(crate) fn fire_timing_request_enabled(
-    pipeline_id: Option<crate::inferlet::process::ProcessId>,
-) -> bool {
-    if fire_timing_full() {
-        return true;
-    }
-    if !ledger_timing_enabled() {
-        return false;
-    }
-    static CLAIMED: OnceLock<Mutex<std::collections::HashSet<uuid::Uuid>>> =
-        OnceLock::new();
-    pipeline_id.is_some_and(|pipeline_id| {
-        CLAIMED
-            .get_or_init(|| Mutex::new(std::collections::HashSet::new()))
-            .lock()
-            .unwrap()
-            .insert(pipeline_id)
-    })
-}
-
 /// Host `CLOCK_MONOTONIC` timestamp used by scheduler timing records and the
 /// opt-in guest/client ledger clock.
 /// Callers guard this with [`fire_timing_enabled`] so disabled builds do not
@@ -454,6 +434,7 @@ pub fn submit_async_deferred(
         None,
         preparation,
         retry_classifier,
+        fire_timing_full(),
     )
 }
 
@@ -470,7 +451,36 @@ pub fn submit_async_deferred_with_rs_copy(
     rs_copy_src: Vec<u32>,
     rs_copy_dst: Vec<u32>,
 ) -> Result<()> {
-    scheduler_handle(driver_idx)?.submit_deferred(
+    submit_async_deferred_with_rs_copy_on(
+        &scheduler_handle(driver_idx)?,
+        request,
+        instance_id,
+        pipeline_id,
+        preparation_order_key,
+        completion,
+        preparation,
+        retry_classifier,
+        fire_timing_full(),
+        rs_copy_src,
+        rs_copy_dst,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn submit_async_deferred_with_rs_copy_on(
+    handle: &worker::SchedulerHandle,
+    request: crate::driver::LaunchPlan,
+    instance_id: u64,
+    pipeline_id: Option<ProcessId>,
+    preparation_order_key: Option<u64>,
+    completion: crate::driver::WorkItemCompletion,
+    preparation: LaunchPreparation,
+    retry_classifier: Option<RetryClassifier>,
+    timing_enabled: bool,
+    rs_copy_src: Vec<u32>,
+    rs_copy_dst: Vec<u32>,
+) -> Result<()> {
+    handle.submit_deferred(
         request,
         instance_id,
         completion,
@@ -479,6 +489,7 @@ pub fn submit_async_deferred_with_rs_copy(
         rs_state_copy_plan(rs_copy_src, rs_copy_dst)?,
         preparation,
         retry_classifier,
+        timing_enabled,
     )
 }
 
@@ -637,6 +648,35 @@ pub fn submit_prebuilt_tracked_async_with_kv_and_rs_copy(
     rs_copy_src: Vec<u32>,
     rs_copy_dst: Vec<u32>,
 ) -> Result<()> {
+    submit_prebuilt_tracked_async_with_kv_and_rs_copy_on(
+        &scheduler_handle(driver_idx)?,
+        request,
+        instance_id,
+        pipeline_id,
+        last_page_len,
+        completion,
+        copy_src,
+        copy_dst,
+        rs_copy_src,
+        rs_copy_dst,
+        fire_timing_full(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn submit_prebuilt_tracked_async_with_kv_and_rs_copy_on(
+    handle: &worker::SchedulerHandle,
+    request: crate::driver::LaunchPlan,
+    instance_id: u64,
+    pipeline_id: ProcessId,
+    last_page_len: u32,
+    completion: crate::driver::WorkItemCompletion,
+    copy_src: Vec<u32>,
+    copy_dst: Vec<u32>,
+    rs_copy_src: Vec<u32>,
+    rs_copy_dst: Vec<u32>,
+    timing_enabled: bool,
+) -> Result<()> {
     let prelaunch_copy = (!copy_src.is_empty()).then_some(crate::driver::KvCopyPlan {
         src_domain: pie_driver_abi::PIE_MEMORY_DOMAIN_CUDA_DEVICE,
         src_device_ordinal: 0,
@@ -646,7 +686,7 @@ pub fn submit_prebuilt_tracked_async_with_kv_and_rs_copy(
         dst_page_ids: copy_dst,
         cells: Vec::new(),
     });
-    scheduler_handle(driver_idx)?.submit_prebuilt_tracked_with_copy(
+    handle.submit_prebuilt_tracked_with_copy(
         request,
         instance_id,
         completion,
@@ -654,6 +694,7 @@ pub fn submit_prebuilt_tracked_async_with_kv_and_rs_copy(
         pipeline_id,
         prelaunch_copy,
         rs_state_copy_plan(rs_copy_src, rs_copy_dst)?,
+        timing_enabled,
     )
 }
 

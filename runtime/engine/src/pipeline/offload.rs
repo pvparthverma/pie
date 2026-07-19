@@ -411,6 +411,8 @@ static SETTINGS: LazyLock<RwLock<OffloadSettings>> = LazyLock::new(|| {
         encode_blob_threshold: 4 * 1024 * 1024,
     })
 });
+static OFFLOAD_ENABLED: AtomicBool = AtomicBool::new(false);
+static ENCODE_INJECTION_ENABLED: AtomicBool = AtomicBool::new(false);
 static ENCODE_BLOB_REGISTRY: LazyLock<Mutex<EncodeBlobRegistry>> =
     LazyLock::new(|| Mutex::new(EncodeBlobRegistry::default()));
 
@@ -724,12 +726,14 @@ pub fn configure(enabled: bool, prefill_min_suffix_tokens: usize) {
     let mut settings = SETTINGS.write().unwrap();
     settings.enabled = enabled;
     settings.prefill_min_suffix_tokens = prefill_min_suffix_tokens;
+    OFFLOAD_ENABLED.store(enabled, Ordering::Release);
 }
 
 pub fn configure_encode_injection(enabled: bool, hidden_size: u32) {
     let mut settings = SETTINGS.write().unwrap();
     settings.encode_injection = enabled;
     settings.encode_hidden_size = if enabled { hidden_size } else { 0 };
+    ENCODE_INJECTION_ENABLED.store(enabled, Ordering::Release);
 }
 
 pub fn set_home_kv_handle(handle: pie_driver_abi::KvHandle) {
@@ -857,11 +861,14 @@ pub fn counters() -> OffloadCounterSnapshot {
 }
 
 pub(crate) async fn try_encode(request: &mut pie_driver_abi::LaunchPlan) -> bool {
-    let settings = *SETTINGS.read().unwrap();
-    if !settings.enabled
-        || !settings.encode_injection
+    if !OFFLOAD_ENABLED.load(Ordering::Acquire)
+        || !ENCODE_INJECTION_ENABLED.load(Ordering::Acquire)
         || (request.image_pixels.is_empty() && request.audio_features.is_empty())
     {
+        return false;
+    }
+    let settings = *SETTINGS.read().unwrap();
+    if !settings.enabled || !settings.encode_injection {
         return false;
     }
     let Some(partner_guard) = select_partner(PartnerRole::Encode) else {

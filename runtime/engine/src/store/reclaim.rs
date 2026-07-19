@@ -46,6 +46,7 @@
 //! ever made while holding it, and no await happens under it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -409,19 +410,17 @@ pub struct ContentionDiagnostics {
 
 pub struct ContentionOrchestrator {
     inner: Mutex<Inner>,
+    /// Published queue cardinalities for the per-token fast paths. Writers
+    /// update these while holding `inner`; readers may observe one transition
+    /// late because every gate loops and re-checks after making progress.
+    allocation_waiters: AtomicUsize,
+    restore_waiters: AtomicUsize,
+    park_requests: AtomicUsize,
     backend: Box<dyn ReclaimBackend>,
     /// Pause restores while `used/total` exceeds this (anti-thrash; the
     /// existing `scheduler.restore_pause_at_utilization` config feeds it).
     restore_pause_at_utilization: f64,
     stats: ContentionStats,
-    /// Broadcast per fire retire (`notify_waiters` semantics — no stored
-    /// permit). Deep-running lanes gate on this to re-drain their own
-    /// already-retired fires under contention (the carrier ⋈ contention fix:
-    /// a lane's pins release only when ITS OWN task finalizes its fires, so
-    /// each retire re-opens the drain window). Racy-by-design: a missed
-    /// notification is covered by the next retire, and gate loops re-check
-    /// state before every wait (`Notified::enable`).
-    fire_retired: Arc<Notify>,
     /// #19 exhaustion deadline (ms): how long the FCFS-oldest keystone may stay
     /// CONTINUOUSLY unsatisfiable (no victim, `free < need`) before `acquire`
     /// fails LOUD with [`ContentionError::Exhausted`] instead of wedging. Read
@@ -469,10 +468,12 @@ impl ContentionOrchestrator {
     pub fn new(backend: Box<dyn ReclaimBackend>, restore_pause_at_utilization: f64) -> Self {
         Self {
             inner: Mutex::new(Inner::default()),
+            allocation_waiters: AtomicUsize::new(0),
+            restore_waiters: AtomicUsize::new(0),
+            park_requests: AtomicUsize::new(0),
             backend,
             restore_pause_at_utilization,
             stats: ContentionStats::default(),
-            fire_retired: Arc::new(Notify::new()),
             exhaustion_ms: exhaustion_ms_from_env(),
         }
     }
@@ -482,6 +483,26 @@ impl ContentionOrchestrator {
     pub fn with_exhaustion_ms(mut self, ms: u64) -> Self {
         self.exhaustion_ms = ms;
         self
+    }
+
+    fn remove_count(counter: &AtomicUsize, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let previous = counter.fetch_sub(count, Ordering::AcqRel);
+        debug_assert!(previous >= count);
+    }
+
+    fn remove_allocation_waiters(&self, count: usize) {
+        Self::remove_count(&self.allocation_waiters, count);
+    }
+
+    fn remove_restore_waiters(&self, count: usize) {
+        Self::remove_count(&self.restore_waiters, count);
+    }
+
+    fn remove_park_request(&self) {
+        Self::remove_count(&self.park_requests, 1);
     }
 
     /// Engagement counters (see [`ContentionStats`] for v1-vs-v2 semantics).
@@ -640,9 +661,10 @@ impl ContentionOrchestrator {
 
     /// True while any allocation waiter is parked — the pool is contended and
     /// deep-running lanes should self-serialize (drain their own fires, stop
-    /// deepening) so their pins can release.
+    /// deepening) so their pins can release. The published count may lag one
+    /// queue transition; the contention gate re-checks after honor/drain.
     pub fn contended(&self) -> bool {
-        !self.inner.lock().unwrap().waiters.is_empty()
+        self.allocation_waiters.load(Ordering::Acquire) != 0
     }
 
     /// Is `pid` the FCFS-oldest registered process? The oldest is the
@@ -655,17 +677,6 @@ impl ContentionOrchestrator {
             return false;
         };
         inner.procs.values().all(|q| q.submit_seq >= p.submit_seq)
-    }
-
-    /// The per-fire retire signal (see the field doc). Callers use the
-    /// enable-then-check-then-await pattern to avoid lost wakeups.
-    pub fn fire_retired(&self) -> Arc<Notify> {
-        self.fire_retired.clone()
-    }
-
-    /// A fire retired — wake any lane gated on draining its own launches.
-    pub fn on_fire_retired(&self) {
-        self.fire_retired.notify_waiters();
     }
 
     /// Register a process at spawn — its registration order is the FCFS clock.
@@ -693,15 +704,25 @@ impl ContentionOrchestrator {
     pub fn unregister(&self, pid: ProcessId) {
         let (parked, waiters) = {
             let mut inner = self.inner.lock().unwrap();
-            inner.procs.remove(&pid);
+            let removed_park_request = inner
+                .procs
+                .remove(&pid)
+                .is_some_and(|process| process.state == ProcState::ParkRequested);
             let waiters: Vec<_> = inner
                 .waiters
                 .iter()
                 .filter(|waiter| waiter.pid == pid)
                 .map(|waiter| waiter.notify.clone())
                 .collect();
+            let allocation_waiters_before = inner.waiters.len();
             inner.waiters.retain(|w| w.pid != pid);
+            self.remove_allocation_waiters(allocation_waiters_before - inner.waiters.len());
+            let restore_waiters_before = inner.restore_queue.len();
             inner.restore_queue.retain(|&p| p != pid);
+            self.remove_restore_waiters(restore_waiters_before - inner.restore_queue.len());
+            if removed_park_request {
+                self.remove_park_request();
+            }
             inner.restore_grants.remove(&pid);
             inner.restore_errors.remove(&pid);
             (inner.parked.remove(&pid), waiters)
@@ -733,7 +754,11 @@ impl ContentionOrchestrator {
     /// FIFO waiters first, then restores suspended processes under the
     /// anti-thrash guard. Never called with arena/WS locks held.
     pub fn on_blocks_freed(&self) {
-        self.drain();
+        if self.allocation_waiters.load(Ordering::Acquire) != 0
+            || self.restore_waiters.load(Ordering::Acquire) != 0
+        {
+            self.drain();
+        }
     }
 
     // =========================================================================
@@ -759,6 +784,9 @@ impl ContentionOrchestrator {
     /// Victim-side step 1: does `pid` have a pending park request?
     /// Checked at the host-call boundary before any allocation work.
     pub fn should_park(&self, pid: ProcessId) -> bool {
+        if self.park_requests.load(Ordering::Acquire) == 0 {
+            return false;
+        }
         let inner = self.inner.lock().unwrap();
         matches!(
             inner.procs.get(&pid).map(|p| p.state),
@@ -786,6 +814,7 @@ impl ContentionOrchestrator {
             return false;
         }
         process.state = ProcState::Quiescing;
+        self.remove_park_request();
         drop(inner);
         notify_pipeline_leave(pid, LeaveKind::Suspend);
         true
@@ -806,7 +835,11 @@ impl ContentionOrchestrator {
                 return;
             };
             if matches!(p.state, ProcState::ParkRequested | ProcState::Quiescing) {
+                let was_requested = p.state == ProcState::ParkRequested;
                 p.state = ProcState::Running;
+                if was_requested {
+                    self.remove_park_request();
+                }
                 Some(p.park_requested.clone())
             } else {
                 None
@@ -836,11 +869,16 @@ impl ContentionOrchestrator {
             ) {
                 return;
             }
+            let was_requested = p.state == ProcState::ParkRequested;
             p.state = ProcState::Suspended;
             p.suspended_need = freed_now;
             p.suspended_at = Some(Instant::now());
             if !inner.restore_queue.contains(&pid) {
                 inner.restore_queue.push_back(pid);
+                self.restore_waiters.fetch_add(1, Ordering::Release);
+            }
+            if was_requested {
+                self.remove_park_request();
             }
             self.stats
                 .suspends
@@ -933,6 +971,7 @@ impl ContentionOrchestrator {
             process.state = ProcState::Suspended;
             if !inner.restore_queue.contains(&pid) {
                 inner.restore_queue.push_back(pid);
+                self.restore_waiters.fetch_add(1, Ordering::Release);
             }
         }
         self.drain();
@@ -1073,6 +1112,7 @@ impl ContentionOrchestrator {
                                 process.suspended_at = Some(Instant::now());
                                 if !inner.restore_queue.contains(&victim) {
                                     inner.restore_queue.push_back(victim);
+                                    self.restore_waiters.fetch_add(1, Ordering::Release);
                                 }
                             }
                         }
@@ -1084,10 +1124,14 @@ impl ContentionOrchestrator {
                     SuspendOutcome::Requested => {
                         let signal = {
                             let mut inner = self.inner.lock().unwrap();
-                            inner.procs.get_mut(&victim).map(|process| {
+                            let signal = inner.procs.get_mut(&victim).map(|process| {
                                 process.state = ProcState::ParkRequested;
                                 process.park_requested.clone()
-                            })
+                            });
+                            if signal.is_some() {
+                                self.park_requests.fetch_add(1, Ordering::Release);
+                            }
+                            signal
                         };
                         if let Some(signal) = signal {
                             signal.notify_waiters();
@@ -1132,10 +1176,14 @@ impl ContentionOrchestrator {
                 self.cancel_waiter(requester, request_id, false);
                 let signal = {
                     let mut inner = self.inner.lock().unwrap();
-                    inner.procs.get_mut(&requester).map(|process| {
+                    let signal = inner.procs.get_mut(&requester).map(|process| {
                         process.state = ProcState::ParkRequested;
                         process.park_requested.clone()
-                    })
+                    });
+                    if signal.is_some() {
+                        self.park_requests.fetch_add(1, Ordering::Release);
+                    }
+                    signal
                 };
                 if let Some(signal) = signal {
                     signal.notify_waiters();
@@ -1248,6 +1296,7 @@ impl ContentionOrchestrator {
             grant: None,
             parked_reported: false,
         });
+        self.allocation_waiters.fetch_add(1, Ordering::Release);
         Ok((request_id, notify))
     }
 
@@ -1295,6 +1344,7 @@ impl ContentionOrchestrator {
         }
         let grant = inner.waiters[position].grant.take()?;
         inner.waiters.remove(position);
+        self.remove_allocation_waiters(1);
         self.stats
             .waiters_woken
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1316,6 +1366,7 @@ impl ContentionOrchestrator {
                 false
             } else {
                 inner.waiters.remove(position);
+                self.remove_allocation_waiters(1);
                 true
             }
         };
@@ -1405,7 +1456,11 @@ impl ContentionOrchestrator {
                                     };
                                     if since.elapsed() >= Duration::from_millis(self.exhaustion_ms)
                                     {
+                                        let restore_waiters_before = inner.restore_queue.len();
                                         inner.restore_queue.retain(|queued| *queued != pid);
+                                        self.remove_restore_waiters(
+                                            restore_waiters_before - inner.restore_queue.len(),
+                                        );
                                         inner.restore_exhausted_since = None;
                                         inner.restore_errors.insert(
                                             pid,
@@ -1493,7 +1548,11 @@ impl ContentionOrchestrator {
                             drop(reservation);
                             continue;
                         }
+                        let restore_waiters_before = inner.restore_queue.len();
                         inner.restore_queue.retain(|queued| *queued != pid);
+                        self.remove_restore_waiters(
+                            restore_waiters_before - inner.restore_queue.len(),
+                        );
                         let request_id = inner.next_token;
                         inner.next_token += 1;
                         if let Some(process) = inner.procs.get_mut(&pid) {
@@ -2104,14 +2163,6 @@ pub fn contention() -> Option<&'static ContentionOrchestrator> {
     CONTENTION.get()
 }
 
-/// Scheduler hook for payload-free fire retirement. No-op unless preempt mode
-/// is wired (one `OnceLock` load on the hot path).
-pub fn notify_fire_retired() {
-    if let Some(o) = CONTENTION.get() {
-        o.on_fire_retired();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2191,6 +2242,7 @@ mod tests {
             .get_mut(&pid)
             .unwrap()
             .state = ProcState::ParkRequested;
+        orch.park_requests.fetch_add(1, Ordering::Release);
         assert!(orch.begin_quiesce(pid));
         orch.report_suspended(pid, pages);
     }
@@ -2399,10 +2451,24 @@ mod tests {
         })
         .await
         .unwrap();
+        assert!(orch.contended());
         task.abort();
         let _ = task.await;
         tokio::task::yield_now().await;
         assert!(orch.inner.lock().unwrap().waiters.is_empty());
+        assert!(!orch.contended());
         assert_eq!(orch.stats.cancelled_waits.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn idle_hot_path_does_not_lock_inner() {
+        let (orch, pid, _) = orch_with_free(10, 0, 10);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = orch.inner.lock().unwrap();
+            panic!("poison inner");
+        }));
+        assert!(!orch.contended());
+        assert!(!orch.should_park(pid));
+        orch.on_blocks_freed();
     }
 }

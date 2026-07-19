@@ -1,8 +1,8 @@
 //! Per-driver direct batch scheduler.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::driver::{
@@ -222,6 +222,7 @@ impl PendingRequest {
         prelaunch_state_copy: Option<StateCopyPlan>,
         preparation: Option<LaunchPreparation>,
         retry_classifier: Option<RetryClassifier>,
+        timing_enabled: bool,
     ) -> Self {
         let logical_fire_id = NEXT_LOGICAL_FIRE_ID.fetch_add(1, Ordering::Relaxed);
         Self {
@@ -245,8 +246,7 @@ impl PendingRequest {
             // (SchedulerItem::Launch arm) — constructed requests outside the
             // worker cannot see the policy; 0 matches a never-left pipeline.
             quorum_generation: 0,
-            timing: super::fire_timing_request_enabled(pipeline_id)
-                .then(FireTimingState::new),
+            timing: timing_enabled.then(FireTimingState::new),
         }
     }
 
@@ -1570,7 +1570,9 @@ struct PendingControl {
 
 struct SchedulerControl {
     tx: crossbeam::channel::Sender<SchedulerItem>,
-    gate: Mutex<()>,
+    active_senders: AtomicUsize,
+    shutdown_wait: Condvar,
+    shutdown_gate: Mutex<()>,
     program_ids: Mutex<HashMap<u64, (u64, Vec<u8>, Vec<u8>)>>,
     accepting: AtomicBool,
     stats: Arc<SchedulerStats>,
@@ -1583,20 +1585,39 @@ pub(crate) struct SchedulerHandle {
 
 impl SchedulerHandle {
     fn send(&self, item: SchedulerItem) -> Result<()> {
-        let _guard = self.inner.gate.lock().unwrap();
         if !self.inner.accepting.load(Ordering::Acquire) {
             return Err(anyhow!("scheduler shutting down"));
         }
-        self.inner
+        self.inner.active_senders.fetch_add(1, Ordering::AcqRel);
+        if !self.inner.accepting.load(Ordering::Acquire) {
+            self.finish_send();
+            return Err(anyhow!("scheduler shutting down"));
+        }
+        let result = self
+            .inner
             .tx
             .send(item)
-            .map_err(|_| anyhow!("scheduler channel closed"))
+            .map_err(|_| anyhow!("scheduler channel closed"));
+        self.finish_send();
+        result
+    }
+
+    fn finish_send(&self) {
+        if self.inner.active_senders.fetch_sub(1, Ordering::AcqRel) == 1
+            && !self.inner.accepting.load(Ordering::Acquire)
+        {
+            let _guard = self.inner.shutdown_gate.lock().unwrap();
+            self.inner.shutdown_wait.notify_all();
+        }
     }
 
     fn begin_shutdown(&self) {
-        let _guard = self.inner.gate.lock().unwrap();
         if !self.inner.accepting.swap(false, Ordering::AcqRel) {
             return;
+        }
+        let mut guard = self.inner.shutdown_gate.lock().unwrap();
+        while self.inner.active_senders.load(Ordering::Acquire) != 0 {
+            guard = self.inner.shutdown_wait.wait(guard).unwrap();
         }
         let _ = self.inner.tx.send(SchedulerItem::Stop);
     }
@@ -1641,6 +1662,7 @@ impl SchedulerHandle {
                 prelaunch_state_copy,
                 None,
                 None,
+                super::fire_timing_full(),
             ),
         })
     }
@@ -1667,6 +1689,7 @@ impl SchedulerHandle {
                 prelaunch_state_copy,
                 None,
                 None,
+                super::fire_timing_full(),
             ),
         })
     }
@@ -1681,6 +1704,7 @@ impl SchedulerHandle {
         pipeline_id: ProcessId,
         prelaunch_copy: Option<crate::driver::KvCopyPlan>,
         prelaunch_state_copy: Option<StateCopyPlan>,
+        timing_enabled: bool,
     ) -> Result<()> {
         self.send(SchedulerItem::Launch {
             pending: PendingRequest::direct(
@@ -1695,6 +1719,7 @@ impl SchedulerHandle {
                 prelaunch_state_copy,
                 None,
                 None,
+                timing_enabled,
             ),
         })
     }
@@ -1710,6 +1735,7 @@ impl SchedulerHandle {
         prelaunch_state_copy: Option<StateCopyPlan>,
         preparation: LaunchPreparation,
         retry_classifier: Option<RetryClassifier>,
+        timing_enabled: bool,
     ) -> Result<()> {
         self.send(SchedulerItem::Launch {
             pending: PendingRequest::direct(
@@ -1724,6 +1750,7 @@ impl SchedulerHandle {
                 prelaunch_state_copy,
                 Some(preparation),
                 retry_classifier,
+                timing_enabled,
             ),
         })
     }
@@ -1921,7 +1948,9 @@ impl BatchScheduler {
         let handle = SchedulerHandle {
             inner: Arc::new(SchedulerControl {
                 tx,
-                gate: Mutex::new(()),
+                active_senders: AtomicUsize::new(0),
+                shutdown_wait: Condvar::new(),
+                shutdown_gate: Mutex::new(()),
                 program_ids: Mutex::new(HashMap::new()),
                 accepting: AtomicBool::new(true),
                 stats: Arc::clone(&stats),
@@ -4975,6 +5004,7 @@ mod tests {
             None,
             Some(preparation),
             None,
+            false,
         )
     }
 
@@ -6091,6 +6121,7 @@ mod tests {
             None,
             None,
             None,
+            false,
         );
         let mut pending = VecDeque::from([QueuedItem::Launch(request)]);
         let mut blocked = VecDeque::new();
@@ -6154,6 +6185,7 @@ mod tests {
             Some(state_copy),
             None,
             None,
+            false,
         );
         let mut pending = VecDeque::new();
         BatchScheduler::queue_attempt(&mut pending, request, QueueEnd::Back);
@@ -6188,6 +6220,7 @@ mod tests {
             None,
             None,
             None,
+            false,
         );
         assert!(request.preserves_inner_rows());
         assert!(request.requires_solo_submission());
@@ -7572,6 +7605,7 @@ mod tests {
             None,
             None,
             None,
+            false,
         )
     }
 
@@ -7686,6 +7720,7 @@ mod tests {
             None,
             None,
             None,
+            false,
         );
         assert!(
             !request.credit_published,

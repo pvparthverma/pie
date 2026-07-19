@@ -74,6 +74,7 @@ pub struct ProcessCtx {
     execution_permit: Option<OwnedSemaphorePermit>,
     execution_admitted: bool,
     admission_wait_us: u64,
+    ledger_fire_timing_claimed: bool,
 }
 
 impl Drop for ProcessCtx {
@@ -248,6 +249,7 @@ impl ProcessCtx {
             execution_permit: None,
             execution_admitted: false,
             admission_wait_us: 0,
+            ledger_fire_timing_claimed: false,
         })
     }
 
@@ -272,6 +274,17 @@ impl ProcessCtx {
 
     pub(crate) fn admission_wait_us(&self) -> u64 {
         self.admission_wait_us
+    }
+
+    pub(crate) fn claim_fire_timing(&mut self) -> bool {
+        if crate::scheduler::fire_timing_full() {
+            return true;
+        }
+        if !crate::scheduler::ledger_timing_enabled() || self.ledger_fire_timing_claimed {
+            return false;
+        }
+        self.ledger_fire_timing_claimed = true;
+        true
     }
 
     pub(crate) fn release_execution_permit(&mut self) {
