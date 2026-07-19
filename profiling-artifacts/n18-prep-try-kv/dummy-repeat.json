@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "reason": "The first dummy-KV run completed 256/256 and raised whole by 34.22% and steady by 57.57%; repeat both arms to n=3 to establish the upper bound.",
+  "order": [
+    "dummy-kv-r2",
+    "dummy-default-r2",
+    "dummy-default-r3",
+    "dummy-kv-r3"
+  ],
+  "primary": "median whole and N5 steady deltas",
+  "interpretation": "Upper bound on the complete host KV preparation/finalization path, not mutex acquisition alone."
+}
