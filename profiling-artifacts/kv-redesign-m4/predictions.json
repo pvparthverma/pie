@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV/fire redesign M4 bind posting",
+  "status": "PREREGISTERED",
+  "predecessor_engine_sha256": "04ec8d910b2428ff2cc72f19e73bab87ad5250a03ebfa44bd6fc4fe99a7684ee",
+  "change": "Post consecutive synchronous register/bind controls to the existing driver-lane FIFO in one scheduler pass instead of forcing one worker round-trip per control.",
+  "unchanged": [
+    "driver bind ABI",
+    "control FIFO order",
+    "per-instance bind response",
+    "launch ordering and quorum"
+  ],
+  "predictions": {
+    "first_full": "at most 130 ms",
+    "whole": "positive versus M3",
+    "correctness": "serial 256/256 hashes equal to M3",
+    "shape": "zero demotions"
+  }
+}
