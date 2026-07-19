@@ -43,6 +43,13 @@ EMBEDDED_CLI_DRIVERS: set[str] = {
     "sglang",
     "tensorrt_llm",
 }
+
+
+def hash_output_tokens(token_ids: list[int]) -> str:
+    digest = hashlib.sha256()
+    for token in token_ids:
+        digest.update(int(token).to_bytes(4, "little", signed=False))
+    return digest.hexdigest()
 KV_CACHE_DTYPES = [
     "auto",
     "bf16",
@@ -538,6 +545,7 @@ async def run(args: argparse.Namespace):
         await client.install_program(wasm, manifest, force_overwrite=True)
 
         first_output_text: list[str | None] = [None]
+        output_token_ids_by_process: dict[str, list[int]] = {}
         measured_epoch: float | None = None
         measured_epoch_unix_s: float | None = None
         measured_epoch_monotonic_ns: int | None = None
@@ -550,7 +558,7 @@ async def run(args: argparse.Namespace):
                 "top_p": args.top_p,
                 "ignore_eos": args.ignore_eos,
                 "wasm_delay_us": args.wasm_delay_us,
-                "return_text": args.dump_first_text,
+                "return_text": args.dump_first_text or args.dump_all_texts,
                 "report_timing": args.report_timing,
                 "report_arrivals": args.report_arrivals,
                 "wait_for_start": args.defer_start,
@@ -621,9 +629,15 @@ async def run(args: argparse.Namespace):
                             time.CLOCK_MONOTONIC
                         )
                         obj = json.loads(msg)
-                        if i == 0 and first_output_text[0] is None:
+                        if i == args.warmup and first_output_text[0] is None:
                             first_output_text[0] = obj.get("text", "")
                         output_tokens = int(obj["num_output_tokens"])
+                        token_ids = [int(token) for token in obj.get("token_ids") or []]
+                        if len(token_ids) != output_tokens:
+                            raise ValueError(
+                                f"output token count {len(token_ids)}, expected {output_tokens}"
+                            )
+                        output_token_ids_by_process[str(proc.process_id)] = token_ids
                         gaps = obj.get("intertoken_us") or []
                         arrivals = None
                         arrival_monotonic_ns = obj.get("token_monotonic_ns") or []
@@ -671,6 +685,9 @@ async def run(args: argparse.Namespace):
                             ),
                             process_id=str(proc.process_id),
                             prologue_us=obj.get("prologue_us") or None,
+                            output_text=(
+                                obj.get("text", "") if args.dump_all_texts else None
+                            ),
                         )
                     if ev == Event.Error:
                         return RequestResult(False, time.perf_counter() - start, 0, error=str(msg))
@@ -874,6 +891,12 @@ async def run(args: argparse.Namespace):
                 with contextlib.suppress(asyncio.CancelledError):
                     await profiler_task
             print("[pie-bench] measured-end", flush=True)
+        for result in results:
+            if result.process_id is not None:
+                token_ids = output_token_ids_by_process[result.process_id]
+                result.output_token_sha256 = hash_output_tokens(token_ids)
+                if args.dump_all_token_ids:
+                    result.output_token_ids = token_ids
         if args.mode == "tput" and args.defer_start:
             measured = [r.latency_s for r in results if r.ok]
             if measured:
@@ -1134,6 +1157,16 @@ def build_parser() -> argparse.ArgumentParser:
             action="store_true",
             help="Print the first request's full output text + its sha256 prefix. "
                  "Use to A/B-compare spec vs no-spec runs at temperature=0.",
+        )
+        sp.add_argument(
+            "--dump-all-token-ids",
+            action="store_true",
+            help="Include every measured request's emitted token IDs in JSON output.",
+        )
+        sp.add_argument(
+            "--dump-all-texts",
+            action="store_true",
+            help="Include every measured request's decoded output in JSON output.",
         )
         sp.add_argument(
             "--report-timing",

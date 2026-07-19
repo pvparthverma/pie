@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV/fire redesign M1 output-oracle correction",
+  "status": "OPERATOR_RATIFIED",
+  "problem": "Temperature-zero token hashes diverged under concurrent dynamic batching, including within the unchanged B4 predecessor.",
+  "diagnosis": {
+    "gibberish": false,
+    "single_request": {
+      "B4_M1_equal": true,
+      "first_differing_token": null
+    },
+    "serial_same_prompt_16": {
+      "B4_unique_hashes": 1,
+      "M1_unique_hashes": 1,
+      "B4_M1_equal": true
+    },
+    "concurrent_same_prompt_cache_disabled_64": {
+      "B4_unique_hashes": 4,
+      "M1_unique_hashes": 4,
+      "same_variant_set": true,
+      "shared_first_divergence_token": 42,
+      "interpretation": "Dynamic batch shape changes BF16/FP accumulation enough to flip a near-tie greedy argmax, after which autoregressive streams diverge coherently."
+    },
+    "serial_unique_prompt_256": {
+      "B4_completed": 256,
+      "M1_completed": 256,
+      "hash_mismatches": 0,
+      "B4_wall_s": 64.72456739199697,
+      "M1_wall_s": 64.68024963300559
+    }
+  },
+  "ruling": {
+    "bitwise_correctness": "Compare every request at batch width one against the immediate predecessor.",
+    "concurrent_gate": "Require completion plus missing/demotion/wave-shape invariants; do not require token bit-identity across different dynamic batch histories.",
+    "reason": "Forcing concurrent bitwise identity would require fixed batch/lane padding or deterministic GPU kernel rules, adding scheduler/GPU complexity and a performance cost contrary to the simplicity-first design."
+  }
+}

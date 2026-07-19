@@ -1,0 +1,260 @@
+{
+  "schema": 1,
+  "date": "2026-07-19",
+  "round": "KV/fire redesign M1 exact liveness",
+  "status": "PERFORMANCE_VOID_NOISE",
+  "runs": {
+    "B4": [
+      {
+        "whole_tok_per_s": 24486.838902105967,
+        "steady_tok_per_s": 32276.849038061882,
+        "missing_per_wave": 47.30232558139535,
+        "deferred_per_wave": 7.395348837209302,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 507,
+        "device_first_full_ms": 184.968721,
+        "n5_wave_count": 86,
+        "engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1019
+      },
+      {
+        "whole_tok_per_s": 26060.60111080259,
+        "steady_tok_per_s": 30812.15937912809,
+        "missing_per_wave": 56.901234567901234,
+        "deferred_per_wave": 5.925925925925926,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 442,
+        "device_first_full_ms": 160.843076,
+        "n5_wave_count": 81,
+        "engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1677
+      },
+      {
+        "whole_tok_per_s": 25270.61537626366,
+        "steady_tok_per_s": 29162.851576336987,
+        "missing_per_wave": 63.84705882352941,
+        "deferred_per_wave": 13.776470588235295,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 360,
+        "device_first_full_ms": 159.838585,
+        "n5_wave_count": 85,
+        "engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1375
+      }
+    ],
+    "M1": [
+      {
+        "whole_tok_per_s": 31851.985874768427,
+        "steady_tok_per_s": 40437.0914425771,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.0,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 153.336138,
+        "n5_wave_count": 65,
+        "engine_sha256": "245aee2df32ef4eb4e8f2c32bf0ea87e2e71f2ea6d832fde38a517868d2bcfd9",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 2391
+      },
+      {
+        "whole_tok_per_s": 31854.035477805377,
+        "steady_tok_per_s": 39817.54434725672,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.0,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 162.044502,
+        "n5_wave_count": 64,
+        "engine_sha256": "245aee2df32ef4eb4e8f2c32bf0ea87e2e71f2ea6d832fde38a517868d2bcfd9",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 995
+      },
+      {
+        "whole_tok_per_s": 32707.921436346158,
+        "steady_tok_per_s": 40246.07520487905,
+        "missing_per_wave": 0.0,
+        "deferred_per_wave": 0.0,
+        "depth_capped_per_wave": 0.0,
+        "demotions": 0,
+        "device_first_full_ms": 155.203113,
+        "n5_wave_count": 63,
+        "engine_sha256": "245aee2df32ef4eb4e8f2c32bf0ea87e2e71f2ea6d832fde38a517868d2bcfd9",
+        "completed": 256,
+        "failed": 0,
+        "output_sha256_prefix": "66fdcecbbed100f1",
+        "rollback_rule_firings": 0,
+        "channel_attachment_close_warnings": 1025
+      }
+    ]
+  },
+  "medians": {
+    "B4": {
+      "whole_tok_per_s": 25270.61537626366,
+      "steady_tok_per_s": 30812.15937912809,
+      "missing_per_wave": 56.901234567901234,
+      "deferred_per_wave": 7.395348837209302,
+      "demotions": 442.0,
+      "device_first_full_ms": 160.843076
+    },
+    "M1": {
+      "whole_tok_per_s": 31854.035477805377,
+      "steady_tok_per_s": 40246.07520487905,
+      "missing_per_wave": 0.0,
+      "deferred_per_wave": 0.0,
+      "demotions": 0.0,
+      "device_first_full_ms": 155.203113
+    }
+  },
+  "wave_runs": {
+    "B4": [
+      {
+        "wave_count": 86,
+        "mean_width": 200.8953488372093,
+        "full_width_share": 0.4883720930232558,
+        "period_us_mean": 6184.858823529412,
+        "full_driver_submit_us_mean": 1615.857142857143,
+        "full_native_inflight_us_mean": 8545.404761904761
+      },
+      {
+        "wave_count": 81,
+        "mean_width": 191.320987654321,
+        "full_width_share": 0.5061728395061729,
+        "period_us_mean": 6197.4875,
+        "full_driver_submit_us_mean": 1610.6341463414635,
+        "full_native_inflight_us_mean": 8693.439024390244
+      },
+      {
+        "wave_count": 85,
+        "mean_width": 177.95294117647057,
+        "full_width_share": 0.4235294117647059,
+        "period_us_mean": 6136.011904761905,
+        "full_driver_submit_us_mean": 1613.4166666666667,
+        "full_native_inflight_us_mean": 8960.194444444445
+      }
+    ],
+    "M1": [
+      {
+        "wave_count": 65,
+        "mean_width": 256.0,
+        "full_width_share": 1.0,
+        "period_us_mean": 6416.34375,
+        "full_driver_submit_us_mean": 1610.8923076923077,
+        "full_native_inflight_us_mean": 8870.076923076924
+      },
+      {
+        "wave_count": 64,
+        "mean_width": 256.0,
+        "full_width_share": 1.0,
+        "period_us_mean": 6454.936507936508,
+        "full_driver_submit_us_mean": 1600.140625,
+        "full_native_inflight_us_mean": 8780.328125
+      },
+      {
+        "wave_count": 63,
+        "mean_width": 256.0,
+        "full_width_share": 1.0,
+        "period_us_mean": 6402.403225806452,
+        "full_driver_submit_us_mean": 1606.079365079365,
+        "full_native_inflight_us_mean": 8617.492063492064
+      }
+    ]
+  },
+  "wave_medians": {
+    "B4": {
+      "wave_count": 85.0,
+      "mean_width": 191.320987654321,
+      "full_width_share": 0.4883720930232558,
+      "period_us_mean": 6184.858823529412,
+      "full_driver_submit_us_mean": 1613.4166666666667,
+      "full_native_inflight_us_mean": 8693.439024390244
+    },
+    "M1": {
+      "wave_count": 64.0,
+      "mean_width": 256.0,
+      "full_width_share": 1.0,
+      "period_us_mean": 6416.34375,
+      "full_driver_submit_us_mean": 1606.079365079365,
+      "full_native_inflight_us_mean": 8780.328125
+    }
+  },
+  "M1_vs_B4": {
+    "whole_tok_per_s": 0.26051680988051573,
+    "steady_tok_per_s": 0.30617509502243534,
+    "missing_per_wave": -1.0,
+    "deferred_per_wave": -1.0,
+    "demotions": -1.0,
+    "device_first_full_ms": -0.03506500335768259
+  },
+  "repeat_relative_spans": {
+    "B4": {
+      "whole_tok_per_s": 0.06227637060927433,
+      "steady_tok_per_s": 0.10106391517091438
+    },
+    "M1": {
+      "whole_tok_per_s": 0.026870553408346428,
+      "steady_tok_per_s": 0.015393975491186993
+    }
+  },
+  "output_oracle": {
+    "gate": "serial_batch_width_one",
+    "serial": {
+      "requests": 256,
+      "mismatch_count": 0,
+      "mismatch_indexes": [],
+      "B4_completed": 256,
+      "M1_completed": 256,
+      "B4_failed": 0,
+      "M1_failed": 0,
+      "B4_wall_s": 64.72456739199697,
+      "M1_wall_s": 64.68024963300559
+    },
+    "concurrent_hashes_are_diagnostic_only": true,
+    "paired_request_hash_mismatches": [
+      232,
+      231,
+      235
+    ],
+    "within_arm_repeat_hash_mismatches": {
+      "B4": [
+        235,
+        227
+      ],
+      "M1": [
+        232,
+        219
+      ]
+    },
+    "all_256_request_hashes_identical": false
+  },
+  "gates": {
+    "correctness": "PASS",
+    "noise": "VOID",
+    "shape": "PASS",
+    "steady": "PASS",
+    "whole": "PASS"
+  },
+  "provenance": {
+    "predictions_commit": "0c969379",
+    "B4_engine_sha256": "a79274588353cbb991ad1e9e372941d078a268081f7154790dff05eed4267afd",
+    "M1_engine_sha256": "245aee2df32ef4eb4e8f2c32bf0ea87e2e71f2ea6d832fde38a517868d2bcfd9"
+  },
+  "verdict": "CORRECTNESS PASS: B4 and M1 match all 256 serial request token hashes. Concurrent output variation is inherited from dynamic batch numerics and is not a correctness gate. M1 removes missing and demotions with a large descriptive throughput signal, but B4 repeat noise exceeds 3%, so the performance magnitude remains void."
+}

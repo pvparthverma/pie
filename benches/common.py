@@ -76,6 +76,13 @@ class RequestResult:
     # pie only: guest prologue step durations in us, ordered
     # [main_pre, tokenize, setup, reserve, build_submit].
     prologue_us: list[int] | None = None
+    # SHA-256 over emitted u32 token ids in little-endian order. Pie's
+    # multi-process throughput path records this for every measured request.
+    output_token_sha256: str | None = None
+    # Diagnostic-only raw sequence, populated by --dump-all-token-ids.
+    output_token_ids: list[int] | None = None
+    # Diagnostic-only decoded sequence, populated by --dump-all-texts.
+    output_text: str | None = None
 
 
 @dataclass
