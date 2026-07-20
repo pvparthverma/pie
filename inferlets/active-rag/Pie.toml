@@ -1,0 +1,15 @@
+[package]
+name = "active-rag"
+version = "0.1.0"
+description = "FLARE-style active retrieval: the model watches its own token-level uncertainty and searches the web only when it is about to guess"
+authors = ["Pie Team"]
+
+[runtime]
+core = "^0.2.0"
+
+[parameters]
+question = {type = "string", optional = true, description = "The question to answer (default: a multi-hop factual question)"}
+threshold = {type = "float", optional = true, description = "Entropy (nats) above which a sentence triggers retrieval (default: 2.0)"}
+max_tokens = {type = "int", optional = true, description = "Overall generation budget in tokens (default: 256)"}
+max_retrievals = {type = "int", optional = true, description = "Cap on web lookups before answering ungrounded (default: 4)"}
+baseline = {type = "bool", optional = true, description = "If true, disable retrieval and just generate (for A/B comparison)"}
